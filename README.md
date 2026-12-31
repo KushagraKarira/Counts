@@ -165,13 +165,16 @@ pg_restore -U counts_user -h 127.0.0.1 -d counts_mandi --clean --if-exists count
 
 ### First-Run Checklist (JJ Fruits)
 
-1. Open **Settings & Updates**:
-   - Fill in **Firm & Mandi Details** (address, city, phone, APMC license, GSTIN) and click **Save Firm Profile**.
-   - Set **Operator Name**, **Counter / PC Label**, **Thermal Paper** (`58 mm` or `80 mm`), **Dark mode**, and **Auto-check on startup**, then click **Save Workstation Settings**.
-2. Open **Party Khata (`F5`) → + New Party**:
+1. When connecting to a fresh PostgreSQL database with no users, create your **`root`** account on the **First-Run Setup** screen *(no default password is used; passwords are stored as Argon2id hashes)*.
+   - In **Preview Mode**, use the **Quick Role Switcher (`PREVIEW ONLY`)** to test `root`, `admin`, `accountant`, and `emp`.
+2. Open **Settings & Updates** *(as `root`)*:
+   - Fill in **Firm & Mandi Parameters** (address, city, phone, APMC license, GSTIN, default `arhat %`, default `mandi tax %`) and click **Save Firm Profile**.
+   - Set **Counter / PC Label**, **Thermal Paper** (`58 mm` or `80 mm`), **Dark mode**, and **Auto-check on startup**, then click **Save Workstation Settings**.
+3. Open **Staff & Roles (`F9`)** to create accounts for your team (`emp`, `accountant`, `admin`, or additional `root` users).
+4. Open **Party Khata (`F5`) → + New Party**:
    - Add regular farmers (*kisan*), buyers (*kharedar*), suppliers, traders, and staff with their opening `Dr`/`Cr` balances and optional credit limits.
-3. Start recording daily **Cashbook (`F1`)** entries and **Billing & Auctions (`F6`)** bills/pattis.
-4. For thermal slips, click **Slip → Save ESC/POS (`.bin`)** to save raw printer bytes (or export **A4/A5 PDF**).
+5. Start recording daily **Cashbook (`F1`)** entries and **Billing & Auctions (`F6`)** bills/pattis.
+6. For thermal slips, click **Slip → Save ESC/POS (`.bin`)** to save raw printer bytes (or export **A4/A5 PDF**).
 
 ---
 
@@ -204,12 +207,14 @@ Release binaries are written to `target/release/counts` (Linux) and `target/rele
 | Key | Action |
 | --- | --- |
 | `F1` | Switch to Cashbook / Daybook |
-| `F2` | New Receipt (*Jama*) *(in Cashbook)* |
-| `F3` | New Payment (*Bhugtan*) *(in Cashbook)* |
-| `F4` | New Advance / Udhaar *(in Cashbook)* |
+| `F2` | New Receipt (*Jama*) *(in Cashbook, write roles only)* |
+| `F3` | New Payment (*Bhugtan*) *(in Cashbook, write roles only)* |
+| `F4` | New Advance / Udhaar *(in Cashbook, write roles only)* |
 | `F5` | Switch to Party Khata & Ledgers |
 | `F6` | Switch to Billing & Auctions |
 | `F7` | Switch to Crates / Box / Bardana |
+| `F8` | Switch to MIS Dashboard *(`admin` & `root` only)* |
+| `F9` | Switch to Staff & Roles *(`admin` & `root` only)* |
 | `Enter` | Post entry from Amount or Note field *(in Cashbook)* |
 
 ---

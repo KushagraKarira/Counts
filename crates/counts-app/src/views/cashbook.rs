@@ -150,15 +150,31 @@ pub fn show(
     snap: &DaybookSnapshot,
     state: &mut CashbookState,
     thermal_width: ThermalWidth,
+    can_write: bool,
     p: Palette,
 ) -> CashbookAction {
     state.ensure_default_accounts(&snap.accounts);
+    if !can_write {
+        state.entry_open = false;
+        state.quick_party_open = false;
+        state.void_target = None;
+    }
     let mut action = CashbookAction::None;
 
     // Header bar: Title, Date navigation, Export PDF
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new("Cashbook & Daybook").size(22.0).strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Cashbook & Daybook").size(22.0).strong());
+                if !can_write {
+                    ui.label(
+                        RichText::new("  •  Read-only (emp)")
+                            .size(12.0)
+                            .strong()
+                            .color(p.udhaar),
+                    );
+                }
+            });
             ui.label(
                 RichText::new(format!(
                     "{}  •  {} posted entry/entries",
@@ -258,31 +274,32 @@ pub fn show(
 
     ui.add_space(10.0);
 
-    // Collapsible Quick Entry card
-    egui::Frame::new()
-        .fill(p.bg_card)
-        .stroke(egui::Stroke::new(1.0, p.border))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let toggle_label = if state.entry_open {
-                    "▼ New Cashbook Entry"
-                } else {
-                    "▶ New Cashbook Entry"
-                };
-                if ui
-                    .selectable_label(false, RichText::new(toggle_label).strong().size(14.0))
-                    .clicked()
-                {
-                    state.entry_open = !state.entry_open;
-                }
-                ui.label(
-                    RichText::new("F2 Receipt  •  F3 Payment  •  F4 Udhaar  •  Enter saves")
-                        .size(11.0)
-                        .color(p.text_muted),
-                );
-            });
+    // Collapsible Quick Entry card (write roles only)
+    if can_write {
+        egui::Frame::new()
+            .fill(p.bg_card)
+            .stroke(egui::Stroke::new(1.0, p.border))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let toggle_label = if state.entry_open {
+                        "▼ New Cashbook Entry"
+                    } else {
+                        "▶ New Cashbook Entry"
+                    };
+                    if ui
+                        .selectable_label(false, RichText::new(toggle_label).strong().size(14.0))
+                        .clicked()
+                    {
+                        state.entry_open = !state.entry_open;
+                    }
+                    ui.label(
+                        RichText::new("F2 Receipt  •  F3 Payment  •  F4 Udhaar  •  Enter saves")
+                            .size(11.0)
+                            .color(p.text_muted),
+                    );
+                });
 
             if state.entry_open {
                 ui.add_space(8.0);
@@ -425,6 +442,7 @@ pub fn show(
                 }
             }
         });
+    }
 
     ui.add_space(10.0);
 
@@ -636,7 +654,7 @@ pub fn show(
                                 if ui.small_button("PDF").on_hover_text("Export A5 PDF receipt").clicked() {
                                     action = CashbookAction::SaveVoucherPdf(v.clone(), PageSize::A5);
                                 }
-                                if !voided && ui.small_button("Void").clicked() {
+                                if can_write && !voided && ui.small_button("Void").clicked() {
                                     state.void_target = Some(v.clone());
                                     state.void_reason.clear();
                                 }

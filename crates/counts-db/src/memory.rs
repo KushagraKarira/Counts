@@ -1,14 +1,18 @@
+use crate::auth::{hash_password, verify_password};
 use crate::postgres::summarize_daybook;
-use crate::{CrateSnapshot, CrateTypeFormRequest, DaybookSnapshot, DbError, NewPartyRequest, PartyFormRequest};
+use crate::{
+    CrateSnapshot, CrateTypeFormRequest, CreateUserRequest, DaybookSnapshot, DbError, MisSnapshot,
+    NewPartyRequest, PartyFormRequest,
+};
 use chrono::{NaiveDate, Utc};
 use counts_core::{
-    Account, AccountSubtype, AccountType, BalanceSide, ChargeSide, CrateMovement,
-    CrateMovementStatus, CrateMovementType, CrateType, Firm, NewCrateMovementRequest,
-    NewTradeRequest, NewVoucherRequest, Party, PartyBalanceSummary, PartyStatement, PartyType,
-    PaymentMode, RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLine, TradeMode,
-    TradeStatus, Voucher, VoucherStatus, VoucherType, build_balanced_entries,
-    build_party_statement, build_trade_voucher, compute_party_crate_balances, signed_amount,
-    summarize_crates,
+    Account, AccountSubtype, AccountType, AuditLogEntry, BalanceSide, BatchRecord, ChargeSide,
+    CrateMovement, CrateMovementStatus, CrateMovementType, CrateType, Firm, MisSummary,
+    NewCrateMovementRequest, NewTradeRequest, NewVoucherRequest, Party, PartyBalanceSummary,
+    PartyStatement, PartyType, PaymentMode, RawPartyEntry, Trade, TradeAccounts, TradeCharge,
+    TradeLine, TradeMode, TradeStatus, UserAccount, UserRole, Voucher, VoucherStatus, VoucherType,
+    build_balanced_entries, build_party_statement, build_trade_voucher,
+    compute_party_crate_balances, signed_amount, summarize_crates,
 };
 use rust_decimal::Decimal;
 use std::collections::HashMap;
@@ -24,6 +28,9 @@ pub struct MemoryStore {
     trades: Vec<Trade>,
     crate_types: Vec<CrateType>,
     crate_movements: Vec<CrateMovement>,
+    users: Vec<(UserAccount, String)>,
+    audit_logs: Vec<AuditLogEntry>,
+    next_audit_id: i64,
     seq: HashMap<String, i64>,
     bill_seq: HashMap<String, i64>,
     crate_seq: i64,
@@ -149,6 +156,22 @@ impl MemoryStore {
         let ct_apple = mk_ct("APCRT", "Apple Carton", 60);
         let ct_gunny = mk_ct("GUNNY", "Gunny Bag (Bardana)", 50);
 
+        let mk_user = |username: &str, display_name: &str, role: UserRole| {
+            (
+                UserAccount {
+                    id: Uuid::new_v4(),
+                    firm_id,
+                    username: username.to_string(),
+                    display_name: display_name.to_string(),
+                    role,
+                    is_active: true,
+                    last_login_at: None,
+                    created_at: now,
+                },
+                String::new(), // No hardcoded password; Preview Mode uses explicit role switcher
+            )
+        };
+
         let mut store = Self {
             firm,
             accounts: vec![cash.clone(), bank.clone(), upi.clone(), recv.clone(), adv.clone(), pay.clone(), arhat, sales, pur, hamali],
@@ -157,6 +180,14 @@ impl MemoryStore {
             trades: Vec::new(),
             crate_types: vec![ct_pl20.clone(), ct_mango.clone(), ct_grape, ct_apple.clone(), ct_gunny],
             crate_movements: Vec::new(),
+            users: vec![
+                mk_user("root", "Root Owner (Preview)", UserRole::Root),
+                mk_user("admin", "Mandi Admin (Preview)", UserRole::Admin),
+                mk_user("accountant", "Accountant (Preview)", UserRole::Accountant),
+                mk_user("emp", "Counter Staff (Preview)", UserRole::Emp),
+            ],
+            audit_logs: Vec::new(),
+            next_audit_id: 1,
             seq: HashMap::new(),
             bill_seq: HashMap::new(),
             crate_seq: 0,
@@ -439,10 +470,33 @@ impl MemoryStore {
             entries,
         };
         self.vouchers.push(voucher.clone());
+        self.record_audit(
+            "voucher",
+            Some(voucher.id),
+            "create",
+            &voucher.created_by,
+            voucher.workstation.as_deref(),
+            format!(
+                "{{\"voucher_no\":\"{}\",\"type\":\"{}\",\"amount\":\"{}\"}}",
+                voucher.display_number(),
+                voucher.voucher_type.as_str(),
+                voucher.amount
+            ),
+        );
         Ok(voucher)
     }
 
     pub fn void_voucher(&mut self, voucher_id: Uuid, reason: &str) -> Result<(), DbError> {
+        self.void_voucher_as(voucher_id, reason, "preview", None)
+    }
+
+    pub fn void_voucher_as(
+        &mut self,
+        voucher_id: Uuid,
+        reason: &str,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
         let v = self
             .vouchers
             .iter_mut()
@@ -450,6 +504,15 @@ impl MemoryStore {
             .ok_or_else(|| DbError::NotFound("Posted voucher not found".into()))?;
         v.status = VoucherStatus::Voided;
         v.void_reason = Some(reason.trim().to_string());
+        let no = v.display_number();
+        self.record_audit(
+            "voucher",
+            Some(voucher_id),
+            "void",
+            actor,
+            workstation,
+            format!("{{\"voucher_no\":\"{no}\",\"reason\":\"{}\"}}", escape_json(reason.trim())),
+        );
         Ok(())
     }
 
@@ -699,22 +762,57 @@ impl MemoryStore {
 
         self.vouchers.push(voucher);
         self.trades.push(trade.clone());
+        self.record_audit(
+            "trade",
+            Some(trade.id),
+            "create",
+            &req.created_by,
+            req.workstation.as_deref(),
+            format!(
+                "{{\"bill_no\":\"{}\",\"mode\":\"{}\",\"net_amount\":\"{}\"}}",
+                trade.display_number(),
+                trade.trade_mode.as_str(),
+                trade.net_amount
+            ),
+        );
         Ok(trade)
     }
 
     pub fn void_trade(&mut self, trade_id: Uuid, reason: &str) -> Result<(), DbError> {
+        self.void_trade_as(trade_id, reason, "preview", None)
+    }
+
+    pub fn void_trade_as(
+        &mut self,
+        trade_id: Uuid,
+        reason: &str,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
         let t = self
             .trades
             .iter_mut()
             .find(|t| t.id == trade_id && t.status == TradeStatus::Posted)
             .ok_or_else(|| DbError::NotFound("Posted trade not found".into()))?;
         t.status = TradeStatus::Voided;
+        let bill_no = t.display_number();
         if let Some(vid) = t.voucher_id
             && let Some(v) = self.vouchers.iter_mut().find(|v| v.id == vid)
         {
             v.status = VoucherStatus::Voided;
             v.void_reason = Some(reason.trim().to_string());
         }
+        self.record_audit(
+            "trade",
+            Some(trade_id),
+            "void",
+            actor,
+            workstation,
+            format!(
+                "{{\"bill_no\":\"{bill_no}\",\"reason\":\"{}\"}}",
+                escape_json(reason.trim())
+            ),
+        );
         Ok(())
     }
 
@@ -792,10 +890,33 @@ impl MemoryStore {
             created_at: Utc::now(),
         };
         self.crate_movements.push(cm.clone());
+        self.record_audit(
+            "crate_movement",
+            Some(cm.id),
+            "create",
+            &cm.created_by,
+            cm.workstation.as_deref(),
+            format!(
+                "{{\"movement_no\":\"{}\",\"type\":\"{}\",\"qty\":{}}}",
+                cm.display_number(),
+                cm.movement_type.as_str(),
+                cm.quantity
+            ),
+        );
         Ok(cm)
     }
 
     pub fn void_crate_movement(&mut self, movement_id: Uuid, reason: &str) -> Result<(), DbError> {
+        self.void_crate_movement_as(movement_id, reason, "preview", None)
+    }
+
+    pub fn void_crate_movement_as(
+        &mut self,
+        movement_id: Uuid,
+        reason: &str,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
         let m = self
             .crate_movements
             .iter_mut()
@@ -803,12 +924,446 @@ impl MemoryStore {
             .ok_or_else(|| DbError::NotFound("Posted crate movement not found".into()))?;
         m.status = CrateMovementStatus::Voided;
         m.void_reason = Some(reason.trim().to_string());
+        let no = m.display_number();
+        self.record_audit(
+            "crate_movement",
+            Some(movement_id),
+            "void",
+            actor,
+            workstation,
+            format!(
+                "{{\"movement_no\":\"{no}\",\"reason\":\"{}\"}}",
+                escape_json(reason.trim())
+            ),
+        );
+        Ok(())
+    }
+
+    pub fn upsert_party_as(
+        &mut self,
+        party_id: Option<Uuid>,
+        req: PartyFormRequest,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<Party, DbError> {
+        let saved = self.upsert_party(party_id, req)?;
+        self.record_audit(
+            "party",
+            Some(saved.id),
+            if party_id.is_some() { "update" } else { "create" },
+            actor,
+            workstation,
+            format!("{{\"name\":\"{}\"}}", escape_json(&saved.name)),
+        );
+        Ok(saved)
+    }
+
+    pub fn set_party_active_as(
+        &mut self,
+        party_id: Uuid,
+        active: bool,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.set_party_active(party_id, active)?;
+        self.record_audit(
+            "party",
+            Some(party_id),
+            if active { "restore" } else { "archive" },
+            actor,
+            workstation,
+            format!("{{\"is_active\":{active}}}"),
+        );
         Ok(())
     }
 
     pub fn update_firm(&mut self, firm: Firm) {
         self.firm = firm;
     }
+
+    pub fn update_firm_as(&mut self, firm: Firm, actor: &str, workstation: Option<&str>) {
+        self.firm = firm;
+        self.record_audit(
+            "firm",
+            Some(self.firm.id),
+            "update",
+            actor,
+            workstation,
+            format!(
+                "{{\"arhat_pct\":\"{}\",\"mandi_tax_pct\":\"{}\"}}",
+                self.firm.default_arhat_pct, self.firm.default_mandi_tax_pct
+            ),
+        );
+    }
+
+    pub fn has_any_users(&self) -> bool {
+        !self.users.is_empty()
+    }
+
+    pub fn bootstrap_root(
+        &mut self,
+        username: &str,
+        display_name: &str,
+        password: &str,
+    ) -> Result<UserAccount, DbError> {
+        if !self.users.is_empty() {
+            return Err(DbError::Auth(
+                "Users already exist; sign in with an existing account.".into(),
+            ));
+        }
+        let uname = username.trim().to_lowercase();
+        if uname.is_empty() {
+            return Err(DbError::Core(counts_core::CoreError::MissingField(
+                "username",
+            )));
+        }
+        let dname = if display_name.trim().is_empty() {
+            "Root Administrator".to_string()
+        } else {
+            display_name.trim().to_string()
+        };
+        let hash = hash_password(password)?;
+        let now = Utc::now();
+        let user = UserAccount {
+            id: Uuid::new_v4(),
+            firm_id: self.firm.id,
+            username: uname,
+            display_name: dname,
+            role: UserRole::Root,
+            is_active: true,
+            last_login_at: Some(now),
+            created_at: now,
+        };
+        self.users.push((user.clone(), hash));
+        self.record_audit(
+            "user",
+            Some(user.id),
+            "bootstrap_root",
+            &user.username,
+            Some("preview"),
+            "{}".into(),
+        );
+        Ok(user)
+    }
+
+    pub fn authenticate(
+        &mut self,
+        username: &str,
+        password: &str,
+        workstation: Option<&str>,
+    ) -> Result<UserAccount, DbError> {
+        let uname = username.trim().to_lowercase();
+        let Some((user, hash)) = self
+            .users
+            .iter_mut()
+            .find(|(u, _)| u.username.to_lowercase() == uname)
+        else {
+            return Err(DbError::Auth("Invalid username or password.".into()));
+        };
+        if !user.is_active {
+            return Err(DbError::Auth("This user account is deactivated.".into()));
+        }
+        if hash.is_empty() || !verify_password(password, hash) {
+            return Err(DbError::Auth("Invalid username or password.".into()));
+        }
+        user.last_login_at = Some(Utc::now());
+        let cloned = user.clone();
+        self.record_audit(
+            "user",
+            Some(cloned.id),
+            "login",
+            &cloned.username,
+            workstation,
+            "{}".into(),
+        );
+        Ok(cloned)
+    }
+
+    /// Preview Mode only: switches into a seeded role account without a hardcoded password.
+    pub fn authenticate_preview_role(
+        &mut self,
+        role: UserRole,
+        workstation: Option<&str>,
+    ) -> Result<UserAccount, DbError> {
+        let Some((user, _)) = self
+            .users
+            .iter_mut()
+            .find(|(u, _)| u.role == role && u.is_active)
+        else {
+            return Err(DbError::NotFound(format!(
+                "No active preview user for role '{}'",
+                role.as_str()
+            )));
+        };
+        user.last_login_at = Some(Utc::now());
+        let cloned = user.clone();
+        self.record_audit(
+            "user",
+            Some(cloned.id),
+            "preview_login",
+            &cloned.username,
+            workstation,
+            format!("{{\"role\":\"{}\"}}", role.as_str()),
+        );
+        Ok(cloned)
+    }
+
+    pub fn list_users(&self) -> Vec<UserAccount> {
+        let mut out: Vec<UserAccount> = self.users.iter().map(|(u, _)| u.clone()).collect();
+        out.sort_by(|a, b| {
+            let rank = |r: UserRole| match r {
+                UserRole::Root => 0u8,
+                UserRole::Admin => 1,
+                UserRole::Accountant => 2,
+                UserRole::Emp => 3,
+            };
+            rank(a.role)
+                .cmp(&rank(b.role))
+                .then_with(|| a.username.to_lowercase().cmp(&b.username.to_lowercase()))
+        });
+        out
+    }
+
+    pub fn create_user(
+        &mut self,
+        req: CreateUserRequest,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<UserAccount, DbError> {
+        let uname = req.username.trim().to_lowercase();
+        let dname = req.display_name.trim();
+        if uname.is_empty() || dname.is_empty() {
+            return Err(DbError::Core(counts_core::CoreError::MissingField(
+                "username and display name",
+            )));
+        }
+        if self.users.iter().any(|(u, _)| u.username.to_lowercase() == uname) {
+            return Err(DbError::Auth(format!("Username '{uname}' already exists.")));
+        }
+        let hash = hash_password(&req.password)?;
+        let user = UserAccount {
+            id: Uuid::new_v4(),
+            firm_id: self.firm.id,
+            username: uname.clone(),
+            display_name: dname.to_string(),
+            role: req.role,
+            is_active: true,
+            last_login_at: None,
+            created_at: Utc::now(),
+        };
+        self.users.push((user.clone(), hash));
+        self.record_audit(
+            "user",
+            Some(user.id),
+            "create",
+            actor,
+            workstation,
+            format!(
+                "{{\"username\":\"{}\",\"role\":\"{}\"}}",
+                escape_json(&uname),
+                req.role.as_str()
+            ),
+        );
+        Ok(user)
+    }
+
+    pub fn update_user(
+        &mut self,
+        user_id: Uuid,
+        display_name: &str,
+        role: UserRole,
+        is_active: bool,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        let cur_role = self
+            .users
+            .iter()
+            .find(|(u, _)| u.id == user_id)
+            .map(|(u, _)| u.role)
+            .ok_or_else(|| DbError::NotFound("User not found".into()))?;
+        if cur_role == UserRole::Root && (role != UserRole::Root || !is_active) {
+            let root_count = self
+                .users
+                .iter()
+                .filter(|(u, _)| u.role == UserRole::Root && u.is_active)
+                .count();
+            if root_count <= 1 {
+                return Err(DbError::Auth(
+                    "Cannot deactivate or demote the last active root user.".into(),
+                ));
+            }
+        }
+        if let Some((u, _)) = self.users.iter_mut().find(|(u, _)| u.id == user_id) {
+            u.display_name = display_name.trim().to_string();
+            u.role = role;
+            u.is_active = is_active;
+        }
+        self.record_audit(
+            "user",
+            Some(user_id),
+            "update",
+            actor,
+            workstation,
+            format!("{{\"role\":\"{}\",\"is_active\":{is_active}}}", role.as_str()),
+        );
+        Ok(())
+    }
+
+    pub fn reset_user_password(
+        &mut self,
+        user_id: Uuid,
+        new_password: &str,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        let hash = hash_password(new_password)?;
+        let Some((_, stored_hash)) = self.users.iter_mut().find(|(u, _)| u.id == user_id) else {
+            return Err(DbError::NotFound("User not found".into()));
+        };
+        *stored_hash = hash;
+        self.record_audit(
+            "user",
+            Some(user_id),
+            "password_reset",
+            actor,
+            workstation,
+            "{}".into(),
+        );
+        Ok(())
+    }
+
+    pub fn load_mis_snapshot(&self, from_date: NaiveDate, to_date: NaiveDate) -> MisSnapshot {
+        let mut batches = Vec::new();
+        let mut total_pkgs = 0i64;
+        let mut total_net_weight = Decimal::ZERO;
+        let mut active_batches = 0usize;
+        let mut commission_gross = Decimal::ZERO;
+        let mut total_charges_arhat = Decimal::ZERO;
+        let mut direct_sales = Decimal::ZERO;
+        let mut direct_purchases = Decimal::ZERO;
+        let mut voided_bills = 0usize;
+
+        let mut sorted_trades: Vec<&Trade> = self
+            .trades
+            .iter()
+            .filter(|t| t.trade_date >= from_date && t.trade_date <= to_date)
+            .collect();
+        sorted_trades.sort_by(|a, b| {
+            b.trade_date
+                .cmp(&a.trade_date)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+        });
+
+        for t in sorted_trades {
+            if t.status == TradeStatus::Voided {
+                voided_bills += 1;
+            } else {
+                total_charges_arhat += t.total_charges;
+                match t.trade_mode {
+                    TradeMode::CommissionAgency => commission_gross += t.gross_amount,
+                    TradeMode::DirectSale => direct_sales += t.net_amount,
+                    TradeMode::DirectPurchase => direct_purchases += t.net_amount,
+                }
+            }
+            for line in &t.lines {
+                if t.status == TradeStatus::Posted {
+                    active_batches += 1;
+                    total_pkgs += line.bags_or_crates as i64;
+                    total_net_weight += line.net_weight;
+                }
+                batches.push(BatchRecord {
+                    trade_id: t.id,
+                    bill_no: t.display_number(),
+                    trade_date: t.trade_date,
+                    trade_mode: t.trade_mode,
+                    status: t.status,
+                    lot_no: line.lot_no.clone(),
+                    commodity_name: line.commodity_name.clone(),
+                    seller_name: t.seller_name.clone(),
+                    buyer_name: t.buyer_name.clone(),
+                    bags_or_crates: line.bags_or_crates,
+                    gross_weight: line.gross_weight,
+                    tare_weight: line.tare_weight,
+                    net_weight: line.net_weight,
+                    rate: line.rate,
+                    line_amount: line.amount,
+                });
+            }
+        }
+
+        let crate_snap = self.load_crate_snapshot(to_date);
+        let crate_movements: Vec<CrateMovement> = crate_snap
+            .movements
+            .into_iter()
+            .filter(|m| m.movement_date >= from_date && m.movement_date <= to_date)
+            .collect();
+
+        let party_summaries = self.fetch_party_summaries(false);
+        let mut total_receivables_dr = Decimal::ZERO;
+        let mut total_payables_cr = Decimal::ZERO;
+        for ps in party_summaries {
+            match ps.closing_side {
+                BalanceSide::Dr => total_receivables_dr += ps.closing_balance,
+                BalanceSide::Cr => total_payables_cr += ps.closing_balance,
+            }
+        }
+
+        let mut audit_logs = self.audit_logs.clone();
+        audit_logs.reverse();
+        audit_logs.truncate(500);
+
+        let summary = MisSummary {
+            total_batches: active_batches,
+            total_pkgs,
+            total_net_weight: total_net_weight.round_dp(3),
+            commission_gross,
+            total_charges_arhat,
+            direct_sales,
+            direct_purchases,
+            total_receivables_dr,
+            total_payables_cr,
+            pending_crates: crate_snap.summary.total_pending,
+            voided_bills,
+            audit_event_count: audit_logs.len(),
+        };
+
+        MisSnapshot {
+            from_date,
+            to_date,
+            summary,
+            batches,
+            crate_movements,
+            audit_logs,
+        }
+    }
+
+    fn record_audit(
+        &mut self,
+        entity_type: &str,
+        entity_id: Option<Uuid>,
+        action: &str,
+        actor: &str,
+        workstation: Option<&str>,
+        details_json: String,
+    ) {
+        let id = self.next_audit_id;
+        self.next_audit_id += 1;
+        self.audit_logs.push(AuditLogEntry {
+            id,
+            entity_type: entity_type.to_string(),
+            entity_id,
+            action: action.to_string(),
+            actor: actor.to_string(),
+            workstation: workstation.map(str::to_string),
+            details_json,
+            created_at: Utc::now(),
+        });
+    }
+}
+
+fn escape_json(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 #[cfg(test)]
@@ -894,5 +1449,65 @@ mod tests {
         store.void_crate_movement(target, "Wrong entry").unwrap();
         let after = store.load_crate_snapshot(today);
         assert_eq!(after.summary.total_pending, 20);
+    }
+
+    #[test]
+    fn staff_rbac_protects_last_root_and_authenticates() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let mut store = MemoryStore::with_sample_data(today);
+        let users = store.list_users();
+        assert_eq!(users.len(), 4);
+
+        let root_user = users.iter().find(|u| u.role == UserRole::Root).unwrap();
+        // Cannot demote or deactivate the last active root
+        assert!(
+            store
+                .update_user(root_user.id, "Owner", UserRole::Admin, true, "root", None)
+                .is_err()
+        );
+        assert!(
+            store
+                .update_user(root_user.id, "Owner", UserRole::Root, false, "root", None)
+                .is_err()
+        );
+        // Seeded preview users have no hardcoded password
+        assert!(store.authenticate("root", "root", None).is_err());
+
+        // Creating a user hashes password with Argon2id and allows login
+        let created = store
+            .create_user(
+                CreateUserRequest {
+                    username: "munim1".into(),
+                    display_name: "Munim Ji".into(),
+                    role: UserRole::Accountant,
+                    password: "secret".into(),
+                },
+                "root",
+                Some("counter-1"),
+            )
+            .unwrap();
+        let logged_in = store.authenticate("munim1", "secret", Some("counter-1")).unwrap();
+        assert_eq!(logged_in.id, created.id);
+        assert_eq!(logged_in.role, UserRole::Accountant);
+        assert!(store.authenticate("munim1", "bad", None).is_err());
+
+        // Deactivating blocks login
+        store
+            .update_user(created.id, "Munim Ji", UserRole::Accountant, false, "root", None)
+            .unwrap();
+        assert!(store.authenticate("munim1", "secret", None).is_err());
+    }
+
+    #[test]
+    fn mis_snapshot_tracks_all_batches_and_audits() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let store = MemoryStore::with_sample_data(today);
+        let mis = store.load_mis_snapshot(today, today);
+        // 2 lines in CommissionAgency patti + 1 line in DirectSale = 3 batches
+        assert_eq!(mis.batches.len(), 3);
+        assert_eq!(mis.summary.total_batches, 3);
+        assert_eq!(mis.summary.total_pkgs, 47); // 20 + 15 + 12
+        assert_eq!(mis.summary.pending_crates, 32);
+        assert!(mis.summary.audit_event_count >= 9); // 3 crates + 4 vouchers + 2 trades
     }
 }

@@ -5,12 +5,15 @@ use crate::updater::{
 use counts_core::Firm;
 use counts_db::config::AppConfig;
 use eframe::egui::{self, RichText};
+use rust_decimal::Decimal;
+use std::str::FromStr;
 
 pub enum SettingsAction {
     None,
     SaveConfig,
     SaveFirm(Firm),
     Disconnect,
+    SignOut,
     CheckForUpdates,
     InstallUpdate(UpdateInfo),
     RestartApp,
@@ -23,20 +26,50 @@ pub fn show(
     firm: &mut Firm,
     backend_label: &str,
     updater_state: &UpdaterState,
+    is_root: bool,
+    current_user_label: &str,
     p: Palette,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
 
-    ui.label(RichText::new("Settings & Firm Profile").size(22.0).strong());
-    ui.label(
-        RichText::new(format!("Active database: {backend_label}"))
-            .size(12.0)
-            .color(p.text_muted),
-    );
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Settings & Firm Profile").size(22.0).strong());
+            ui.label(
+                RichText::new(format!(
+                    "Active database: {backend_label}  •  Signed in: {current_user_label}"
+                ))
+                .size(12.0)
+                .color(p.text_muted),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Sign Out").clicked() {
+                action = SettingsAction::SignOut;
+            }
+        });
+    });
+
+    if !is_root {
+        ui.add_space(6.0);
+        egui::Frame::new()
+            .fill(p.warning_bg)
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Locked — only `root` can change the database pointer, software settings, default tax/arhat parameters, or install updates.",
+                    )
+                    .color(p.warning_fg)
+                    .size(12.0),
+                );
+            });
+    }
     ui.add_space(12.0);
 
     ui.horizontal_top(|ui| {
-        // Firm profile
+        // Firm profile & mandi parameters
         egui::Frame::new()
             .fill(p.bg_card)
             .stroke(egui::Stroke::new(1.0, p.border))
@@ -44,37 +77,51 @@ pub fn show(
             .inner_margin(egui::Margin::same(16))
             .show(ui, |ui| {
                 ui.set_min_width(420.0);
-                ui.label(RichText::new("Firm & Mandi Details").strong().size(15.0));
+                ui.label(
+                    RichText::new("Firm & Mandi Parameters")
+                        .strong()
+                        .size(15.0),
+                );
                 ui.add_space(8.0);
 
-                egui::Grid::new("firm_settings_grid")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Firm Name");
-                        ui.add(egui::TextEdit::singleline(&mut firm.name).desired_width(240.0));
-                        ui.end_row();
+                ui.add_enabled_ui(is_root, |ui| {
+                    egui::Grid::new("firm_settings_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("Firm Name");
+                            ui.add(egui::TextEdit::singleline(&mut firm.name).desired_width(240.0));
+                            ui.end_row();
 
-                        opt_row(ui, "Mandi / Yard", &mut firm.mandi_name);
-                        opt_row(ui, "Address", &mut firm.address);
-                        opt_row(ui, "City", &mut firm.city);
-                        opt_row(ui, "Phone", &mut firm.phone);
-                        opt_row(ui, "APMC License", &mut firm.license_no);
-                        opt_row(ui, "GSTIN", &mut firm.gstin);
-                    });
+                            opt_row(ui, "Mandi / Yard", &mut firm.mandi_name);
+                            opt_row(ui, "Address", &mut firm.address);
+                            opt_row(ui, "City", &mut firm.city);
+                            opt_row(ui, "Phone", &mut firm.phone);
+                            opt_row(ui, "APMC License", &mut firm.license_no);
+                            opt_row(ui, "GSTIN", &mut firm.gstin);
 
-                ui.add_space(12.0);
-                if ui
-                    .add(egui::Button::new("Save Firm Profile").fill(p.accent))
-                    .clicked()
-                {
-                    action = SettingsAction::SaveFirm(firm.clone());
-                }
+                            ui.label("Default Arhat (%)");
+                            dec_input(ui, &mut firm.default_arhat_pct, 100.0);
+                            ui.end_row();
+
+                            ui.label("Default Mandi Tax (%)");
+                            dec_input(ui, &mut firm.default_mandi_tax_pct, 100.0);
+                            ui.end_row();
+                        });
+
+                    ui.add_space(12.0);
+                    if ui
+                        .add(egui::Button::new("Save Firm Profile").fill(p.accent))
+                        .clicked()
+                    {
+                        action = SettingsAction::SaveFirm(firm.clone());
+                    }
+                });
             });
 
         ui.add_space(12.0);
 
-        // Workstation & printer config
+        // Workstation, DB pointer & printer config
         egui::Frame::new()
             .fill(p.bg_card)
             .stroke(egui::Stroke::new(1.0, p.border))
@@ -83,67 +130,73 @@ pub fn show(
             .show(ui, |ui| {
                 ui.set_min_width(380.0);
                 ui.label(
-                    RichText::new("Workstation & Printing")
+                    RichText::new("Workstation, Printing & DB Pointer")
                         .strong()
                         .size(15.0),
                 );
                 ui.add_space(8.0);
 
-                egui::Grid::new("ws_settings_grid")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Operator Name");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut config.operator_name)
-                                .desired_width(210.0),
-                        );
-                        ui.end_row();
+                ui.add_enabled_ui(is_root, |ui| {
+                    egui::Grid::new("ws_settings_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("Counter / PC Label");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut config.workstation_label)
+                                    .desired_width(210.0),
+                            );
+                            ui.end_row();
 
-                        ui.label("Counter / PC Label");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut config.workstation_label)
-                                .desired_width(210.0),
-                        );
-                        ui.end_row();
+                            ui.label("Thermal Paper");
+                            egui::ComboBox::from_id_salt("thermal_width_sel")
+                                .selected_text(format!("{} mm", config.thermal_width_mm))
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut config.thermal_width_mm,
+                                        58,
+                                        "58 mm (32 cols)",
+                                    );
+                                    ui.selectable_value(
+                                        &mut config.thermal_width_mm,
+                                        80,
+                                        "80 mm (48 cols)",
+                                    );
+                                });
+                            ui.end_row();
 
-                        ui.label("Thermal Paper");
-                        egui::ComboBox::from_id_salt("thermal_width_sel")
-                            .selected_text(format!("{} mm", config.thermal_width_mm))
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut config.thermal_width_mm,
-                                    58,
-                                    "58 mm (32 cols)",
-                                );
-                                ui.selectable_value(
-                                    &mut config.thermal_width_mm,
-                                    80,
-                                    "80 mm (48 cols)",
-                                );
-                            });
-                        ui.end_row();
+                            ui.label("DB Pointer");
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}:{}/{}",
+                                    config.host, config.port, config.database
+                                ))
+                                .size(11.5)
+                                .color(p.text_muted),
+                            );
+                            ui.end_row();
 
-                        ui.label("Theme");
-                        ui.checkbox(&mut config.dark_mode, "Dark mode");
-                        ui.end_row();
+                            ui.label("Theme");
+                            ui.checkbox(&mut config.dark_mode, "Dark mode");
+                            ui.end_row();
 
-                        ui.label("Updates");
-                        ui.checkbox(&mut config.auto_check_updates, "Auto-check on startup");
-                        ui.end_row();
+                            ui.label("Updates");
+                            ui.checkbox(&mut config.auto_check_updates, "Auto-check on startup");
+                            ui.end_row();
+                        });
+
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(egui::Button::new("Save Workstation Settings").fill(p.accent))
+                            .clicked()
+                        {
+                            action = SettingsAction::SaveConfig;
+                        }
+                        if ui.button("Switch DB / Disconnect").clicked() {
+                            action = SettingsAction::Disconnect;
+                        }
                     });
-
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(egui::Button::new("Save Workstation Settings").fill(p.accent))
-                        .clicked()
-                    {
-                        action = SettingsAction::SaveConfig;
-                    }
-                    if ui.button("Switch DB / Disconnect").clicked() {
-                        action = SettingsAction::Disconnect;
-                    }
                 });
             });
     });
@@ -208,7 +261,8 @@ pub fn show(
                                 .strong()
                                 .color(p.accent),
                         );
-                        if info.asset_url.is_some()
+                        if is_root
+                            && info.asset_url.is_some()
                             && ui
                                 .add(
                                     egui::Button::new(RichText::new("Download & Install").strong())
@@ -248,9 +302,10 @@ pub fn show(
                             .strong()
                             .color(p.inflow),
                         );
-                        if ui
-                            .add(egui::Button::new("Restart Now").fill(p.inflow))
-                            .clicked()
+                        if is_root
+                            && ui
+                                .add(egui::Button::new("Restart Now").fill(p.inflow))
+                                .clicked()
                         {
                             action = SettingsAction::RestartApp;
                         }
@@ -283,6 +338,23 @@ pub fn show(
         });
 
     action
+}
+
+fn dec_input(ui: &mut egui::Ui, value: &mut Decimal, width: f32) {
+    let mut num = value.to_string().parse::<f64>().unwrap_or(0.0);
+    let resp = ui.add_sized(
+        [width, 22.0],
+        egui::DragValue::new(&mut num)
+            .range(0.0..=100.0)
+            .speed(0.1)
+            .fixed_decimals(2)
+            .suffix(" %"),
+    );
+    if resp.changed()
+        && let Ok(parsed) = Decimal::from_str(&format!("{num:.2}"))
+    {
+        *value = parsed;
+    }
 }
 
 fn opt_row(ui: &mut egui::Ui, label: &str, value: &mut Option<String>) {

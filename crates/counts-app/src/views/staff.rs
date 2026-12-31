@@ -1,0 +1,370 @@
+use crate::theme::Palette;
+use counts_core::{UserAccount, UserRole};
+use counts_db::CreateUserRequest;
+use eframe::egui::{self, RichText};
+use uuid::Uuid;
+
+pub enum StaffAction {
+    None,
+    Refresh,
+    CreateUser(CreateUserRequest),
+    UpdateUser {
+        user_id: Uuid,
+        display_name: String,
+        role: UserRole,
+        is_active: bool,
+    },
+    ResetPassword {
+        user_id: Uuid,
+        new_password: String,
+    },
+}
+
+pub struct StaffState {
+    pub add_open: bool,
+    pub new_username: String,
+    pub new_display_name: String,
+    pub new_role: UserRole,
+    pub new_password: String,
+    pub form_error: Option<String>,
+
+    pub edit_user: Option<UserAccount>,
+    pub edit_display_name: String,
+    pub edit_role: UserRole,
+    pub edit_active: bool,
+
+    pub reset_target: Option<UserAccount>,
+    pub reset_password: String,
+}
+
+impl Default for StaffState {
+    fn default() -> Self {
+        Self {
+            add_open: false,
+            new_username: String::new(),
+            new_display_name: String::new(),
+            new_role: UserRole::Emp,
+            new_password: String::new(),
+            form_error: None,
+            edit_user: None,
+            edit_display_name: String::new(),
+            edit_role: UserRole::Emp,
+            edit_active: true,
+            reset_target: None,
+            reset_password: String::new(),
+        }
+    }
+}
+
+impl StaffState {
+    pub fn clear_add_form(&mut self) {
+        self.add_open = false;
+        self.new_username.clear();
+        self.new_display_name.clear();
+        self.new_role = UserRole::Emp;
+        self.new_password.clear();
+        self.form_error = None;
+    }
+}
+
+pub fn show(
+    ui: &mut egui::Ui,
+    current_user: &UserAccount,
+    users: &[UserAccount],
+    state: &mut StaffState,
+    p: Palette,
+) -> StaffAction {
+    let mut action = StaffAction::None;
+    let actor_role = current_user.role;
+
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Staff & Roles").size(22.0).strong());
+            let scope_note = if actor_role == UserRole::Root {
+                "root can manage all roles (emp, accountant, admin, root)."
+            } else {
+                "admin can manage emp and accountant accounts only."
+            };
+            ui.label(RichText::new(scope_note).size(12.0).color(p.text_muted));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(egui::Button::new(RichText::new("+ Add Staff User").strong()).fill(p.accent))
+                .clicked()
+            {
+                state.add_open = !state.add_open;
+                state.form_error = None;
+            }
+            if ui.button("Refresh").clicked() {
+                action = StaffAction::Refresh;
+            }
+        });
+    });
+
+    ui.add_space(10.0);
+
+    // Role legend card
+    egui::Frame::new()
+        .fill(p.bg_card)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                role_pill(ui, "emp", "Read-only", p.text_muted);
+                role_pill(ui, "accountant", "Read & Write", p.accent);
+                role_pill(ui, "admin", "R/W + MIS + Staff (emp/acct)", p.inflow);
+                role_pill(ui, "root", "Full control + DB pointer + Settings", p.udhaar);
+            });
+        });
+
+    ui.add_space(10.0);
+
+    // Add Staff User form
+    if state.add_open {
+        egui::Frame::new()
+            .fill(p.bg_card)
+            .stroke(egui::Stroke::new(1.0, p.accent))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.label(RichText::new("Create New User Account").strong().size(14.0));
+                ui.add_space(6.0);
+                egui::Grid::new("add_user_grid")
+                    .num_columns(4)
+                    .spacing([10.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Username");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.new_username)
+                                .desired_width(170.0)
+                                .hint_text("e.g. rajesh"),
+                        );
+                        ui.label("Display Name");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.new_display_name)
+                                .desired_width(190.0)
+                                .hint_text("Rajesh Kumar"),
+                        );
+                        ui.end_row();
+
+                        ui.label("Role");
+                        egui::ComboBox::from_id_salt("new_user_role_sel")
+                            .selected_text(state.new_role.label())
+                            .show_ui(ui, |ui| {
+                                for r in UserRole::ALL {
+                                    if actor_role.can_manage_role(r) {
+                                        ui.selectable_value(&mut state.new_role, r, r.label());
+                                    }
+                                }
+                            });
+                        ui.label("Password");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.new_password)
+                                .password(true)
+                                .desired_width(190.0)
+                                .hint_text("Min 4 characters"),
+                        );
+                        ui.end_row();
+                    });
+
+                if let Some(ref err) = state.form_error {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(err).color(p.outflow).size(12.0));
+                }
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new("Create User").fill(p.accent))
+                        .clicked()
+                    {
+                        if state.new_username.trim().is_empty()
+                            || state.new_display_name.trim().is_empty()
+                        {
+                            state.form_error =
+                                Some("Username and display name are required.".into());
+                        } else if state.new_password.len() < 4 {
+                            state.form_error =
+                                Some("Password must be at least 4 characters.".into());
+                        } else if !actor_role.can_manage_role(state.new_role) {
+                            state.form_error = Some("You cannot assign that role.".into());
+                        } else {
+                            state.form_error = None;
+                            action = StaffAction::CreateUser(CreateUserRequest {
+                                username: state.new_username.trim().to_string(),
+                                display_name: state.new_display_name.trim().to_string(),
+                                role: state.new_role,
+                                password: state.new_password.clone(),
+                            });
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        state.clear_add_form();
+                    }
+                });
+            });
+        ui.add_space(10.0);
+    }
+
+    // Users table
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("staff_users_grid")
+                .striped(true)
+                .min_col_width(80.0)
+                .spacing([14.0, 8.0])
+                .show(ui, |ui| {
+                    for h in ["Username", "Display Name", "Role", "Status", "Last Login", "Actions"] {
+                        ui.label(RichText::new(h).strong().size(11.5).color(p.text_muted));
+                    }
+                    ui.end_row();
+
+                    for u in users {
+                        let role_color = match u.role {
+                            UserRole::Root => p.udhaar,
+                            UserRole::Admin => p.inflow,
+                            UserRole::Accountant => p.accent,
+                            UserRole::Emp => p.text_muted,
+                        };
+                        ui.label(RichText::new(&u.username).strong());
+                        ui.label(&u.display_name);
+                        ui.label(RichText::new(u.role.as_str()).strong().color(role_color));
+                        ui.label(
+                            RichText::new(if u.is_active { "Active" } else { "Disabled" }).color(
+                                if u.is_active { p.inflow } else { p.outflow },
+                            ),
+                        );
+                        let last = u
+                            .last_login_at
+                            .map(|t| t.format("%d-%m-%Y %H:%M").to_string())
+                            .unwrap_or_else(|| "Never".into());
+                        ui.label(RichText::new(last).size(11.5).color(p.text_muted));
+
+                        let can_edit = actor_role.can_manage_role(u.role);
+                        ui.horizontal(|ui| {
+                            if can_edit {
+                                if ui.small_button("Edit").clicked() {
+                                    state.edit_user = Some(u.clone());
+                                    state.edit_display_name = u.display_name.clone();
+                                    state.edit_role = u.role;
+                                    state.edit_active = u.is_active;
+                                }
+                                if ui.small_button("Reset Password").clicked() {
+                                    state.reset_target = Some(u.clone());
+                                    state.reset_password.clear();
+                                }
+                            } else {
+                                ui.label(
+                                    RichText::new("Locked (root only)")
+                                        .size(11.0)
+                                        .color(p.text_muted),
+                                );
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+
+    // Edit user modal
+    if let Some(target) = state.edit_user.clone() {
+        egui::Window::new(format!("Edit User '{}'", target.username))
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                egui::Grid::new("edit_user_grid")
+                    .num_columns(2)
+                    .spacing([10.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Display Name");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.edit_display_name)
+                                .desired_width(220.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Role");
+                        egui::ComboBox::from_id_salt("edit_user_role_sel")
+                            .selected_text(state.edit_role.label())
+                            .show_ui(ui, |ui| {
+                                for r in UserRole::ALL {
+                                    if actor_role.can_manage_role(r) {
+                                        ui.selectable_value(&mut state.edit_role, r, r.label());
+                                    }
+                                }
+                            });
+                        ui.end_row();
+
+                        ui.label("Account");
+                        ui.checkbox(&mut state.edit_active, "Active (can sign in)");
+                        ui.end_row();
+                    });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new("Save Changes").fill(p.accent))
+                        .clicked()
+                    {
+                        action = StaffAction::UpdateUser {
+                            user_id: target.id,
+                            display_name: state.edit_display_name.trim().to_string(),
+                            role: state.edit_role,
+                            is_active: state.edit_active,
+                        };
+                        state.edit_user = None;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        state.edit_user = None;
+                    }
+                });
+            });
+    }
+
+    // Reset password modal
+    if let Some(target) = state.reset_target.clone() {
+        egui::Window::new(format!("Reset Password for '{}'", target.username))
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                ui.label("Enter new password (min 4 characters):");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.reset_password)
+                        .password(true)
+                        .desired_width(240.0),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            state.reset_password.len() >= 4,
+                            egui::Button::new("Set New Password").fill(p.accent),
+                        )
+                        .clicked()
+                    {
+                        action = StaffAction::ResetPassword {
+                            user_id: target.id,
+                            new_password: state.reset_password.clone(),
+                        };
+                        state.reset_target = None;
+                        state.reset_password.clear();
+                    }
+                    if ui.button("Cancel").clicked() {
+                        state.reset_target = None;
+                        state.reset_password.clear();
+                    }
+                });
+            });
+    }
+
+    action
+}
+
+fn role_pill(ui: &mut egui::Ui, role: &str, desc: &str, color: egui::Color32) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(role).strong().color(color).size(11.5));
+        ui.label(RichText::new(format!("= {desc}")).size(11.5));
+    });
+    ui.add_space(10.0);
+}

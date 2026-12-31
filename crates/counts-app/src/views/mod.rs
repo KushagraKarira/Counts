@@ -2,5 +2,8 @@ pub mod billing;
 pub mod cashbook;
 pub mod connect;
 pub mod crates;
+pub mod login;
+pub mod mis;
 pub mod parties;
 pub mod settings;
+pub mod staff;

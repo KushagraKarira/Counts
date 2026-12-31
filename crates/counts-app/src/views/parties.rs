@@ -141,14 +141,28 @@ pub fn show(
     summaries: &[PartyBalanceSummary],
     statement: Option<&PartyStatement>,
     state: &mut PartiesState,
+    can_write: bool,
     p: Palette,
 ) -> PartiesAction {
+    if !can_write {
+        state.form_open = false;
+    }
     let mut action = PartiesAction::None;
 
     // Header
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new("Party Khata & Ledgers").size(22.0).strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Party Khata & Ledgers").size(22.0).strong());
+                if !can_write {
+                    ui.label(
+                        RichText::new("  •  Read-only (emp)")
+                            .size(12.0)
+                            .strong()
+                            .color(p.udhaar),
+                    );
+                }
+            });
             ui.label(
                 RichText::new(
                     "Running Dr/Cr statements for farmers (kisan), buyers (kharedar), traders & staff",
@@ -158,9 +172,10 @@ pub fn show(
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(egui::Button::new(RichText::new("+ New Party").strong()).fill(p.accent))
-                .clicked()
+            if can_write
+                && ui
+                    .add(egui::Button::new(RichText::new("+ New Party").strong()).fill(p.accent))
+                    .clicked()
             {
                 state.open_new();
             }
@@ -510,21 +525,23 @@ pub fn show(
                         {
                             action = PartiesAction::ExportStatementPdf(PageSize::A4);
                         }
-                        if party.is_active {
-                            if ui.button("Archive").clicked() {
+                        if can_write {
+                            if party.is_active {
+                                if ui.button("Archive").clicked() {
+                                    action = PartiesAction::SetPartyActive {
+                                        party_id: party.id,
+                                        active: false,
+                                    };
+                                }
+                            } else if ui.button("Restore").clicked() {
                                 action = PartiesAction::SetPartyActive {
                                     party_id: party.id,
-                                    active: false,
+                                    active: true,
                                 };
                             }
-                        } else if ui.button("Restore").clicked() {
-                            action = PartiesAction::SetPartyActive {
-                                party_id: party.id,
-                                active: true,
-                            };
-                        }
-                        if ui.button("Edit").clicked() {
-                            state.open_edit(party);
+                            if ui.button("Edit").clicked() {
+                                state.open_edit(party);
+                            }
                         }
                     });
                 });

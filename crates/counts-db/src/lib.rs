@@ -1,11 +1,12 @@
+pub mod auth;
 pub mod config;
 pub mod memory;
 pub mod postgres;
 
 use chrono::NaiveDate;
 use counts_core::{
-    Account, BalanceSide, CashbookSummary, CrateMovement, CrateOverviewSummary, CrateType, Firm,
-    Party, PartyType, Voucher,
+    Account, AuditLogEntry, BalanceSide, BatchRecord, CashbookSummary, CrateMovement,
+    CrateOverviewSummary, CrateType, Firm, MisSummary, Party, PartyType, UserRole, Voucher,
 };
 use rust_decimal::Decimal;
 use thiserror::Error;
@@ -20,10 +21,30 @@ pub enum DbError {
     Core(#[from] counts_core::CoreError),
     #[error("Configuration error: {0}")]
     Config(String),
+    #[error("Authentication failed: {0}")]
+    Auth(String),
     #[error("Record not found: {0}")]
     NotFound(String),
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateUserRequest {
+    pub username: String,
+    pub display_name: String,
+    pub role: UserRole,
+    pub password: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MisSnapshot {
+    pub from_date: NaiveDate,
+    pub to_date: NaiveDate,
+    pub summary: MisSummary,
+    pub batches: Vec<BatchRecord>,
+    pub crate_movements: Vec<CrateMovement>,
+    pub audit_logs: Vec<AuditLogEntry>,
 }
 
 #[derive(Debug, Clone)]

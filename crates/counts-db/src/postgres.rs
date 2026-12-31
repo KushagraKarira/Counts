@@ -1,13 +1,17 @@
-use crate::{CrateSnapshot, CrateTypeFormRequest, DaybookSnapshot, DbError, NewPartyRequest, PartyFormRequest};
+use crate::auth::{hash_password, verify_password};
+use crate::{
+    CrateSnapshot, CrateTypeFormRequest, CreateUserRequest, DaybookSnapshot, DbError, MisSnapshot,
+    NewPartyRequest, PartyFormRequest,
+};
 use chrono::{NaiveDate, Utc};
 use counts_core::{
-    Account, AccountSubtype, AccountType, BalanceSide, CashbookSummary, ChargeSide, CrateMovement,
-    CrateMovementStatus, CrateMovementType, CrateType, Firm, NewCrateMovementRequest,
-    NewTradeRequest, NewVoucherRequest, Party, PartyBalanceSummary, PartyStatement, PartyType,
-    PaymentMode, RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLine, TradeMode,
-    TradeStatus, Voucher, VoucherEntry, VoucherStatus, VoucherType, build_balanced_entries,
-    build_party_statement, build_trade_voucher, compute_party_crate_balances, signed_amount,
-    summarize_crates,
+    Account, AccountSubtype, AccountType, AuditLogEntry, BalanceSide, BatchRecord,
+    CashbookSummary, ChargeSide, CrateMovement, CrateMovementStatus, CrateMovementType, CrateType,
+    Firm, MisSummary, NewCrateMovementRequest, NewTradeRequest, NewVoucherRequest, Party,
+    PartyBalanceSummary, PartyStatement, PartyType, PaymentMode, RawPartyEntry, Trade,
+    TradeAccounts, TradeCharge, TradeLine, TradeMode, TradeStatus, UserAccount, UserRole, Voucher,
+    VoucherEntry, VoucherStatus, VoucherType, build_balanced_entries, build_party_statement,
+    build_trade_voucher, compute_party_crate_balances, signed_amount, summarize_crates,
 };
 use std::collections::HashMap;
 use rust_decimal::Decimal;
@@ -1254,6 +1258,452 @@ impl PostgresStore {
 
         tx.commit().await?;
         Ok(())
+    }
+
+    pub async fn has_any_users(&self) -> Result<bool, DbError> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE firm_id = $1")
+            .bind(self.firm_id)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(count > 0)
+    }
+
+    pub async fn bootstrap_root(
+        &self,
+        username: &str,
+        display_name: &str,
+        password: &str,
+    ) -> Result<UserAccount, DbError> {
+        if self.has_any_users().await? {
+            return Err(DbError::Auth(
+                "Users already exist; sign in with an existing account.".into(),
+            ));
+        }
+        let uname = username.trim().to_lowercase();
+        if uname.is_empty() {
+            return Err(DbError::Core(counts_core::CoreError::MissingField(
+                "username",
+            )));
+        }
+        let dname = if display_name.trim().is_empty() {
+            "Root Administrator".to_string()
+        } else {
+            display_name.trim().to_string()
+        };
+        let hash = hash_password(password)?;
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+
+        sqlx::query(
+            r#"INSERT INTO users (id, firm_id, username, display_name, role, password_hash, is_active, created_at)
+               VALUES ($1, $2, $3, $4, 'root', $5, TRUE, $6)"#,
+        )
+        .bind(id)
+        .bind(self.firm_id)
+        .bind(&uname)
+        .bind(&dname)
+        .bind(&hash)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(UserAccount {
+            id,
+            firm_id: self.firm_id,
+            username: uname,
+            display_name: dname,
+            role: UserRole::Root,
+            is_active: true,
+            last_login_at: Some(now),
+            created_at: now,
+        })
+    }
+
+    pub async fn authenticate(
+        &self,
+        username: &str,
+        password: &str,
+        workstation: Option<&str>,
+    ) -> Result<UserAccount, DbError> {
+        let uname = username.trim().to_lowercase();
+        let row = sqlx::query(
+            r#"SELECT id, firm_id, username, display_name, role, password_hash, is_active,
+                      last_login_at, created_at
+               FROM users
+               WHERE firm_id = $1 AND lower(username) = $2"#,
+        )
+        .bind(self.firm_id)
+        .bind(&uname)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| DbError::Auth("Invalid username or password.".into()))?;
+
+        let active: bool = row.get("is_active");
+        if !active {
+            return Err(DbError::Auth("This user account is deactivated.".into()));
+        }
+        let stored_hash: String = row.get("password_hash");
+        if !verify_password(password, &stored_hash) {
+            return Err(DbError::Auth("Invalid username or password.".into()));
+        }
+
+        let id: Uuid = row.get("id");
+        let now = Utc::now();
+        sqlx::query("UPDATE users SET last_login_at = $2 WHERE id = $1")
+            .bind(id)
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+
+        let _ = sqlx::query(
+            r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
+               VALUES ($1, 'user', $2, 'login', $3, $4, '{}'::jsonb)"#,
+        )
+        .bind(self.firm_id)
+        .bind(id)
+        .bind(&uname)
+        .bind(workstation)
+        .execute(&self.pool)
+        .await;
+
+        Ok(UserAccount {
+            id,
+            firm_id: row.get("firm_id"),
+            username: row.get("username"),
+            display_name: row.get("display_name"),
+            role: UserRole::from_db(row.get::<String, _>("role").as_str()),
+            is_active: active,
+            last_login_at: Some(now),
+            created_at: row.get("created_at"),
+        })
+    }
+
+    pub async fn list_users(&self) -> Result<Vec<UserAccount>, DbError> {
+        let rows = sqlx::query(
+            r#"SELECT id, firm_id, username, display_name, role, is_active, last_login_at, created_at
+               FROM users
+               WHERE firm_id = $1
+               ORDER BY CASE role
+                   WHEN 'root' THEN 0
+                   WHEN 'admin' THEN 1
+                   WHEN 'accountant' THEN 2
+                   ELSE 3
+               END, lower(username)"#,
+        )
+        .bind(self.firm_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| UserAccount {
+                id: r.get("id"),
+                firm_id: r.get("firm_id"),
+                username: r.get("username"),
+                display_name: r.get("display_name"),
+                role: UserRole::from_db(r.get::<String, _>("role").as_str()),
+                is_active: r.get("is_active"),
+                last_login_at: r.get("last_login_at"),
+                created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+
+    pub async fn create_user(
+        &self,
+        req: CreateUserRequest,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<UserAccount, DbError> {
+        let uname = req.username.trim().to_lowercase();
+        let dname = req.display_name.trim();
+        if uname.is_empty() || dname.is_empty() {
+            return Err(DbError::Core(counts_core::CoreError::MissingField(
+                "username and display name",
+            )));
+        }
+        let hash = hash_password(&req.password)?;
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            r#"INSERT INTO users (id, firm_id, username, display_name, role, password_hash, is_active, created_at)
+               VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)"#,
+        )
+        .bind(id)
+        .bind(self.firm_id)
+        .bind(&uname)
+        .bind(dname)
+        .bind(req.role.as_str())
+        .bind(&hash)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
+               VALUES ($1, 'user', $2, 'create', $3, $4, $5)"#,
+        )
+        .bind(self.firm_id)
+        .bind(id)
+        .bind(actor)
+        .bind(workstation)
+        .bind(serde_json::json!({ "username": uname, "role": req.role.as_str() }))
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+
+        Ok(UserAccount {
+            id,
+            firm_id: self.firm_id,
+            username: uname,
+            display_name: dname.to_string(),
+            role: req.role,
+            is_active: true,
+            last_login_at: None,
+            created_at: now,
+        })
+    }
+
+    pub async fn update_user(
+        &self,
+        user_id: Uuid,
+        display_name: &str,
+        role: UserRole,
+        is_active: bool,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        let current_role_str: Option<String> =
+            sqlx::query_scalar("SELECT role FROM users WHERE id = $1 AND firm_id = $2")
+                .bind(user_id)
+                .bind(self.firm_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(cur_str) = current_role_str else {
+            return Err(DbError::NotFound("User not found".into()));
+        };
+        let cur_role = UserRole::from_db(&cur_str);
+        if cur_role == UserRole::Root && (role != UserRole::Root || !is_active) {
+            let root_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM users WHERE firm_id = $1 AND role = 'root' AND is_active = TRUE",
+            )
+            .bind(self.firm_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if root_count <= 1 {
+                return Err(DbError::Auth(
+                    "Cannot deactivate or demote the last active root user.".into(),
+                ));
+            }
+        }
+
+        sqlx::query(
+            r#"UPDATE users SET display_name = $3, role = $4, is_active = $5
+               WHERE id = $1 AND firm_id = $2"#,
+        )
+        .bind(user_id)
+        .bind(self.firm_id)
+        .bind(display_name.trim())
+        .bind(role.as_str())
+        .bind(is_active)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
+               VALUES ($1, 'user', $2, 'update', $3, $4, $5)"#,
+        )
+        .bind(self.firm_id)
+        .bind(user_id)
+        .bind(actor)
+        .bind(workstation)
+        .bind(serde_json::json!({ "role": role.as_str(), "is_active": is_active }))
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn reset_user_password(
+        &self,
+        user_id: Uuid,
+        new_password: &str,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        let hash = hash_password(new_password)?;
+        let mut tx = self.pool.begin().await?;
+        let res = sqlx::query(
+            "UPDATE users SET password_hash = $3 WHERE id = $1 AND firm_id = $2",
+        )
+        .bind(user_id)
+        .bind(self.firm_id)
+        .bind(&hash)
+        .execute(&mut *tx)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Err(DbError::NotFound("User not found".into()));
+        }
+        sqlx::query(
+            r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
+               VALUES ($1, 'user', $2, 'password_reset', $3, $4, '{}'::jsonb)"#,
+        )
+        .bind(self.firm_id)
+        .bind(user_id)
+        .bind(actor)
+        .bind(workstation)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn load_mis_snapshot(
+        &self,
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Result<MisSnapshot, DbError> {
+        let batch_rows = sqlx::query(
+            r#"SELECT t.id AS trade_id, t.bill_prefix, t.bill_no, t.trade_date, t.trade_mode,
+                      t.status, sp.name AS seller_name, bp.name AS buyer_name,
+                      tl.lot_no, tl.commodity_name, tl.bags_or_crates,
+                      tl.gross_weight, tl.tare_weight, tl.net_weight, tl.rate, tl.amount
+               FROM trade_lines tl
+               INNER JOIN trades t ON t.id = tl.trade_id
+               LEFT JOIN parties sp ON sp.id = t.seller_party_id
+               LEFT JOIN parties bp ON bp.id = t.buyer_party_id
+               WHERE t.firm_id = $1 AND t.trade_date >= $2 AND t.trade_date <= $3
+               ORDER BY t.trade_date DESC, t.created_at DESC, tl.line_no ASC"#,
+        )
+        .bind(self.firm_id)
+        .bind(from_date)
+        .bind(to_date)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let batches: Vec<BatchRecord> = batch_rows
+            .into_iter()
+            .map(|r| {
+                let prefix: String = r.get("bill_prefix");
+                let num: i64 = r.get("bill_no");
+                BatchRecord {
+                    trade_id: r.get("trade_id"),
+                    bill_no: format!("{prefix}-{num:05}"),
+                    trade_date: r.get("trade_date"),
+                    trade_mode: TradeMode::from_db(r.get::<String, _>("trade_mode").as_str()),
+                    status: TradeStatus::from_db(r.get::<String, _>("status").as_str()),
+                    lot_no: r.get("lot_no"),
+                    commodity_name: r.get("commodity_name"),
+                    seller_name: r.get("seller_name"),
+                    buyer_name: r.get("buyer_name"),
+                    bags_or_crates: r.get("bags_or_crates"),
+                    gross_weight: r.get("gross_weight"),
+                    tare_weight: r.get("tare_weight"),
+                    net_weight: r.get("net_weight"),
+                    rate: r.get("rate"),
+                    line_amount: r.get("amount"),
+                }
+            })
+            .collect();
+
+        let trade_agg = sqlx::query(
+            r#"SELECT
+                   COALESCE(SUM(gross_amount) FILTER (WHERE status = 'posted' AND trade_mode = 'commission_agency'), 0) AS patti_gross,
+                   COALESCE(SUM(total_charges) FILTER (WHERE status = 'posted'), 0) AS charges,
+                   COALESCE(SUM(net_amount) FILTER (WHERE status = 'posted' AND trade_mode = 'direct_sale'), 0) AS sales,
+                   COALESCE(SUM(net_amount) FILTER (WHERE status = 'posted' AND trade_mode = 'direct_purchase'), 0) AS purchases,
+                   COUNT(*) FILTER (WHERE status = 'voided') AS voided_bills
+               FROM trades
+               WHERE firm_id = $1 AND trade_date >= $2 AND trade_date <= $3"#,
+        )
+        .bind(self.firm_id)
+        .bind(from_date)
+        .bind(to_date)
+        .fetch_one(&self.pool)
+        .await?;
+
+        let crate_snap = self.load_crate_snapshot(to_date).await?;
+        let crate_movements: Vec<CrateMovement> = crate_snap
+            .movements
+            .into_iter()
+            .filter(|m| m.movement_date >= from_date && m.movement_date <= to_date)
+            .collect();
+
+        let party_summaries = self.fetch_party_summaries(false).await?;
+        let mut total_receivables_dr = Decimal::ZERO;
+        let mut total_payables_cr = Decimal::ZERO;
+        for ps in party_summaries {
+            match ps.closing_side {
+                BalanceSide::Dr => total_receivables_dr += ps.closing_balance,
+                BalanceSide::Cr => total_payables_cr += ps.closing_balance,
+            }
+        }
+
+        let audit_rows = sqlx::query(
+            r#"SELECT id, entity_type, entity_id, action, actor, workstation,
+                      details::text AS details_json, created_at
+               FROM audit_log
+               WHERE firm_id = $1
+               ORDER BY created_at DESC
+               LIMIT 500"#,
+        )
+        .bind(self.firm_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let audit_logs: Vec<AuditLogEntry> = audit_rows
+            .into_iter()
+            .map(|r| AuditLogEntry {
+                id: r.get("id"),
+                entity_type: r.get("entity_type"),
+                entity_id: r.get("entity_id"),
+                action: r.get("action"),
+                actor: r.get("actor"),
+                workstation: r.get("workstation"),
+                details_json: r.get("details_json"),
+                created_at: r.get("created_at"),
+            })
+            .collect();
+
+        let mut total_pkgs = 0i64;
+        let mut total_net_weight = Decimal::ZERO;
+        let mut active_batches = 0usize;
+        for b in &batches {
+            if b.status == TradeStatus::Posted {
+                active_batches += 1;
+                total_pkgs += b.bags_or_crates as i64;
+                total_net_weight += b.net_weight;
+            }
+        }
+
+        let summary = MisSummary {
+            total_batches: active_batches,
+            total_pkgs,
+            total_net_weight: total_net_weight.round_dp(3),
+            commission_gross: trade_agg.get("patti_gross"),
+            total_charges_arhat: trade_agg.get("charges"),
+            direct_sales: trade_agg.get("sales"),
+            direct_purchases: trade_agg.get("purchases"),
+            total_receivables_dr,
+            total_payables_cr,
+            pending_crates: crate_snap.summary.total_pending,
+            voided_bills: trade_agg.get::<i64, _>("voided_bills").max(0) as usize,
+            audit_event_count: audit_logs.len(),
+        };
+
+        Ok(MisSnapshot {
+            from_date,
+            to_date,
+            summary,
+            batches,
+            crate_movements,
+            audit_logs,
+        })
     }
 }
 

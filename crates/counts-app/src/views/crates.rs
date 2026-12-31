@@ -107,15 +107,31 @@ pub fn show(
     state: &mut CratesState,
     operator_name: &str,
     workstation: &str,
+    can_write: bool,
     p: Palette,
 ) -> CratesAction {
     state.ensure_default_crate(&snap.crate_types);
+    if !can_write {
+        state.entry_open = false;
+        state.type_modal_open = false;
+        state.void_target = None;
+    }
     let mut action = CratesAction::None;
 
     // Header
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new("Crates / Box / Bardana").size(22.0).strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Crates / Box / Bardana").size(22.0).strong());
+                if !can_write {
+                    ui.label(
+                        RichText::new("  •  Read-only (emp)")
+                            .size(12.0)
+                            .strong()
+                            .color(p.udhaar),
+                    );
+                }
+            });
             ui.label(
                 RichText::new(
                     "Track returnable plastic crates, wooden boxes, cartons & gunny bags per party",
@@ -134,7 +150,7 @@ pub fn show(
             {
                 action = CratesAction::ExportBalancePdf(PageSize::A4);
             }
-            if ui.button("+ Crate Type").clicked() {
+            if can_write && ui.button("+ Crate Type").clicked() {
                 state.type_modal_error = None;
                 state.type_modal_open = true;
             }
@@ -198,31 +214,32 @@ pub fn show(
 
     ui.add_space(10.0);
 
-    // Quick Movement Entry
-    egui::Frame::new()
-        .fill(p.bg_card)
-        .stroke(egui::Stroke::new(1.0, p.border))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let lbl = if state.entry_open {
-                    "▼ Record Crate / Bardana Movement"
-                } else {
-                    "▶ Record Crate / Bardana Movement"
-                };
-                if ui
-                    .selectable_label(false, RichText::new(lbl).strong().size(14.0))
-                    .clicked()
-                {
-                    state.entry_open = !state.entry_open;
-                }
-                ui.label(
-                    RichText::new("F7 Crates / Bardana  •  Updates pending counts immediately")
-                        .size(11.0)
-                        .color(p.text_muted),
-                );
-            });
+    // Quick Movement Entry (write roles only)
+    if can_write {
+        egui::Frame::new()
+            .fill(p.bg_card)
+            .stroke(egui::Stroke::new(1.0, p.border))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let lbl = if state.entry_open {
+                        "▼ Record Crate / Bardana Movement"
+                    } else {
+                        "▶ Record Crate / Bardana Movement"
+                    };
+                    if ui
+                        .selectable_label(false, RichText::new(lbl).strong().size(14.0))
+                        .clicked()
+                    {
+                        state.entry_open = !state.entry_open;
+                    }
+                    ui.label(
+                        RichText::new("F7 Crates / Bardana  •  Updates pending counts immediately")
+                            .size(11.0)
+                            .color(p.text_muted),
+                    );
+                });
 
             if state.entry_open {
                 ui.add_space(8.0);
@@ -368,6 +385,7 @@ pub fn show(
                 }
             }
         });
+    }
 
     ui.add_space(10.0);
 
@@ -539,7 +557,7 @@ pub fn show(
                                     );
                                 });
                                 r.col(|ui| {
-                                    if b.pending_qty > 0 && ui.small_button("Return").clicked() {
+                                    if can_write && b.pending_qty > 0 && ui.small_button("Return").clicked() {
                                         state.entry_open = true;
                                         state.movement_type = CrateMovementType::Returned;
                                         state.party_id = Some(b.party_id);
@@ -682,7 +700,7 @@ pub fn show(
                                     ui.label(RichText::new(note).color(p.text_muted).size(11.5));
                                 });
                                 r.col(|ui| {
-                                    if !voided && ui.small_button("Void").clicked() {
+                                    if can_write && !voided && ui.small_button("Void").clicked() {
                                         state.void_target = Some(m.clone());
                                         state.void_reason.clear();
                                     }

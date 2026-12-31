@@ -1,13 +1,13 @@
 use chrono::NaiveDate;
 use counts_core::{
     CrateMovement, CrateType, Firm, NewCrateMovementRequest, NewTradeRequest, NewVoucherRequest,
-    Party, PartyBalanceSummary, PartyStatement, Trade, Voucher,
+    Party, PartyBalanceSummary, PartyStatement, Trade, UserAccount, UserRole, Voucher,
 };
 use counts_db::memory::MemoryStore;
 use counts_db::postgres::PostgresStore;
 use counts_db::{
-    CrateSnapshot, CrateTypeFormRequest, DaybookSnapshot, DbError, NewPartyRequest,
-    PartyFormRequest,
+    CrateSnapshot, CrateTypeFormRequest, CreateUserRequest, DaybookSnapshot, DbError, MisSnapshot,
+    NewPartyRequest, PartyFormRequest,
 };
 use tokio::runtime::Runtime;
 use uuid::Uuid;
@@ -39,6 +39,124 @@ impl DataBackend {
         match self {
             Self::Postgres { .. } => "PostgreSQL (Live)",
             Self::Preview(_) => "Preview Mode (Not Saved)",
+        }
+    }
+
+    pub fn has_any_users(&self) -> Result<bool, DbError> {
+        match self {
+            Self::Postgres { store, rt } => rt.block_on(store.has_any_users()),
+            Self::Preview(mem) => Ok(mem.has_any_users()),
+        }
+    }
+
+    pub fn bootstrap_root(
+        &mut self,
+        username: &str,
+        display_name: &str,
+        password: &str,
+    ) -> Result<UserAccount, DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.bootstrap_root(username, display_name, password))
+            }
+            Self::Preview(mem) => mem.bootstrap_root(username, display_name, password),
+        }
+    }
+
+    pub fn authenticate(
+        &mut self,
+        username: &str,
+        password: &str,
+        workstation: Option<&str>,
+    ) -> Result<UserAccount, DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.authenticate(username, password, workstation))
+            }
+            Self::Preview(mem) => mem.authenticate(username, password, workstation),
+        }
+    }
+
+    pub fn authenticate_preview_role(
+        &mut self,
+        role: UserRole,
+        workstation: Option<&str>,
+    ) -> Result<UserAccount, DbError> {
+        match self {
+            Self::Preview(mem) => mem.authenticate_preview_role(role, workstation),
+            Self::Postgres { .. } => Err(DbError::Auth(
+                "Quick role login is only available in Preview Mode.".into(),
+            )),
+        }
+    }
+
+    pub fn list_users(&self) -> Result<Vec<UserAccount>, DbError> {
+        match self {
+            Self::Postgres { store, rt } => rt.block_on(store.list_users()),
+            Self::Preview(mem) => Ok(mem.list_users()),
+        }
+    }
+
+    pub fn create_user(
+        &mut self,
+        req: CreateUserRequest,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<UserAccount, DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.create_user(req, actor, workstation))
+            }
+            Self::Preview(mem) => mem.create_user(req, actor, workstation),
+        }
+    }
+
+    pub fn update_user(
+        &mut self,
+        user_id: Uuid,
+        display_name: &str,
+        role: UserRole,
+        is_active: bool,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.update_user(user_id, display_name, role, is_active, actor, workstation))
+            }
+            Self::Preview(mem) => {
+                mem.update_user(user_id, display_name, role, is_active, actor, workstation)
+            }
+        }
+    }
+
+    pub fn reset_user_password(
+        &mut self,
+        user_id: Uuid,
+        new_password: &str,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.reset_user_password(user_id, new_password, actor, workstation))
+            }
+            Self::Preview(mem) => {
+                mem.reset_user_password(user_id, new_password, actor, workstation)
+            }
+        }
+    }
+
+    pub fn load_mis_snapshot(
+        &self,
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Result<MisSnapshot, DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.load_mis_snapshot(from_date, to_date))
+            }
+            Self::Preview(mem) => Ok(mem.load_mis_snapshot(from_date, to_date)),
         }
     }
 
@@ -93,7 +211,7 @@ impl DataBackend {
             Self::Postgres { store, rt } => {
                 rt.block_on(store.void_voucher(voucher_id, reason, actor, workstation))
             }
-            Self::Preview(mem) => mem.void_voucher(voucher_id, reason),
+            Self::Preview(mem) => mem.void_voucher_as(voucher_id, reason, actor, workstation),
         }
     }
 
@@ -115,7 +233,7 @@ impl DataBackend {
             Self::Postgres { store, rt } => {
                 rt.block_on(store.upsert_party(party_id, req, actor, workstation))
             }
-            Self::Preview(mem) => mem.upsert_party(party_id, req),
+            Self::Preview(mem) => mem.upsert_party_as(party_id, req, actor, workstation),
         }
     }
 
@@ -130,7 +248,7 @@ impl DataBackend {
             Self::Postgres { store, rt } => {
                 rt.block_on(store.set_party_active(party_id, active, actor, workstation))
             }
-            Self::Preview(mem) => mem.set_party_active(party_id, active),
+            Self::Preview(mem) => mem.set_party_active_as(party_id, active, actor, workstation),
         }
     }
 
@@ -159,7 +277,7 @@ impl DataBackend {
             Self::Postgres { store, rt } => {
                 rt.block_on(store.void_trade(trade_id, reason, actor, workstation))
             }
-            Self::Preview(mem) => mem.void_trade(trade_id, reason),
+            Self::Preview(mem) => mem.void_trade_as(trade_id, reason, actor, workstation),
         }
     }
 
@@ -198,15 +316,22 @@ impl DataBackend {
             Self::Postgres { store, rt } => {
                 rt.block_on(store.void_crate_movement(movement_id, reason, actor, workstation))
             }
-            Self::Preview(mem) => mem.void_crate_movement(movement_id, reason),
+            Self::Preview(mem) => {
+                mem.void_crate_movement_as(movement_id, reason, actor, workstation)
+            }
         }
     }
 
-    pub fn update_firm(&mut self, firm: &Firm) -> Result<(), DbError> {
+    pub fn update_firm(
+        &mut self,
+        firm: &Firm,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
         match self {
             Self::Postgres { store, rt } => rt.block_on(store.update_firm(firm)),
             Self::Preview(mem) => {
-                mem.update_firm(firm.clone());
+                mem.update_firm_as(firm.clone(), actor, workstation);
                 Ok(())
             }
         }

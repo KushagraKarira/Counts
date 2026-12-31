@@ -154,14 +154,29 @@ pub fn show(
     operator_name: &str,
     workstation: &str,
     thermal_width: ThermalWidth,
+    can_write: bool,
     p: Palette,
 ) -> BillingAction {
+    if !can_write {
+        state.entry_open = false;
+        state.void_target = None;
+    }
     let mut action = BillingAction::None;
 
     // Header bar
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new("Billing & Auctions").size(22.0).strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Billing & Auctions").size(22.0).strong());
+                if !can_write {
+                    ui.label(
+                        RichText::new("  •  Read-only (emp)")
+                            .size(12.0)
+                            .strong()
+                            .color(p.udhaar),
+                    );
+                }
+            });
             ui.label(
                 RichText::new(
                     "Commission Agency (Patti) & Direct Wholesale Trading  •  Auto-posts to Party Khata",
@@ -269,31 +284,32 @@ pub fn show(
 
     ui.add_space(10.0);
 
-    // Collapsible New Bill / Auction Entry
-    egui::Frame::new()
-        .fill(p.bg_card)
-        .stroke(egui::Stroke::new(1.0, p.border))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let lbl = if state.entry_open {
-                    "▼ New Bill / Auction Patti"
-                } else {
-                    "▶ New Bill / Auction Patti"
-                };
-                if ui
-                    .selectable_label(false, RichText::new(lbl).strong().size(14.0))
-                    .clicked()
-                {
-                    state.entry_open = !state.entry_open;
-                }
-                ui.label(
-                    RichText::new("F6 Billing  •  Auto-updates Party Khata on post")
-                        .size(11.0)
-                        .color(p.text_muted),
-                );
-            });
+    // Collapsible New Bill / Auction Entry (write roles only)
+    if can_write {
+        egui::Frame::new()
+            .fill(p.bg_card)
+            .stroke(egui::Stroke::new(1.0, p.border))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let lbl = if state.entry_open {
+                        "▼ New Bill / Auction Patti"
+                    } else {
+                        "▶ New Bill / Auction Patti"
+                    };
+                    if ui
+                        .selectable_label(false, RichText::new(lbl).strong().size(14.0))
+                        .clicked()
+                    {
+                        state.entry_open = !state.entry_open;
+                    }
+                    ui.label(
+                        RichText::new("F6 Billing  •  Auto-updates Party Khata on post")
+                            .size(11.0)
+                            .color(p.text_muted),
+                    );
+                });
 
             if state.entry_open {
                 ui.add_space(8.0);
@@ -713,6 +729,7 @@ pub fn show(
                 }
             }
         });
+    }
 
     ui.add_space(10.0);
 
@@ -931,7 +948,7 @@ pub fn show(
                                 if ui.small_button("A4").on_hover_text("Export A4 PDF").clicked() {
                                     action = BillingAction::SaveTradePdf(t.clone(), PageSize::A4);
                                 }
-                                if !voided && ui.small_button("Void").clicked() {
+                                if can_write && !voided && ui.small_button("Void").clicked() {
                                     state.void_target = Some(t.clone());
                                     state.void_reason.clear();
                                 }

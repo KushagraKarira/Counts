@@ -19,6 +19,7 @@ counts-core = { path = "crates/counts-core" }
 counts-db = { path = "crates/counts-db" }
 counts-print = { path = "crates/counts-print" }
 
+argon2 = { version = "0.5", features = ["std"] }
 chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
 eframe = { version = "0.38", default-features = false, features = [
