@@ -1,4 +1,7 @@
-use counts_core::{Firm, Voucher, amount_in_words_inr, format_inr_plain};
+use counts_core::{
+    ChargeSide, Firm, Trade, TradeMode, TradeStatus, Voucher, amount_in_words_inr,
+    format_inr_plain,
+};
 
 /// Supported thermal receipt paper widths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +199,141 @@ pub fn render_voucher_escpos(firm: &Firm, voucher: &Voucher, width: ThermalWidth
     // Feed 4 lines & partial cut (GS V 66 0)
     out.extend_from_slice(b"\n\n\n\n");
     out.extend_from_slice(&[0x1D, 0x56, 0x42, 0x00]);
+    out
+}
+
+/// Renders an ASCII-safe thermal parchi / patti / invoice preview for 58mm or 80mm printers.
+pub fn render_trade_text(firm: &Firm, trade: &Trade, width: ThermalWidth) -> String {
+    let cols = width.columns();
+    let sep = "-".repeat(cols);
+    let dsep = "=".repeat(cols);
+    let totals = trade.totals();
+    let mut lines: Vec<String> = Vec::new();
+
+    lines.push(center(&firm.name, cols));
+    if let Some(m) = firm.mandi_name.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(center(m, cols));
+    }
+    if let Some(phone) = firm.phone.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(center(&format!("Ph: {phone}"), cols));
+    }
+    lines.push(dsep.clone());
+    lines.push(center(&trade.trade_mode.label().to_uppercase(), cols));
+    if trade.status == TradeStatus::Voided {
+        lines.push(center("*** VOIDED ***", cols));
+    }
+    lines.push(sep.clone());
+
+    lines.push(two_col(
+        &format!("Bill: {}", trade.display_number()),
+        &format!("Dt: {}", trade.trade_date.format("%d-%m-%Y")),
+        cols,
+    ));
+    if let Some(ref s) = trade.seller_name.as_deref().filter(|s| !s.is_empty()) {
+        for l in wrap(&format!("Seller: {s}"), cols) {
+            lines.push(l);
+        }
+    }
+    if let Some(ref b) = trade.buyer_name.as_deref().filter(|s| !s.is_empty()) {
+        for l in wrap(&format!("Buyer: {b}"), cols) {
+            lines.push(l);
+        }
+    }
+
+    lines.push(sep.clone());
+    for line in &trade.lines {
+        let mut head = line.commodity_name.clone();
+        if let Some(ref lot) = line.lot_no.as_deref().filter(|s| !s.is_empty()) {
+            head.push_str(&format!(" [{lot}]"));
+        }
+        for l in wrap(&head, cols) {
+            lines.push(l);
+        }
+        let qty_str = if line.net_weight > rust_decimal::Decimal::ZERO {
+            format!("{}b/{}kg @ {}", line.bags_or_crates, line.net_weight.normalize(), line.rate)
+        } else {
+            format!("{} pkg @ {}", line.bags_or_crates, line.rate)
+        };
+        lines.push(two_col(
+            &format!("  {qty_str}"),
+            &format_inr_plain(line.amount),
+            cols,
+        ));
+    }
+
+    lines.push(sep.clone());
+    lines.push(two_col(
+        "GROSS",
+        &format!("Rs. {}", format_inr_plain(totals.gross_amount)),
+        cols,
+    ));
+    for c in &trade.charges {
+        if c.side == ChargeSide::FirmExpense {
+            continue;
+        }
+        let sign = match c.side {
+            ChargeSide::DeductFromSeller => "-",
+            ChargeSide::AddToBuyer => "+",
+            ChargeSide::FirmExpense => "",
+        };
+        lines.push(two_col(
+            &format!("{sign} {}", c.label),
+            &format_inr_plain(c.amount),
+            cols,
+        ));
+    }
+
+    lines.push(dsep.clone());
+    match trade.trade_mode {
+        TradeMode::CommissionAgency => {
+            lines.push(two_col(
+                "SELLER NET PAY",
+                &format!("Rs. {}", format_inr_plain(totals.seller_net)),
+                cols,
+            ));
+            lines.push(two_col(
+                "BUYER TOTAL",
+                &format!("Rs. {}", format_inr_plain(totals.buyer_net)),
+                cols,
+            ));
+        }
+        TradeMode::DirectPurchase => {
+            lines.push(two_col(
+                "NET PAYABLE",
+                &format!("Rs. {}", format_inr_plain(totals.seller_net)),
+                cols,
+            ));
+        }
+        TradeMode::DirectSale => {
+            lines.push(two_col(
+                "NET RECEIVABLE",
+                &format!("Rs. {}", format_inr_plain(totals.buyer_net)),
+                cols,
+            ));
+        }
+    }
+    lines.push(dsep);
+    for l in wrap(&amount_in_words_inr(totals.net_amount), cols) {
+        lines.push(l);
+    }
+    lines.push(String::new());
+    lines.push(two_col("Party Sign", "Auth. Sign", cols));
+    lines.push(sep);
+    lines.push(center("Counts by Kushagra Karira", cols));
+    lines.push(center("kushagrakarira.com | JJ Fruits", cols));
+    lines.join("\n")
+}
+
+/// Renders raw ESC/POS bytes for a mandi patti / invoice / purchase bill.
+pub fn render_trade_escpos(firm: &Firm, trade: &Trade, width: ThermalWidth) -> Vec<u8> {
+    let text = render_trade_text(firm, trade, width);
+    let mut out = Vec::with_capacity(text.len() + 32);
+    out.extend_from_slice(&[0x1B, 0x40]); // init
+    for line in text.lines() {
+        push_line(&mut out, line);
+    }
+    out.extend_from_slice(b"\n\n\n\n");
+    out.extend_from_slice(&[0x1D, 0x56, 0x42, 0x00]); // partial cut
     out
 }
 

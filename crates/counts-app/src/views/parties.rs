@@ -1,0 +1,1030 @@
+use crate::theme::Palette;
+use chrono::{Datelike, Duration, Local, NaiveDate};
+use counts_core::{
+    BalanceSide, Party, PartyBalanceSummary, PartyStatement, PartyType, VoucherStatus,
+    format_balance_inr, format_inr, format_inr_plain, parse_amount,
+};
+use counts_db::PartyFormRequest;
+use counts_print::PageSize;
+use eframe::egui::{self, Color32, RichText};
+use egui_extras::{Column, TableBuilder};
+use rust_decimal::Decimal;
+use uuid::Uuid;
+
+pub enum PartiesAction {
+    None,
+    RefreshList,
+    ToggleIncludeArchived,
+    SelectParty(Uuid),
+    ApplyDateRange { from: NaiveDate, to: NaiveDate },
+    SaveParty {
+        id: Option<Uuid>,
+        req: PartyFormRequest,
+    },
+    SetPartyActive {
+        party_id: Uuid,
+        active: bool,
+    },
+    ExportStatementPdf(PageSize),
+}
+
+pub struct PartiesState {
+    pub search: String,
+    pub filter_type: Option<PartyType>,
+    pub include_archived: bool,
+    pub selected_party_id: Option<Uuid>,
+    pub from_date: NaiveDate,
+    pub to_date: NaiveDate,
+    pub from_text: String,
+    pub to_text: String,
+    pub date_error: Option<String>,
+
+    // Add / Edit Party modal
+    pub form_open: bool,
+    pub editing_id: Option<Uuid>,
+    pub form_name: String,
+    pub form_type: PartyType,
+    pub form_village: String,
+    pub form_phone: String,
+    pub form_gstin: String,
+    pub form_opening_text: String,
+    pub form_opening_side: BalanceSide,
+    pub form_credit_limit_text: String,
+    pub form_notes: String,
+    pub form_error: Option<String>,
+}
+
+impl Default for PartiesState {
+    fn default() -> Self {
+        let today = Local::now().date_naive();
+        let from = current_indian_fy_start(today);
+        Self {
+            search: String::new(),
+            filter_type: None,
+            include_archived: false,
+            selected_party_id: None,
+            from_date: from,
+            to_date: today,
+            from_text: from.format("%Y-%m-%d").to_string(),
+            to_text: today.format("%Y-%m-%d").to_string(),
+            date_error: None,
+            form_open: false,
+            editing_id: None,
+            form_name: String::new(),
+            form_type: PartyType::Farmer,
+            form_village: String::new(),
+            form_phone: String::new(),
+            form_gstin: String::new(),
+            form_opening_text: "0.00".to_string(),
+            form_opening_side: BalanceSide::Dr,
+            form_credit_limit_text: String::new(),
+            form_notes: String::new(),
+            form_error: None,
+        }
+    }
+}
+
+impl PartiesState {
+    pub fn open_new(&mut self) {
+        self.editing_id = None;
+        self.form_name.clear();
+        self.form_type = PartyType::Farmer;
+        self.form_village.clear();
+        self.form_phone.clear();
+        self.form_gstin.clear();
+        self.form_opening_text = "0.00".to_string();
+        self.form_opening_side = BalanceSide::Dr;
+        self.form_credit_limit_text.clear();
+        self.form_notes.clear();
+        self.form_error = None;
+        self.form_open = true;
+    }
+
+    pub fn open_edit(&mut self, party: &Party) {
+        self.editing_id = Some(party.id);
+        self.form_name = party.name.clone();
+        self.form_type = party.party_type;
+        self.form_village = party.village_or_city.clone().unwrap_or_default();
+        self.form_phone = party.phone.clone().unwrap_or_default();
+        self.form_gstin = party.gstin.clone().unwrap_or_default();
+        self.form_opening_text = format!("{:.2}", party.opening_balance);
+        self.form_opening_side = party.opening_side;
+        self.form_credit_limit_text = party
+            .credit_limit
+            .map(|d| format!("{d:.2}"))
+            .unwrap_or_default();
+        self.form_notes = party.notes.clone().unwrap_or_default();
+        self.form_error = None;
+        self.form_open = true;
+    }
+
+    pub fn set_dates(&mut self, from: NaiveDate, to: NaiveDate) {
+        self.from_date = from;
+        self.to_date = to;
+        self.from_text = from.format("%Y-%m-%d").to_string();
+        self.to_text = to.format("%Y-%m-%d").to_string();
+        self.date_error = None;
+    }
+}
+
+fn current_indian_fy_start(today: NaiveDate) -> NaiveDate {
+    let year = if today.month() >= 4 {
+        today.year()
+    } else {
+        today.year() - 1
+    };
+    NaiveDate::from_ymd_opt(year, 4, 1).unwrap_or(today)
+}
+
+pub fn show(
+    ui: &mut egui::Ui,
+    summaries: &[PartyBalanceSummary],
+    statement: Option<&PartyStatement>,
+    state: &mut PartiesState,
+    p: Palette,
+) -> PartiesAction {
+    let mut action = PartiesAction::None;
+
+    // Header
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Party Khata & Ledgers").size(22.0).strong());
+            ui.label(
+                RichText::new(
+                    "Running Dr/Cr statements for farmers (kisan), buyers (kharedar), traders & staff",
+                )
+                .size(12.0)
+                .color(p.text_muted),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(egui::Button::new(RichText::new("+ New Party").strong()).fill(p.accent))
+                .clicked()
+            {
+                state.open_new();
+            }
+            if ui.button("Refresh").clicked() {
+                action = PartiesAction::RefreshList;
+            }
+        });
+    });
+
+    ui.add_space(10.0);
+
+    // Overall Party KPI Strip (active parties only)
+    let mut total_receivable = Decimal::ZERO;
+    let mut total_payable = Decimal::ZERO;
+    let mut active_count = 0usize;
+    let mut over_limit_count = 0usize;
+    for s in summaries {
+        if !s.party.is_active {
+            continue;
+        }
+        active_count += 1;
+        if s.over_credit_limit {
+            over_limit_count += 1;
+        }
+        match s.closing_side {
+            BalanceSide::Dr => total_receivable += s.closing_balance,
+            BalanceSide::Cr => total_payable += s.closing_balance,
+        }
+    }
+    let net_signed = total_receivable - total_payable;
+    let (net_amt, net_side) = counts_core::unsigned_with_side(net_signed);
+
+    let avail = ui.available_width();
+    let card_w = ((avail - 30.0) / 4.0).max(150.0);
+    ui.horizontal(|ui| {
+        kpi_card(
+            ui,
+            card_w,
+            "Total Receivables (Dr)",
+            &format_inr(total_receivable),
+            "Parties owe JJ Fruits",
+            p.udhaar,
+            p,
+        );
+        kpi_card(
+            ui,
+            card_w,
+            "Total Payables (Cr)",
+            &format_inr(total_payable),
+            "JJ Fruits owes parties",
+            p.inflow,
+            p,
+        );
+        kpi_card(
+            ui,
+            card_w,
+            "Net Party Position",
+            &format_balance_inr(net_amt, net_side),
+            "Receivable minus payable",
+            p.accent,
+            p,
+        );
+        kpi_card(
+            ui,
+            card_w,
+            "Active Parties",
+            &active_count.to_string(),
+            &format!("{over_limit_count} over credit limit"),
+            if over_limit_count > 0 {
+                p.outflow
+            } else {
+                p.text_primary
+            },
+            p,
+        );
+    });
+
+    ui.add_space(10.0);
+
+    // Search & filter bar
+    ui.horizontal_wrapped(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut state.search)
+                .desired_width(220.0)
+                .hint_text("Search name, village, phone..."),
+        );
+        ui.separator();
+        if ui
+            .selectable_label(state.filter_type.is_none(), "All")
+            .clicked()
+        {
+            state.filter_type = None;
+        }
+        for pt in PartyType::ALL {
+            let short = match pt {
+                PartyType::Farmer => "Farmer",
+                PartyType::Buyer => "Buyer",
+                PartyType::Supplier => "Supplier",
+                PartyType::Trader => "Trader",
+                PartyType::Staff => "Staff",
+                PartyType::Bank => "Bank",
+                PartyType::Other => "Other",
+            };
+            if ui
+                .selectable_label(state.filter_type == Some(pt), short)
+                .clicked()
+            {
+                state.filter_type = Some(pt);
+            }
+        }
+        ui.separator();
+        let mut inc = state.include_archived;
+        if ui.checkbox(&mut inc, "Show archived").changed() {
+            state.include_archived = inc;
+            action = PartiesAction::ToggleIncludeArchived;
+        }
+    });
+
+    ui.add_space(8.0);
+
+    let q = state.search.trim().to_lowercase();
+    let filtered: Vec<&PartyBalanceSummary> = summaries
+        .iter()
+        .filter(|s| {
+            if let Some(ft) = state.filter_type
+                && s.party.party_type != ft
+            {
+                return false;
+            }
+            if !q.is_empty() {
+                let hay = format!(
+                    "{} {} {}",
+                    s.party.name,
+                    s.party.village_or_city.as_deref().unwrap_or(""),
+                    s.party.phone.as_deref().unwrap_or("")
+                )
+                .to_lowercase();
+                if !hay.contains(&q) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    // Master-detail split
+    let total_w = ui.available_width();
+    let list_w = (total_w * 0.34).clamp(290.0, 390.0);
+    let body_h = ui.available_height().max(260.0);
+
+    ui.horizontal_top(|ui| {
+        // Left: Party list
+        egui::Frame::new()
+            .fill(p.bg_card)
+            .stroke(egui::Stroke::new(1.0, p.border))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_width(list_w - 16.0);
+                ui.set_min_height(body_h - 16.0);
+
+                ui.label(
+                    RichText::new(format!("{} account(s)", filtered.len()))
+                        .size(11.5)
+                        .color(p.text_muted),
+                );
+                ui.add_space(4.0);
+
+                if filtered.is_empty() {
+                    ui.add_space(20.0);
+                    ui.label(
+                        RichText::new("No matching parties. Click '+ New Party' to add one.")
+                            .color(p.text_muted)
+                            .size(12.5),
+                    );
+                    return;
+                }
+
+                egui::ScrollArea::vertical()
+                    .id_salt("parties_list_scroll")
+                    .max_height((body_h - 48.0).max(200.0))
+                    .show(ui, |ui| {
+                        for s in filtered {
+                            let is_sel = state.selected_party_id == Some(s.party.id);
+                            let bg = if is_sel {
+                                Color32::from_rgba_unmultiplied(
+                                    p.accent.r(),
+                                    p.accent.g(),
+                                    p.accent.b(),
+                                    32,
+                                )
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            let border = if is_sel { p.accent } else { p.border };
+
+                            let resp = egui::Frame::new()
+                                .fill(bg)
+                                .stroke(egui::Stroke::new(1.0, border))
+                                .corner_radius(egui::CornerRadius::same(6))
+                                .inner_margin(egui::Margin::symmetric(10, 7))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            let mut name_rt = RichText::new(&s.party.name)
+                                                .strong()
+                                                .size(13.0);
+                                            if !s.party.is_active {
+                                                name_rt = name_rt.color(p.text_muted).strikethrough();
+                                            }
+                                            ui.label(name_rt);
+                                            let sub = [
+                                                Some(s.party.party_type.label()),
+                                                s.party.village_or_city.as_deref(),
+                                            ]
+                                            .into_iter()
+                                            .flatten()
+                                            .filter(|t| !t.is_empty())
+                                            .collect::<Vec<_>>()
+                                            .join(" • ");
+                                            ui.label(
+                                                RichText::new(sub)
+                                                    .size(11.0)
+                                                    .color(p.text_muted),
+                                            );
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.vertical(|ui| {
+                                                    let bal_color = if s.closing_balance.is_zero() {
+                                                        p.text_muted
+                                                    } else if s.closing_side == BalanceSide::Dr {
+                                                        p.udhaar
+                                                    } else {
+                                                        p.inflow
+                                                    };
+                                                    ui.label(
+                                                        RichText::new(format_balance_inr(
+                                                            s.closing_balance,
+                                                            s.closing_side,
+                                                        ))
+                                                        .strong()
+                                                        .monospace()
+                                                        .size(12.0)
+                                                        .color(bal_color),
+                                                    );
+                                                    if s.over_credit_limit {
+                                                        ui.label(
+                                                            RichText::new("OVER LIMIT")
+                                                                .size(9.5)
+                                                                .strong()
+                                                                .color(p.outflow),
+                                                        );
+                                                    } else if !s.party.is_active {
+                                                        ui.label(
+                                                            RichText::new("ARCHIVED")
+                                                                .size(9.5)
+                                                                .color(p.text_muted),
+                                                        );
+                                                    }
+                                                });
+                                            },
+                                        );
+                                    });
+                                })
+                                .response
+                                .interact(egui::Sense::click());
+
+                            if resp.clicked() {
+                                state.selected_party_id = Some(s.party.id);
+                                action = PartiesAction::SelectParty(s.party.id);
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
+            });
+
+        ui.add_space(10.0);
+
+        // Right: Selected Party Khata Statement
+        egui::Frame::new()
+            .fill(p.bg_card)
+            .stroke(egui::Stroke::new(1.0, p.border))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_min_width((ui.available_width() - 4.0).max(320.0));
+                ui.set_min_height(body_h - 24.0);
+
+                let Some(stmt) = statement else {
+                    ui.add_space(48.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("Select a party on the left to view their Khata statement.")
+                                .color(p.text_muted)
+                                .size(14.0),
+                        );
+                    });
+                    return;
+                };
+
+                let party = &stmt.party;
+
+                // Party header + actions
+                ui.horizontal_wrapped(|ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&party.name).size(18.0).strong());
+                            ui.label(
+                                RichText::new(party.party_type.label())
+                                    .size(11.5)
+                                    .color(p.accent),
+                            );
+                            if !party.is_active {
+                                ui.label(
+                                    RichText::new("[ARCHIVED]")
+                                        .size(11.0)
+                                        .color(p.outflow)
+                                        .strong(),
+                                );
+                            }
+                        });
+                        let meta = [
+                            party.village_or_city.as_deref(),
+                            party.phone.as_deref(),
+                            party.gstin.as_deref(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("  •  ");
+                        if !meta.is_empty() {
+                            ui.label(RichText::new(meta).size(12.0).color(p.text_muted));
+                        }
+                    });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("A5 PDF").clicked() {
+                            action = PartiesAction::ExportStatementPdf(PageSize::A5);
+                        }
+                        if ui
+                            .add(egui::Button::new("A4 Statement PDF").fill(p.accent))
+                            .clicked()
+                        {
+                            action = PartiesAction::ExportStatementPdf(PageSize::A4);
+                        }
+                        if party.is_active {
+                            if ui.button("Archive").clicked() {
+                                action = PartiesAction::SetPartyActive {
+                                    party_id: party.id,
+                                    active: false,
+                                };
+                            }
+                        } else if ui.button("Restore").clicked() {
+                            action = PartiesAction::SetPartyActive {
+                                party_id: party.id,
+                                active: true,
+                            };
+                        }
+                        if ui.button("Edit").clicked() {
+                            state.open_edit(party);
+                        }
+                    });
+                });
+
+                if let Some(limit) = party.credit_limit
+                    && limit > Decimal::ZERO
+                    && stmt.closing_side == BalanceSide::Dr
+                    && stmt.closing_balance > limit
+                {
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(p.warning_bg)
+                        .corner_radius(egui::CornerRadius::same(5))
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Credit limit exceeded: {} vs limit {}",
+                                    format_inr(stmt.closing_balance),
+                                    format_inr(limit)
+                                ))
+                                .color(p.warning_fg)
+                                .size(11.5)
+                                .strong(),
+                            );
+                        });
+                }
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                // Date range presets + custom inputs
+                let today = Local::now().date_naive();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Period:").size(12.0).color(p.text_muted));
+                    if ui.small_button("This Month").clicked() {
+                        let start = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
+                            .unwrap_or(today);
+                        state.set_dates(start, today);
+                        action = PartiesAction::ApplyDateRange { from: start, to: today };
+                    }
+                    if ui.small_button("Last 30 Days").clicked() {
+                        let start = today - Duration::days(30);
+                        state.set_dates(start, today);
+                        action = PartiesAction::ApplyDateRange { from: start, to: today };
+                    }
+                    if ui.small_button("This FY").clicked() {
+                        let start = current_indian_fy_start(today);
+                        state.set_dates(start, today);
+                        action = PartiesAction::ApplyDateRange { from: start, to: today };
+                    }
+                    if ui.small_button("All Time").clicked() {
+                        let start = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap_or(today);
+                        state.set_dates(start, today);
+                        action = PartiesAction::ApplyDateRange { from: start, to: today };
+                    }
+                    ui.separator();
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.from_text)
+                            .desired_width(88.0)
+                            .hint_text("YYYY-MM-DD"),
+                    );
+                    ui.label("to");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.to_text)
+                            .desired_width(88.0)
+                            .hint_text("YYYY-MM-DD"),
+                    );
+                    if ui.small_button("Apply").clicked() {
+                        match (
+                            NaiveDate::parse_from_str(state.from_text.trim(), "%Y-%m-%d"),
+                            NaiveDate::parse_from_str(state.to_text.trim(), "%Y-%m-%d"),
+                        ) {
+                            (Ok(f), Ok(t)) if f <= t => {
+                                state.from_date = f;
+                                state.to_date = t;
+                                state.date_error = None;
+                                action = PartiesAction::ApplyDateRange { from: f, to: t };
+                            }
+                            _ => {
+                                state.date_error =
+                                    Some("Use valid YYYY-MM-DD dates (From ≤ To).".into());
+                            }
+                        }
+                    }
+                });
+
+                if let Some(ref err) = state.date_error {
+                    ui.label(RichText::new(err).color(p.outflow).size(11.5));
+                }
+
+                ui.add_space(8.0);
+
+                // Statement KPI strip
+                let s_w = ((ui.available_width() - 24.0) / 4.0).max(110.0);
+                ui.horizontal(|ui| {
+                    mini_stat(
+                        ui,
+                        s_w,
+                        "Opening Bal.",
+                        &format_balance_inr(stmt.opening_balance, stmt.opening_side),
+                        p.text_primary,
+                        p,
+                    );
+                    mini_stat(
+                        ui,
+                        s_w,
+                        "Period Debit (Dr)",
+                        &format_inr(stmt.total_debit),
+                        p.udhaar,
+                        p,
+                    );
+                    mini_stat(
+                        ui,
+                        s_w,
+                        "Period Credit (Cr)",
+                        &format_inr(stmt.total_credit),
+                        p.inflow,
+                        p,
+                    );
+                    let close_col = if stmt.closing_side == BalanceSide::Dr {
+                        p.udhaar
+                    } else {
+                        p.inflow
+                    };
+                    mini_stat(
+                        ui,
+                        s_w,
+                        "Closing Bal.",
+                        &format_balance_inr(stmt.closing_balance, stmt.closing_side),
+                        close_col,
+                        p,
+                    );
+                });
+
+                ui.add_space(8.0);
+
+                // Ledger rows
+                if stmt.rows.is_empty() {
+                    ui.add_space(24.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("No voucher entries for this party in the selected range.")
+                                .color(p.text_muted),
+                        );
+                    });
+                } else {
+                    TableBuilder::new(ui)
+                        .id_salt("party_statement_table")
+                        .striped(true)
+                        .resizable(true)
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .column(Column::initial(84.0).at_least(76.0)) // Date
+                        .column(Column::initial(82.0).at_least(72.0)) // Voucher
+                        .column(Column::remainder().at_least(150.0)) // Particulars
+                        .column(Column::initial(100.0).at_least(80.0)) // Debit
+                        .column(Column::initial(100.0).at_least(80.0)) // Credit
+                        .column(Column::initial(126.0).at_least(100.0)) // Running Balance
+                        .header(24.0, |mut header| {
+                            for lbl in [
+                                "Date",
+                                "Voucher",
+                                "Particulars / Mode",
+                                "Debit (₹)",
+                                "Credit (₹)",
+                                "Balance",
+                            ] {
+                                header.col(|ui| {
+                                    ui.label(RichText::new(lbl).strong().size(11.5));
+                                });
+                            }
+                        })
+                        .body(|mut body| {
+                            for row in &stmt.rows {
+                                let voided = row.status == VoucherStatus::Voided;
+                                body.row(28.0, |mut r| {
+                                    r.col(|ui| {
+                                        let rt = RichText::new(
+                                            row.date.format("%d-%m-%Y").to_string(),
+                                        )
+                                        .size(11.5);
+                                        ui.label(if voided {
+                                            rt.color(p.text_muted).strikethrough()
+                                        } else {
+                                            rt
+                                        });
+                                    });
+                                    r.col(|ui| {
+                                        let rt = RichText::new(&row.voucher_no)
+                                            .monospace()
+                                            .size(11.5);
+                                        ui.label(if voided {
+                                            rt.color(p.text_muted).strikethrough()
+                                        } else {
+                                            rt
+                                        });
+                                    });
+                                    r.col(|ui| {
+                                        let mut text = format!(
+                                            "{} ({})",
+                                            row.voucher_type.short_label(),
+                                            row.payment_mode.label()
+                                        );
+                                        if let Some(ref rf) = row
+                                            .reference_no
+                                            .as_deref()
+                                            .filter(|s| !s.is_empty())
+                                        {
+                                            text.push_str(&format!(" • Ref: {rf}"));
+                                        }
+                                        if !row.narration.trim().is_empty() {
+                                            text.push_str(&format!(" — {}", row.narration.trim()));
+                                        }
+                                        if voided {
+                                            text = format!("[VOIDED] {text}");
+                                        }
+                                        ui.label(
+                                            RichText::new(text).color(p.text_muted).size(11.5),
+                                        );
+                                    });
+                                    r.col(|ui| {
+                                        if row.debit > Decimal::ZERO {
+                                            let rt = RichText::new(format_inr_plain(row.debit))
+                                                .monospace()
+                                                .color(if voided {
+                                                    p.text_muted
+                                                } else {
+                                                    p.udhaar
+                                                });
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(if voided {
+                                                        rt.strikethrough()
+                                                    } else {
+                                                        rt
+                                                    });
+                                                },
+                                            );
+                                        }
+                                    });
+                                    r.col(|ui| {
+                                        if row.credit > Decimal::ZERO {
+                                            let rt = RichText::new(format_inr_plain(row.credit))
+                                                .monospace()
+                                                .color(if voided {
+                                                    p.text_muted
+                                                } else {
+                                                    p.inflow
+                                                });
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(if voided {
+                                                        rt.strikethrough()
+                                                    } else {
+                                                        rt
+                                                    });
+                                                },
+                                            );
+                                        }
+                                    });
+                                    r.col(|ui| {
+                                        let col = if row.running_balance.is_zero() {
+                                            p.text_muted
+                                        } else if row.running_side == BalanceSide::Dr {
+                                            p.udhaar
+                                        } else {
+                                            p.inflow
+                                        };
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format_balance_inr(
+                                                        row.running_balance,
+                                                        row.running_side,
+                                                    ))
+                                                    .monospace()
+                                                    .strong()
+                                                    .size(11.5)
+                                                    .color(col),
+                                                );
+                                            },
+                                        );
+                                    });
+                                });
+                            }
+                        });
+                }
+
+                if let Some(ref notes) = party.notes.as_deref().filter(|s| !s.trim().is_empty()) {
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(format!("Notes: {notes}"))
+                            .size(11.5)
+                            .color(p.text_muted),
+                    );
+                }
+            });
+    });
+
+    // Add / Edit Party modal
+    if state.form_open {
+        let title = if state.editing_id.is_some() {
+            "Edit Party"
+        } else {
+            "New Party"
+        };
+        let mut open = true;
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                egui::Grid::new("party_form_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Name *");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.form_name).desired_width(250.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Type");
+                        egui::ComboBox::from_id_salt("pf_type")
+                            .selected_text(state.form_type.label())
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                for pt in PartyType::ALL {
+                                    ui.selectable_value(&mut state.form_type, pt, pt.label());
+                                }
+                            });
+                        ui.end_row();
+
+                        ui.label("Village / City");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.form_village)
+                                .desired_width(250.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Phone");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.form_phone).desired_width(250.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("GSTIN");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.form_gstin)
+                                .desired_width(250.0)
+                                .hint_text("Optional"),
+                        );
+                        ui.end_row();
+
+                        ui.label("Opening Balance (₹)");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut state.form_opening_text)
+                                    .desired_width(130.0)
+                                    .hint_text("0.00"),
+                            );
+                            ui.radio_value(&mut state.form_opening_side, BalanceSide::Dr, "Dr");
+                            ui.radio_value(&mut state.form_opening_side, BalanceSide::Cr, "Cr");
+                        });
+                        ui.end_row();
+
+                        ui.label("Credit Limit (₹)");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.form_credit_limit_text)
+                                .desired_width(160.0)
+                                .hint_text("Optional (receivables)"),
+                        );
+                        ui.end_row();
+
+                        ui.label("Notes");
+                        ui.add(
+                            egui::TextEdit::multiline(&mut state.form_notes)
+                                .desired_width(250.0)
+                                .desired_rows(2),
+                        );
+                        ui.end_row();
+                    });
+
+                if let Some(ref err) = state.form_error {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(err).color(p.outflow).size(12.0));
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new("Save Party").fill(p.accent))
+                        .clicked()
+                    {
+                        if state.form_name.trim().is_empty() {
+                            state.form_error = Some("Party name is required.".into());
+                        } else {
+                            let opening_res = if state.form_opening_text.trim().is_empty() {
+                                Ok(Decimal::ZERO)
+                            } else {
+                                parse_amount(&state.form_opening_text)
+                            };
+                            let limit_res = if state.form_credit_limit_text.trim().is_empty() {
+                                Ok(None)
+                            } else {
+                                parse_amount(&state.form_credit_limit_text).map(Some)
+                            };
+                            match (opening_res, limit_res) {
+                                (Ok(opening), Ok(limit)) => {
+                                    let opt = |s: &str| {
+                                        let t = s.trim();
+                                        if t.is_empty() {
+                                            None
+                                        } else {
+                                            Some(t.to_string())
+                                        }
+                                    };
+                                    action = PartiesAction::SaveParty {
+                                        id: state.editing_id,
+                                        req: PartyFormRequest {
+                                            name: state.form_name.trim().to_string(),
+                                            party_type: state.form_type,
+                                            village_or_city: opt(&state.form_village),
+                                            phone: opt(&state.form_phone),
+                                            gstin: opt(&state.form_gstin),
+                                            opening_balance: opening,
+                                            opening_side: state.form_opening_side,
+                                            credit_limit: limit,
+                                            notes: opt(&state.form_notes),
+                                        },
+                                    };
+                                    state.form_open = false;
+                                }
+                                (Err(e), _) => {
+                                    state.form_error =
+                                        Some(format!("Invalid opening balance: {e}"));
+                                }
+                                (_, Err(e)) => {
+                                    state.form_error = Some(format!("Invalid credit limit: {e}"));
+                                }
+                            }
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        state.form_open = false;
+                    }
+                });
+            });
+        if !open {
+            state.form_open = false;
+        }
+    }
+
+    action
+}
+
+fn kpi_card(
+    ui: &mut egui::Ui,
+    width: f32,
+    title: &str,
+    value: &str,
+    subtitle: &str,
+    accent: Color32,
+    p: Palette,
+) {
+    egui::Frame::new()
+        .fill(p.bg_card)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width((width - 24.0).max(115.0));
+            ui.label(RichText::new(title).size(11.5).color(p.text_muted));
+            ui.add_space(3.0);
+            ui.label(RichText::new(value).size(17.5).strong().color(accent));
+            ui.add_space(2.0);
+            ui.label(RichText::new(subtitle).size(10.5).color(p.text_muted));
+        });
+}
+
+fn mini_stat(
+    ui: &mut egui::Ui,
+    width: f32,
+    label: &str,
+    value: &str,
+    accent: Color32,
+    p: Palette,
+) {
+    egui::Frame::new()
+        .fill(p.bg_canvas)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width((width - 20.0).max(90.0));
+            ui.label(RichText::new(label).size(10.5).color(p.text_muted));
+            ui.label(RichText::new(value).size(14.0).strong().color(accent));
+        });
+}

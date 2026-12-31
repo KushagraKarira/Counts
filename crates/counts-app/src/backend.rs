@@ -1,8 +1,11 @@
 use chrono::NaiveDate;
-use counts_core::{Firm, NewVoucherRequest, Party, Voucher};
+use counts_core::{
+    Firm, NewTradeRequest, NewVoucherRequest, Party, PartyBalanceSummary, PartyStatement, Trade,
+    Voucher,
+};
 use counts_db::memory::MemoryStore;
 use counts_db::postgres::PostgresStore;
-use counts_db::{DaybookSnapshot, DbError, NewPartyRequest};
+use counts_db::{DaybookSnapshot, DbError, NewPartyRequest, PartyFormRequest};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
@@ -43,6 +46,32 @@ impl DataBackend {
         }
     }
 
+    pub fn fetch_party_summaries(
+        &self,
+        include_archived: bool,
+    ) -> Result<Vec<PartyBalanceSummary>, DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.fetch_party_summaries(include_archived))
+            }
+            Self::Preview(mem) => Ok(mem.fetch_party_summaries(include_archived)),
+        }
+    }
+
+    pub fn load_party_statement(
+        &self,
+        party_id: Uuid,
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Result<PartyStatement, DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.load_party_statement(party_id, from_date, to_date))
+            }
+            Self::Preview(mem) => mem.load_party_statement(party_id, from_date, to_date),
+        }
+    }
+
     pub fn post_voucher(&mut self, req: NewVoucherRequest) -> Result<Voucher, DbError> {
         match self {
             Self::Postgres { store, rt } => rt.block_on(store.post_voucher(req)),
@@ -69,6 +98,65 @@ impl DataBackend {
         match self {
             Self::Postgres { store, rt } => rt.block_on(store.create_party(req)),
             Self::Preview(mem) => Ok(mem.create_party(req)),
+        }
+    }
+
+    pub fn upsert_party(
+        &mut self,
+        party_id: Option<Uuid>,
+        req: PartyFormRequest,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<Party, DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.upsert_party(party_id, req, actor, workstation))
+            }
+            Self::Preview(mem) => mem.upsert_party(party_id, req),
+        }
+    }
+
+    pub fn set_party_active(
+        &mut self,
+        party_id: Uuid,
+        active: bool,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.set_party_active(party_id, active, actor, workstation))
+            }
+            Self::Preview(mem) => mem.set_party_active(party_id, active),
+        }
+    }
+
+    pub fn load_trades(&self, date: NaiveDate) -> Result<Vec<Trade>, DbError> {
+        match self {
+            Self::Postgres { store, rt } => rt.block_on(store.load_trades(date)),
+            Self::Preview(mem) => Ok(mem.load_trades(date)),
+        }
+    }
+
+    pub fn post_trade(&mut self, req: NewTradeRequest) -> Result<Trade, DbError> {
+        match self {
+            Self::Postgres { store, rt } => rt.block_on(store.post_trade(req)),
+            Self::Preview(mem) => mem.post_trade(req),
+        }
+    }
+
+    pub fn void_trade(
+        &mut self,
+        trade_id: Uuid,
+        reason: &str,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.void_trade(trade_id, reason, actor, workstation))
+            }
+            Self::Preview(mem) => mem.void_trade(trade_id, reason),
         }
     }
 

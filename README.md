@@ -63,6 +63,8 @@ If you don't have a PostgreSQL server running yet, click **Open Preview Mode** o
 | `F2` | New Receipt (Jama) |
 | `F3` | New Payment (Bhugtan) |
 | `F4` | New Advance / Udhaar |
+| `F5` | Switch to Party Khata & Ledgers |
+| `F6` | Switch to Billing & Auctions |
 | `Enter` | Post entry from Amount or Note field |
 
 ## GitHub Actions (Build & Manual Release)

@@ -1,9 +1,12 @@
 use crate::postgres::summarize_daybook;
-use crate::{DaybookSnapshot, DbError, NewPartyRequest};
+use crate::{DaybookSnapshot, DbError, NewPartyRequest, PartyFormRequest};
 use chrono::{NaiveDate, Utc};
 use counts_core::{
-    Account, AccountSubtype, AccountType, BalanceSide, Firm, NewVoucherRequest, Party, PartyType,
-    PaymentMode, Voucher, VoucherStatus, VoucherType, build_balanced_entries,
+    Account, AccountSubtype, AccountType, BalanceSide, ChargeSide, Firm, NewTradeRequest,
+    NewVoucherRequest, Party, PartyBalanceSummary, PartyStatement, PartyType, PaymentMode,
+    RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLine, TradeMode, TradeStatus, Voucher,
+    VoucherStatus, VoucherType, build_balanced_entries, build_party_statement, build_trade_voucher,
+    signed_amount,
 };
 use rust_decimal::Decimal;
 use std::collections::HashMap;
@@ -16,7 +19,9 @@ pub struct MemoryStore {
     accounts: Vec<Account>,
     parties: Vec<Party>,
     vouchers: Vec<Voucher>,
+    trades: Vec<Trade>,
     seq: HashMap<String, i64>,
+    bill_seq: HashMap<String, i64>,
 }
 
 impl MemoryStore {
@@ -65,7 +70,13 @@ impl MemoryStore {
         let hamali = mk_acc("5003", "Hamali / Loading Charges", AccountType::Expense, AccountSubtype::HamaliExpense, 0);
 
         let now = Utc::now();
-        let mk_party = |name: &str, pt: PartyType, loc: &str, phone: &str| Party {
+        let mk_party = |name: &str,
+                        pt: PartyType,
+                        loc: &str,
+                        phone: &str,
+                        opening: i64,
+                        side: BalanceSide,
+                        limit: Option<i64>| Party {
             id: Uuid::new_v4(),
             firm_id,
             code: None,
@@ -74,25 +85,59 @@ impl MemoryStore {
             village_or_city: Some(loc.into()),
             phone: Some(phone.into()),
             gstin: None,
-            opening_balance: Decimal::ZERO,
-            opening_side: BalanceSide::Dr,
-            credit_limit: None,
+            opening_balance: Decimal::from(opening),
+            opening_side: side,
+            credit_limit: limit.map(Decimal::from),
             notes: None,
             is_active: true,
             created_at: now,
         };
 
-        let p_farmer = mk_party("Ramesh Patil", PartyType::Farmer, "Pimpalgaon", "98220 11101");
-        let p_buyer = mk_party("Kisan Fresh Mart", PartyType::Buyer, "Pune", "98220 22202");
-        let p_trader = mk_party("Mahesh Agro Traders", PartyType::Trader, "Lasalgaon", "98220 33303");
-        let p_hamal = mk_party("Suresh Loader Team", PartyType::Staff, "Yard Gate 2", "98220 44404");
+        let p_farmer = mk_party(
+            "Ramesh Patil",
+            PartyType::Farmer,
+            "Pimpalgaon",
+            "98220 11101",
+            48000,
+            BalanceSide::Cr,
+            None,
+        );
+        let p_buyer = mk_party(
+            "Kisan Fresh Mart",
+            PartyType::Buyer,
+            "Pune",
+            "98220 22202",
+            95000,
+            BalanceSide::Dr,
+            Some(50000),
+        );
+        let p_trader = mk_party(
+            "Mahesh Agro Traders",
+            PartyType::Trader,
+            "Lasalgaon",
+            "98220 33303",
+            32000,
+            BalanceSide::Dr,
+            Some(40000),
+        );
+        let p_hamal = mk_party(
+            "Suresh Loader Team",
+            PartyType::Staff,
+            "Yard Gate 2",
+            "98220 44404",
+            0,
+            BalanceSide::Cr,
+            None,
+        );
 
         let mut store = Self {
             firm,
             accounts: vec![cash.clone(), bank.clone(), upi.clone(), recv.clone(), adv.clone(), pay.clone(), arhat, sales, pur, hamali],
             parties: vec![p_farmer.clone(), p_buyer.clone(), p_trader.clone(), p_hamal.clone()],
             vouchers: Vec::new(),
+            trades: Vec::new(),
             seq: HashMap::new(),
+            bill_seq: HashMap::new(),
         };
 
         let samples = [
@@ -158,6 +203,86 @@ impl MemoryStore {
             let _ = store.post_voucher(req);
         }
 
+        let sample_trades = [
+            NewTradeRequest {
+                trade_date: today,
+                trade_mode: TradeMode::CommissionAgency,
+                seller_party_id: Some(p_farmer.id),
+                seller_name: Some(p_farmer.name.clone()),
+                buyer_party_id: Some(p_buyer.id),
+                buyer_name: Some(p_buyer.name.clone()),
+                lines: vec![
+                    TradeLine::compute(
+                        "Alphonso Mango".into(),
+                        Some("L-01".into()),
+                        20,
+                        Decimal::from(210),
+                        Decimal::from(10),
+                        Decimal::ZERO,
+                        Decimal::from(140),
+                    ),
+                    TradeLine::compute(
+                        "Nashik Grapes".into(),
+                        Some("L-02".into()),
+                        15,
+                        Decimal::from(155),
+                        Decimal::from(5),
+                        Decimal::ZERO,
+                        Decimal::from(65),
+                    ),
+                ],
+                charges: vec![
+                    TradeCharge {
+                        label: "Arhat (6%)".into(),
+                        side: ChargeSide::DeductFromSeller,
+                        amount: Decimal::from(2265),
+                    },
+                    TradeCharge {
+                        label: "Hamali".into(),
+                        side: ChargeSide::DeductFromSeller,
+                        amount: Decimal::from(350),
+                    },
+                    TradeCharge {
+                        label: "Mandi Tax (1%)".into(),
+                        side: ChargeSide::AddToBuyer,
+                        amount: Decimal::from(378),
+                    },
+                ],
+                notes: Some("Morning auction yard".into()),
+                created_by: "Owner".into(),
+                workstation: Some("preview".into()),
+            },
+            NewTradeRequest {
+                trade_date: today,
+                trade_mode: TradeMode::DirectSale,
+                seller_party_id: None,
+                seller_name: None,
+                buyer_party_id: Some(p_trader.id),
+                buyer_name: Some(p_trader.name.clone()),
+                lines: vec![TradeLine::compute(
+                    "Shimla Apple".into(),
+                    None,
+                    12,
+                    Decimal::ZERO,
+                    Decimal::ZERO,
+                    Decimal::ZERO,
+                    Decimal::from(1350),
+                )],
+                charges: vec![TradeCharge {
+                    label: "Crate Loading".into(),
+                    side: ChargeSide::AddToBuyer,
+                    amount: Decimal::from(240),
+                }],
+                notes: Some("Box dispatch".into()),
+                created_by: "Owner".into(),
+                workstation: Some("preview".into()),
+            },
+        ];
+
+        for tr in sample_trades {
+            let _ = store.post_trade(tr);
+        }
+
         store
     }
 
@@ -200,7 +325,7 @@ impl MemoryStore {
         let mut day_vouchers: Vec<Voucher> = self
             .vouchers
             .iter()
-            .filter(|v| v.voucher_date == date)
+            .filter(|v| v.voucher_date == date && v.voucher_type != VoucherType::Journal)
             .cloned()
             .collect();
         day_vouchers.reverse();
@@ -258,27 +383,269 @@ impl MemoryStore {
         Ok(())
     }
 
+    pub fn fetch_party_summaries(&self, include_archived: bool) -> Vec<PartyBalanceSummary> {
+        let mut out = Vec::new();
+        for party in &self.parties {
+            if !include_archived && !party.is_active {
+                continue;
+            }
+            let mut total_debit = Decimal::ZERO;
+            let mut total_credit = Decimal::ZERO;
+            let mut entry_count = 0usize;
+            for v in &self.vouchers {
+                if v.status != VoucherStatus::Posted {
+                    continue;
+                }
+                let mut touched = false;
+                for e in &v.entries {
+                    if e.party_id == Some(party.id) {
+                        total_debit += e.debit;
+                        total_credit += e.credit;
+                        touched = true;
+                    }
+                }
+                if touched {
+                    entry_count += 1;
+                }
+            }
+            out.push(PartyBalanceSummary::from_totals(
+                party.clone(),
+                total_debit,
+                total_credit,
+                entry_count,
+            ));
+        }
+        out.sort_by(|a, b| {
+            b.party
+                .is_active
+                .cmp(&a.party.is_active)
+                .then_with(|| a.party.name.to_lowercase().cmp(&b.party.name.to_lowercase()))
+        });
+        out
+    }
+
+    pub fn load_party_statement(
+        &self,
+        party_id: Uuid,
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Result<PartyStatement, DbError> {
+        let party = self
+            .parties
+            .iter()
+            .find(|p| p.id == party_id)
+            .cloned()
+            .ok_or_else(|| DbError::NotFound("Party not found".into()))?;
+
+        let base_opening = signed_amount(party.opening_balance, party.opening_side);
+        let mut prior_net = Decimal::ZERO;
+        let mut raw_entries = Vec::new();
+
+        let mut sorted: Vec<&Voucher> = self.vouchers.iter().collect();
+        sorted.sort_by_key(|v| (v.voucher_date, v.created_at, v.voucher_no));
+
+        for v in sorted {
+            for e in &v.entries {
+                if e.party_id != Some(party_id) {
+                    continue;
+                }
+                if v.voucher_date < from_date {
+                    if v.status == VoucherStatus::Posted {
+                        prior_net += e.debit - e.credit;
+                    }
+                } else if v.voucher_date <= to_date {
+                    raw_entries.push(RawPartyEntry {
+                        voucher_id: v.id,
+                        date: v.voucher_date,
+                        voucher_no: v.display_number(),
+                        voucher_type: v.voucher_type,
+                        payment_mode: v.payment_mode,
+                        reference_no: v.reference_no.clone(),
+                        narration: v.narration.clone(),
+                        debit: e.debit,
+                        credit: e.credit,
+                        status: v.status,
+                    });
+                }
+            }
+        }
+
+        Ok(build_party_statement(
+            party,
+            from_date,
+            to_date,
+            base_opening + prior_net,
+            raw_entries,
+        ))
+    }
+
     pub fn create_party(&mut self, req: NewPartyRequest) -> Party {
-        let party = Party {
-            id: Uuid::new_v4(),
-            firm_id: self.firm.id,
-            code: None,
-            name: req.name.trim().to_string(),
-            party_type: req.party_type,
-            village_or_city: req.village_or_city,
-            phone: req.phone,
-            gstin: req.gstin,
-            opening_balance: Decimal::ZERO,
-            opening_side: BalanceSide::Dr,
-            credit_limit: None,
-            notes: None,
-            is_active: true,
-            created_at: Utc::now(),
+        self.upsert_party(
+            None,
+            PartyFormRequest {
+                name: req.name,
+                party_type: req.party_type,
+                village_or_city: req.village_or_city,
+                phone: req.phone,
+                gstin: req.gstin,
+                opening_balance: Decimal::ZERO,
+                opening_side: BalanceSide::Dr,
+                credit_limit: None,
+                notes: None,
+            },
+        )
+        .expect("valid quick party")
+    }
+
+    pub fn upsert_party(
+        &mut self,
+        party_id: Option<Uuid>,
+        req: PartyFormRequest,
+    ) -> Result<Party, DbError> {
+        let name = req.name.trim();
+        if name.is_empty() {
+            return Err(DbError::Core(counts_core::CoreError::MissingField(
+                "party name",
+            )));
+        }
+
+        let party = match party_id {
+            None => {
+                let p = Party {
+                    id: Uuid::new_v4(),
+                    firm_id: self.firm.id,
+                    code: None,
+                    name: name.to_string(),
+                    party_type: req.party_type,
+                    village_or_city: req.village_or_city,
+                    phone: req.phone,
+                    gstin: req.gstin,
+                    opening_balance: req.opening_balance.abs().round_dp(2),
+                    opening_side: req.opening_side,
+                    credit_limit: req.credit_limit.map(|d| d.abs().round_dp(2)),
+                    notes: req.notes,
+                    is_active: true,
+                    created_at: Utc::now(),
+                };
+                self.parties.push(p.clone());
+                p
+            }
+            Some(id) => {
+                let p = self
+                    .parties
+                    .iter_mut()
+                    .find(|p| p.id == id)
+                    .ok_or_else(|| DbError::NotFound("Party not found".into()))?;
+                p.name = name.to_string();
+                p.party_type = req.party_type;
+                p.village_or_city = req.village_or_city;
+                p.phone = req.phone;
+                p.gstin = req.gstin;
+                p.opening_balance = req.opening_balance.abs().round_dp(2);
+                p.opening_side = req.opening_side;
+                p.credit_limit = req.credit_limit.map(|d| d.abs().round_dp(2));
+                p.notes = req.notes;
+                p.clone()
+            }
         };
-        self.parties.push(party.clone());
         self.parties
             .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-        party
+        Ok(party)
+    }
+
+    pub fn set_party_active(&mut self, party_id: Uuid, active: bool) -> Result<(), DbError> {
+        let p = self
+            .parties
+            .iter_mut()
+            .find(|p| p.id == party_id)
+            .ok_or_else(|| DbError::NotFound("Party not found".into()))?;
+        p.is_active = active;
+        Ok(())
+    }
+
+    pub fn load_trades(&self, date: NaiveDate) -> Vec<Trade> {
+        let mut list: Vec<Trade> = self
+            .trades
+            .iter()
+            .filter(|t| t.trade_date == date)
+            .cloned()
+            .collect();
+        list.reverse();
+        list
+    }
+
+    pub fn post_trade(&mut self, req: NewTradeRequest) -> Result<Trade, DbError> {
+        let find = |st: AccountSubtype| {
+            self.accounts
+                .iter()
+                .find(|a| a.subtype == st)
+                .map(|a| a.id)
+                .ok_or_else(|| DbError::NotFound(format!("System account '{st:?}' missing")))
+        };
+        let accs = TradeAccounts {
+            receivable_account_id: find(AccountSubtype::Receivable)?,
+            payable_account_id: find(AccountSubtype::Payable)?,
+            commission_account_id: find(AccountSubtype::CommissionIncome)?,
+            sales_account_id: find(AccountSubtype::TradingSales)?,
+            purchase_account_id: find(AccountSubtype::TradingPurchase)?,
+        };
+
+        let prefix = req.trade_mode.prefix().to_string();
+        let next_bill = {
+            let e = self.bill_seq.entry(prefix.clone()).or_insert(0);
+            *e += 1;
+            *e
+        };
+        let next_v = {
+            let e = self.seq.entry(prefix.clone()).or_insert(0);
+            *e += 1;
+            *e
+        };
+        let bill_no_str = format!("{prefix}-{next_bill:05}");
+        let (voucher, totals) =
+            build_trade_voucher(self.firm.id, next_v, &bill_no_str, &req, accs)?;
+
+        let trade = Trade {
+            id: Uuid::new_v4(),
+            firm_id: self.firm.id,
+            bill_no: next_bill,
+            bill_prefix: prefix,
+            trade_date: req.trade_date,
+            trade_mode: req.trade_mode,
+            seller_party_id: req.seller_party_id,
+            seller_name: req.seller_name,
+            buyer_party_id: req.buyer_party_id,
+            buyer_name: req.buyer_name,
+            gross_amount: totals.gross_amount,
+            total_charges: totals.total_charges,
+            net_amount: totals.net_amount,
+            voucher_id: Some(voucher.id),
+            status: TradeStatus::Posted,
+            notes: req.notes,
+            created_at: Utc::now(),
+            lines: req.lines,
+            charges: req.charges,
+        };
+
+        self.vouchers.push(voucher);
+        self.trades.push(trade.clone());
+        Ok(trade)
+    }
+
+    pub fn void_trade(&mut self, trade_id: Uuid, reason: &str) -> Result<(), DbError> {
+        let t = self
+            .trades
+            .iter_mut()
+            .find(|t| t.id == trade_id && t.status == TradeStatus::Posted)
+            .ok_or_else(|| DbError::NotFound("Posted trade not found".into()))?;
+        t.status = TradeStatus::Voided;
+        if let Some(vid) = t.voucher_id
+            && let Some(v) = self.vouchers.iter_mut().find(|v| v.id == vid)
+        {
+            v.status = VoucherStatus::Voided;
+            v.void_reason = Some(reason.trim().to_string());
+        }
+        Ok(())
     }
 
     pub fn update_firm(&mut self, firm: Firm) {
@@ -304,6 +671,53 @@ mod tests {
         assert_eq!(snap.summary.total_payments, Decimal::from(31200));
         assert_eq!(snap.summary.total_advances, Decimal::from(5000));
         assert_eq!(snap.summary.closing_balance, Decimal::from(255050));
+        // Journal trade vouchers are excluded from Cashbook/Daybook rows
         assert_eq!(snap.summary.posted_count, 4);
+    }
+
+    #[test]
+    fn party_khata_summaries_and_statement() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let store = MemoryStore::with_sample_data(today);
+        let summaries = store.fetch_party_summaries(false);
+        assert_eq!(summaries.len(), 4);
+
+        // Kisan Fresh Mart: opening Dr 95,000 - receipt Cr 42,500 + patti Dr (28000+9750+378=38128) = Dr 90,628
+        let buyer = summaries
+            .iter()
+            .find(|s| s.party.name == "Kisan Fresh Mart")
+            .unwrap();
+        assert_eq!(buyer.closing_balance, Decimal::from(90628));
+        assert_eq!(buyer.closing_side, BalanceSide::Dr);
+        assert!(buyer.over_credit_limit);
+
+        let stmt = store
+            .load_party_statement(buyer.party.id, today, today)
+            .unwrap();
+        assert_eq!(stmt.opening_balance, Decimal::from(95000));
+        assert_eq!(stmt.closing_balance, Decimal::from(90628));
+        assert_eq!(stmt.rows.len(), 2); // 1 cash receipt + 1 patti journal
+    }
+
+    #[test]
+    fn voiding_trade_voids_linked_journal_and_reverts_khata() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let mut store = MemoryStore::with_sample_data(today);
+        let trades = store.load_trades(today);
+        assert_eq!(trades.len(), 2);
+
+        let patti = trades
+            .iter()
+            .find(|t| t.trade_mode == TradeMode::CommissionAgency)
+            .unwrap();
+        store.void_trade(patti.id, "Auction cancelled").unwrap();
+
+        let buyer = store
+            .fetch_party_summaries(false)
+            .into_iter()
+            .find(|s| s.party.name == "Kisan Fresh Mart")
+            .unwrap();
+        // Back to opening Dr 95,000 - receipt Cr 42,500 = Dr 52,500
+        assert_eq!(buyer.closing_balance, Decimal::from(52500));
     }
 }

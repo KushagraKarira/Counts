@@ -1,8 +1,13 @@
 pub mod pdf;
 pub mod thermal;
 
-pub use pdf::{PageSize, render_daybook_pdf, render_voucher_pdf};
-pub use thermal::{ThermalWidth, render_voucher_escpos, render_voucher_text};
+pub use pdf::{
+    PageSize, render_daybook_pdf, render_party_statement_pdf, render_trade_pdf, render_voucher_pdf,
+};
+pub use thermal::{
+    ThermalWidth, render_trade_escpos, render_trade_text, render_voucher_escpos,
+    render_voucher_text,
+};
 
 use thiserror::Error;
 
