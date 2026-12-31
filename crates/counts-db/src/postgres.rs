@@ -1705,6 +1705,22 @@ impl PostgresStore {
             audit_logs,
         })
     }
+
+    pub async fn load_day_summary(
+        &self,
+        date: NaiveDate,
+    ) -> Result<counts_core::DaySummaryReport, DbError> {
+        let daybook = self.load_daybook(date).await?;
+        let trades = self.load_trades(date).await?;
+        let crates = self.load_crate_snapshot(date).await?;
+        Ok(counts_core::build_day_summary(
+            date,
+            &trades,
+            &daybook.summary,
+            &crates.movements,
+            crates.summary.total_pending,
+        ))
+    }
 }
 
 pub fn summarize_daybook(opening_balance: Decimal, vouchers: &[Voucher]) -> CashbookSummary {

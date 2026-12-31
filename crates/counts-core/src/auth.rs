@@ -54,6 +54,10 @@ impl UserRole {
         matches!(self, Self::Admin | Self::Root)
     }
 
+    pub fn can_view_reports(&self) -> bool {
+        matches!(self, Self::Admin | Self::Root)
+    }
+
     pub fn can_manage_staff(&self) -> bool {
         matches!(self, Self::Admin | Self::Root)
     }
@@ -143,18 +147,21 @@ mod tests {
         // emp: read-only
         assert!(!UserRole::Emp.can_write());
         assert!(!UserRole::Emp.can_view_mis());
+        assert!(!UserRole::Emp.can_view_reports());
         assert!(!UserRole::Emp.can_manage_staff());
         assert!(!UserRole::Emp.can_manage_settings());
 
         // accountant: read & write only
         assert!(UserRole::Accountant.can_write());
         assert!(!UserRole::Accountant.can_view_mis());
+        assert!(!UserRole::Accountant.can_view_reports());
         assert!(!UserRole::Accountant.can_manage_staff());
         assert!(!UserRole::Accountant.can_manage_settings());
 
-        // admin: R/W + MIS + manage emp/accountant only
+        // admin: R/W + MIS + Reports + manage emp/accountant only
         assert!(UserRole::Admin.can_write());
         assert!(UserRole::Admin.can_view_mis());
+        assert!(UserRole::Admin.can_view_reports());
         assert!(UserRole::Admin.can_manage_staff());
         assert!(UserRole::Admin.can_manage_role(UserRole::Emp));
         assert!(UserRole::Admin.can_manage_role(UserRole::Accountant));
@@ -165,6 +172,7 @@ mod tests {
         // root: full control
         assert!(UserRole::Root.can_write());
         assert!(UserRole::Root.can_view_mis());
+        assert!(UserRole::Root.can_view_reports());
         assert!(UserRole::Root.can_manage_staff());
         assert!(UserRole::Root.can_manage_role(UserRole::Root));
         assert!(UserRole::Root.can_manage_settings());

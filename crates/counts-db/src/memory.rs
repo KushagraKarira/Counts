@@ -1338,6 +1338,19 @@ impl MemoryStore {
         }
     }
 
+    pub fn load_day_summary(&self, date: NaiveDate) -> counts_core::DaySummaryReport {
+        let daybook = self.load_daybook(date);
+        let trades = self.load_trades(date);
+        let crates = self.load_crate_snapshot(date);
+        counts_core::build_day_summary(
+            date,
+            &trades,
+            &daybook.summary,
+            &crates.movements,
+            crates.summary.total_pending,
+        )
+    }
+
     fn record_audit(
         &mut self,
         entity_type: &str,

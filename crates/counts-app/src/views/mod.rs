@@ -5,5 +5,6 @@ pub mod crates;
 pub mod login;
 pub mod mis;
 pub mod parties;
+pub mod reports;
 pub mod settings;
 pub mod staff;

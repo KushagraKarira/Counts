@@ -215,6 +215,7 @@ Release binaries are written to `target/release/counts` (Linux) and `target/rele
 | `F7` | Switch to Crates / Box / Bardana |
 | `F8` | Switch to MIS Dashboard *(`admin` & `root` only)* |
 | `F9` | Switch to Staff & Roles *(`admin` & `root` only)* |
+| `F10` | Switch to Reports & Day Summary *(`admin` & `root` only)* |
 | `Enter` | Post entry from Amount or Note field *(in Cashbook)* |
 
 ---

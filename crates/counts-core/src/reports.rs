@@ -1,0 +1,449 @@
+use crate::crates::{CrateMovement, CrateMovementStatus, CrateMovementType};
+use crate::trade::{Trade, TradeMode, TradeStatus};
+use crate::voucher::CashbookSummary;
+use chrono::NaiveDate;
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+/// A single row in the Daily Purchase or Daily Sale register (`admin` & `root`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DayTradeRow {
+    pub trade_id: Uuid,
+    pub bill_no: String,
+    pub trade_mode: TradeMode,
+    pub party_name: String,
+    pub items_summary: String,
+    pub total_pkgs: i64,
+    pub total_weight: Decimal,
+    pub gross_amount: Decimal,
+    pub charges_amount: Decimal,
+    pub net_amount: Decimal,
+    pub status: TradeStatus,
+}
+
+/// Commodity-wise aggregation for a single day's posted trades.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommodityDayRow {
+    pub commodity_name: String,
+    pub purchase_pkgs: i64,
+    pub purchase_weight: Decimal,
+    pub purchase_amount: Decimal,
+    pub sale_pkgs: i64,
+    pub sale_weight: Decimal,
+    pub sale_amount: Decimal,
+    pub lot_count: usize,
+}
+
+/// Consolidated End-of-Day Purchase, Sale, Commission, Cash & Bardana summary (`admin` & `root`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DayPurchaseSaleSummary {
+    // Purchases (Inward)
+    pub direct_purchase_count: usize,
+    pub direct_purchase_gross: Decimal,
+    pub direct_purchase_net: Decimal,
+    pub patti_count: usize,
+    pub patti_gross: Decimal,
+    pub patti_seller_deductions: Decimal,
+    pub patti_seller_net: Decimal,
+    pub total_purchase_pkgs: i64,
+    pub total_purchase_weight: Decimal,
+    /// `direct_purchase_net + patti_seller_net` (total payable commitment for the day).
+    pub total_purchase_value: Decimal,
+
+    // Sales (Outward)
+    pub direct_sale_count: usize,
+    pub direct_sale_gross: Decimal,
+    pub direct_sale_net: Decimal,
+    pub patti_buyer_additions: Decimal,
+    pub patti_buyer_net: Decimal,
+    pub total_sale_pkgs: i64,
+    pub total_sale_weight: Decimal,
+    /// `direct_sale_net + patti_buyer_net` (total receivable / sales value for the day).
+    pub total_sale_value: Decimal,
+
+    // Agency spread & direct spread
+    pub patti_commission_spread: Decimal,
+    pub direct_trade_spread: Decimal,
+    pub voided_trade_count: usize,
+
+    // Cashbook recap
+    pub opening_balance: Decimal,
+    pub total_receipts: Decimal,
+    pub total_payments: Decimal,
+    pub total_advances: Decimal,
+    pub cash_net: Decimal,
+    pub upi_net: Decimal,
+    pub bank_net: Decimal,
+    pub closing_balance: Decimal,
+
+    // Crate / Bardana recap for the day
+    pub crates_issued: i64,
+    pub crates_returned: i64,
+    pub crates_lost: i64,
+    pub crates_pending_total: i64,
+}
+
+/// Full Day Summary report combining all purchases, sales, commodity breakdown, cash & crates.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaySummaryReport {
+    pub date: NaiveDate,
+    pub summary: DayPurchaseSaleSummary,
+    pub purchases: Vec<DayTradeRow>,
+    pub sales: Vec<DayTradeRow>,
+    pub commodities: Vec<CommodityDayRow>,
+}
+
+/// Builds a deterministic daily Purchase & Sale Summary Report from the day's trades, cashbook, and crate movements.
+pub fn build_day_summary(
+    date: NaiveDate,
+    trades: &[Trade],
+    cashbook: &CashbookSummary,
+    crate_movements: &[CrateMovement],
+    crates_pending_total: i64,
+) -> DaySummaryReport {
+    let mut s = DayPurchaseSaleSummary {
+        opening_balance: cashbook.opening_balance,
+        total_receipts: cashbook.total_receipts,
+        total_payments: cashbook.total_payments,
+        total_advances: cashbook.total_advances,
+        cash_net: cashbook.cash_net,
+        upi_net: cashbook.upi_net,
+        bank_net: cashbook.bank_net,
+        closing_balance: cashbook.closing_balance,
+        crates_pending_total,
+        ..Default::default()
+    };
+
+    for m in crate_movements {
+        if m.movement_date != date || m.status != CrateMovementStatus::Posted {
+            continue;
+        }
+        match m.movement_type {
+            CrateMovementType::Opening | CrateMovementType::Issued => {
+                s.crates_issued += m.quantity as i64;
+            }
+            CrateMovementType::Returned => s.crates_returned += m.quantity as i64,
+            CrateMovementType::LostDamaged => s.crates_lost += m.quantity as i64,
+        }
+    }
+
+    let mut purchases = Vec::new();
+    let mut sales = Vec::new();
+    let mut comm_map: BTreeMap<String, CommodityDayRow> = BTreeMap::new();
+
+    // Order chronologically by bill number for clean daily report printing
+    let mut sorted: Vec<&Trade> = trades.iter().filter(|t| t.trade_date == date).collect();
+    sorted.sort_by_key(|t| (t.created_at, t.bill_no));
+
+    for t in sorted {
+        let totals = t.totals();
+        let total_pkgs: i64 = t.lines.iter().map(|l| l.bags_or_crates as i64).sum();
+        let total_weight: Decimal = t.lines.iter().map(|l| l.net_weight).sum();
+        let items_summary = t
+            .lines
+            .iter()
+            .map(|l| format!("{} ({})", l.commodity_name, l.bags_or_crates))
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let is_posted = t.status == TradeStatus::Posted;
+        if t.status == TradeStatus::Voided {
+            s.voided_trade_count += 1;
+        }
+
+        match t.trade_mode {
+            TradeMode::DirectPurchase => {
+                purchases.push(DayTradeRow {
+                    trade_id: t.id,
+                    bill_no: t.display_number(),
+                    trade_mode: t.trade_mode,
+                    party_name: t.seller_name.clone().unwrap_or_else(|| "Walk-in".into()),
+                    items_summary,
+                    total_pkgs,
+                    total_weight,
+                    gross_amount: totals.gross_amount,
+                    charges_amount: totals.seller_net - totals.gross_amount,
+                    net_amount: totals.seller_net,
+                    status: t.status,
+                });
+                if is_posted {
+                    s.direct_purchase_count += 1;
+                    s.direct_purchase_gross += totals.gross_amount;
+                    s.direct_purchase_net += totals.seller_net;
+                    s.total_purchase_pkgs += total_pkgs;
+                    s.total_purchase_weight += total_weight;
+                    for line in &t.lines {
+                        let key = line.commodity_name.trim().to_lowercase();
+                        let entry = comm_map.entry(key).or_insert_with(|| CommodityDayRow {
+                            commodity_name: line.commodity_name.trim().to_string(),
+                            purchase_pkgs: 0,
+                            purchase_weight: Decimal::ZERO,
+                            purchase_amount: Decimal::ZERO,
+                            sale_pkgs: 0,
+                            sale_weight: Decimal::ZERO,
+                            sale_amount: Decimal::ZERO,
+                            lot_count: 0,
+                        });
+                        entry.purchase_pkgs += line.bags_or_crates as i64;
+                        entry.purchase_weight += line.net_weight;
+                        entry.purchase_amount += line.amount;
+                        entry.lot_count += 1;
+                    }
+                }
+            }
+            TradeMode::DirectSale => {
+                sales.push(DayTradeRow {
+                    trade_id: t.id,
+                    bill_no: t.display_number(),
+                    trade_mode: t.trade_mode,
+                    party_name: t.buyer_name.clone().unwrap_or_else(|| "Walk-in".into()),
+                    items_summary,
+                    total_pkgs,
+                    total_weight,
+                    gross_amount: totals.gross_amount,
+                    charges_amount: totals.buyer_net - totals.gross_amount,
+                    net_amount: totals.buyer_net,
+                    status: t.status,
+                });
+                if is_posted {
+                    s.direct_sale_count += 1;
+                    s.direct_sale_gross += totals.gross_amount;
+                    s.direct_sale_net += totals.buyer_net;
+                    s.total_sale_pkgs += total_pkgs;
+                    s.total_sale_weight += total_weight;
+                    for line in &t.lines {
+                        let key = line.commodity_name.trim().to_lowercase();
+                        let entry = comm_map.entry(key).or_insert_with(|| CommodityDayRow {
+                            commodity_name: line.commodity_name.trim().to_string(),
+                            purchase_pkgs: 0,
+                            purchase_weight: Decimal::ZERO,
+                            purchase_amount: Decimal::ZERO,
+                            sale_pkgs: 0,
+                            sale_weight: Decimal::ZERO,
+                            sale_amount: Decimal::ZERO,
+                            lot_count: 0,
+                        });
+                        entry.sale_pkgs += line.bags_or_crates as i64;
+                        entry.sale_weight += line.net_weight;
+                        entry.sale_amount += line.amount;
+                        entry.lot_count += 1;
+                    }
+                }
+            }
+            TradeMode::CommissionAgency => {
+                // Commission Agency Patti appears on both sides: inward (seller payable) & outward (buyer bill)
+                purchases.push(DayTradeRow {
+                    trade_id: t.id,
+                    bill_no: t.display_number(),
+                    trade_mode: t.trade_mode,
+                    party_name: t.seller_name.clone().unwrap_or_else(|| "Farmer".into()),
+                    items_summary: items_summary.clone(),
+                    total_pkgs,
+                    total_weight,
+                    gross_amount: totals.gross_amount,
+                    charges_amount: -totals.seller_deductions,
+                    net_amount: totals.seller_net,
+                    status: t.status,
+                });
+                sales.push(DayTradeRow {
+                    trade_id: t.id,
+                    bill_no: t.display_number(),
+                    trade_mode: t.trade_mode,
+                    party_name: t.buyer_name.clone().unwrap_or_else(|| "Buyer".into()),
+                    items_summary,
+                    total_pkgs,
+                    total_weight,
+                    gross_amount: totals.gross_amount,
+                    charges_amount: totals.buyer_additions,
+                    net_amount: totals.buyer_net,
+                    status: t.status,
+                });
+                if is_posted {
+                    s.patti_count += 1;
+                    s.patti_gross += totals.gross_amount;
+                    s.patti_seller_deductions += totals.seller_deductions;
+                    s.patti_seller_net += totals.seller_net;
+                    s.patti_buyer_additions += totals.buyer_additions;
+                    s.patti_buyer_net += totals.buyer_net;
+                    s.total_purchase_pkgs += total_pkgs;
+                    s.total_purchase_weight += total_weight;
+                    s.total_sale_pkgs += total_pkgs;
+                    s.total_sale_weight += total_weight;
+                    for line in &t.lines {
+                        let key = line.commodity_name.trim().to_lowercase();
+                        let entry = comm_map.entry(key).or_insert_with(|| CommodityDayRow {
+                            commodity_name: line.commodity_name.trim().to_string(),
+                            purchase_pkgs: 0,
+                            purchase_weight: Decimal::ZERO,
+                            purchase_amount: Decimal::ZERO,
+                            sale_pkgs: 0,
+                            sale_weight: Decimal::ZERO,
+                            sale_amount: Decimal::ZERO,
+                            lot_count: 0,
+                        });
+                        entry.purchase_pkgs += line.bags_or_crates as i64;
+                        entry.purchase_weight += line.net_weight;
+                        entry.purchase_amount += line.amount;
+                        entry.sale_pkgs += line.bags_or_crates as i64;
+                        entry.sale_weight += line.net_weight;
+                        entry.sale_amount += line.amount;
+                        entry.lot_count += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    s.total_purchase_value = s.direct_purchase_net + s.patti_seller_net;
+    s.total_sale_value = s.direct_sale_net + s.patti_buyer_net;
+    s.patti_commission_spread = s.patti_buyer_net - s.patti_seller_net;
+    s.direct_trade_spread = s.direct_sale_net - s.direct_purchase_net;
+    s.total_purchase_weight = s.total_purchase_weight.round_dp(3);
+    s.total_sale_weight = s.total_sale_weight.round_dp(3);
+
+    DaySummaryReport {
+        date,
+        summary: s,
+        purchases,
+        sales,
+        commodities: comm_map.into_values().collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trade::{ChargeSide, TradeCharge, TradeLine};
+
+    #[test]
+    fn builds_day_summary_with_patti_direct_and_voids() {
+        let d = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let firm_id = Uuid::new_v4();
+        let now = chrono::Utc::now();
+
+        let patti = Trade {
+            id: Uuid::new_v4(),
+            firm_id,
+            bill_no: 1,
+            bill_prefix: "PT".into(),
+            trade_date: d,
+            trade_mode: TradeMode::CommissionAgency,
+            seller_party_id: None,
+            seller_name: Some("Ramesh Patil".into()),
+            buyer_party_id: None,
+            buyer_name: Some("Kisan Mart".into()),
+            gross_amount: Decimal::from(28000),
+            total_charges: Decimal::from(1960),
+            net_amount: Decimal::from(26320),
+            voucher_id: None,
+            status: TradeStatus::Posted,
+            notes: None,
+            created_at: now,
+            lines: vec![TradeLine::compute(
+                "Alphonso Mango".into(),
+                Some("L-1".into()),
+                20,
+                Decimal::from(210),
+                Decimal::from(10),
+                Decimal::ZERO,
+                Decimal::from(140),
+            )],
+            charges: vec![
+                TradeCharge {
+                    label: "Arhat".into(),
+                    side: ChargeSide::DeductFromSeller,
+                    amount: Decimal::from(1680),
+                },
+                TradeCharge {
+                    label: "Mandi Tax".into(),
+                    side: ChargeSide::AddToBuyer,
+                    amount: Decimal::from(280),
+                },
+            ],
+        };
+
+        let pur = Trade {
+            id: Uuid::new_v4(),
+            firm_id,
+            bill_no: 1,
+            bill_prefix: "PUR".into(),
+            trade_date: d,
+            trade_mode: TradeMode::DirectPurchase,
+            seller_party_id: None,
+            seller_name: Some("Nashik Farm".into()),
+            buyer_party_id: None,
+            buyer_name: None,
+            gross_amount: Decimal::from(10000),
+            total_charges: Decimal::ZERO,
+            net_amount: Decimal::from(10000),
+            voucher_id: None,
+            status: TradeStatus::Posted,
+            notes: None,
+            created_at: now,
+            lines: vec![TradeLine::compute(
+                "Shimla Apple".into(),
+                None,
+                10,
+                Decimal::ZERO,
+                Decimal::ZERO,
+                Decimal::ZERO,
+                Decimal::from(1000),
+            )],
+            charges: Vec::new(),
+        };
+
+        let sale_void = Trade {
+            id: Uuid::new_v4(),
+            firm_id,
+            bill_no: 2,
+            bill_prefix: "INV".into(),
+            trade_date: d,
+            trade_mode: TradeMode::DirectSale,
+            seller_party_id: None,
+            seller_name: None,
+            buyer_party_id: None,
+            buyer_name: Some("Cancelled Buyer".into()),
+            gross_amount: Decimal::from(5000),
+            total_charges: Decimal::ZERO,
+            net_amount: Decimal::from(5000),
+            voucher_id: None,
+            status: TradeStatus::Voided,
+            notes: None,
+            created_at: now,
+            lines: vec![TradeLine::compute(
+                "Shimla Apple".into(),
+                None,
+                5,
+                Decimal::ZERO,
+                Decimal::ZERO,
+                Decimal::ZERO,
+                Decimal::from(1000),
+            )],
+            charges: Vec::new(),
+        };
+
+        let cb = CashbookSummary {
+            opening_balance: Decimal::from(50000),
+            total_receipts: Decimal::from(12000),
+            total_payments: Decimal::from(8000),
+            closing_balance: Decimal::from(54000),
+            ..Default::default()
+        };
+
+        let report = build_day_summary(d, &[patti, pur, sale_void], &cb, &[], 15);
+        // Patti seller net = 28000 - 1680 = 26320; Direct Purchase = 10000 => 36320
+        assert_eq!(report.summary.patti_seller_net, Decimal::from(26320));
+        assert_eq!(report.summary.total_purchase_value, Decimal::from(36320));
+        // Patti buyer net = 28000 + 280 = 28280; voided Direct Sale excluded
+        assert_eq!(report.summary.patti_buyer_net, Decimal::from(28280));
+        assert_eq!(report.summary.total_sale_value, Decimal::from(28280));
+        assert_eq!(report.summary.patti_commission_spread, Decimal::from(1960));
+        assert_eq!(report.summary.voided_trade_count, 1);
+        assert_eq!(report.summary.crates_pending_total, 15);
+        assert_eq!(report.purchases.len(), 2); // patti + direct purchase
+        assert_eq!(report.sales.len(), 2); // patti + voided sale shown in register
+        assert_eq!(report.commodities.len(), 2);
+    }
+}

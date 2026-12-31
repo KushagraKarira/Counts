@@ -12,19 +12,20 @@ use crate::views::crates::{CratesAction, CratesState};
 use crate::views::login::{LoginAction, LoginState};
 use crate::views::mis::{MisAction, MisState};
 use crate::views::parties::{PartiesAction, PartiesState};
+use crate::views::reports::{ReportsAction, ReportsState};
 use crate::views::settings::SettingsAction;
 use crate::views::staff::{StaffAction, StaffState};
 use chrono::{Local, NaiveDate};
 use counts_core::{
-    NewVoucherRequest, PartyBalanceSummary, PartyStatement, Trade, UserAccount, UserRole,
-    VoucherType, parse_amount,
+    DaySummaryReport, NewVoucherRequest, PartyBalanceSummary, PartyStatement, Trade, UserAccount,
+    UserRole, VoucherType, parse_amount,
 };
 use counts_db::config::AppConfig;
 use counts_db::{CrateSnapshot, DaybookSnapshot, MisSnapshot, NewPartyRequest};
 use counts_print::{
-    ThermalWidth, render_crate_balance_pdf, render_daybook_pdf, render_mis_batches_pdf,
-    render_party_statement_pdf, render_trade_escpos, render_trade_pdf, render_voucher_escpos,
-    render_voucher_pdf,
+    ThermalWidth, render_crate_balance_pdf, render_day_summary_escpos, render_day_summary_pdf,
+    render_daybook_pdf, render_mis_batches_pdf, render_party_statement_pdf, render_trade_escpos,
+    render_trade_pdf, render_voucher_escpos, render_voucher_pdf,
 };
 use eframe::egui::{self, RichText};
 use std::fs;
@@ -37,6 +38,7 @@ enum NavTab {
     Parties,
     Crates,
     Mis,
+    Reports,
     Staff,
     Settings,
 }
@@ -67,6 +69,8 @@ pub struct CountsApp {
     crate_snapshot: Option<CrateSnapshot>,
     mis_state: MisState,
     mis_snapshot: Option<MisSnapshot>,
+    reports_state: ReportsState,
+    day_summary_report: Option<DaySummaryReport>,
     staff_state: StaffState,
     users: Vec<UserAccount>,
     settings_firm_draft: Option<counts_core::Firm>,
@@ -106,6 +110,8 @@ impl CountsApp {
             crate_snapshot: None,
             mis_state: MisState::default(),
             mis_snapshot: None,
+            reports_state: ReportsState::default(),
+            day_summary_report: None,
             staff_state: StaffState::default(),
             users: Vec::new(),
             settings_firm_draft: None,
@@ -132,6 +138,10 @@ impl CountsApp {
 
     fn can_view_mis(&self) -> bool {
         self.current_role().is_some_and(|r| r.can_view_mis())
+    }
+
+    fn can_view_reports(&self) -> bool {
+        self.current_role().is_some_and(|r| r.can_view_reports())
     }
 
     fn can_manage_staff(&self) -> bool {
@@ -178,8 +188,10 @@ impl CountsApp {
         self.parties_state.selected_party_id = None;
         self.crate_snapshot = None;
         self.mis_snapshot = None;
+        self.day_summary_report = None;
         self.users.clear();
         self.staff_state = StaffState::default();
+        self.settings_firm_draft = None;
         self.active_tab = NavTab::Cashbook;
     }
 
@@ -202,7 +214,10 @@ impl CountsApp {
             return;
         };
         match backend.load_daybook(self.selected_date) {
-            Ok(snap) => self.snapshot = Some(snap),
+            Ok(snap) => {
+                self.settings_firm_draft = Some(snap.firm.clone());
+                self.snapshot = Some(snap);
+            }
             Err(e) => self.notify(format!("Failed to load daybook: {e}"), true),
         }
         self.refresh_trades();
@@ -211,8 +226,67 @@ impl CountsApp {
         if self.can_view_mis() {
             self.refresh_mis();
         }
+        if self.can_view_reports() {
+            self.refresh_day_summary();
+        }
         if self.can_manage_staff() {
             self.refresh_users();
+        }
+    }
+
+    fn refresh_day_summary(&mut self) {
+        if !self.can_view_reports() {
+            self.day_summary_report = None;
+            return;
+        }
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        match backend.load_day_summary(self.selected_date) {
+            Ok(rep) => self.day_summary_report = Some(rep),
+            Err(e) => self.notify(format!("Failed to load day summary: {e}"), true),
+        }
+    }
+
+    fn handle_reports_action(&mut self, action: ReportsAction) {
+        if !self.can_view_reports() {
+            return;
+        }
+        match action {
+            ReportsAction::None => {}
+            ReportsAction::ChangeDate(d) => {
+                self.selected_date = d;
+                self.refresh_snapshot();
+            }
+            ReportsAction::Refresh => {
+                self.refresh_snapshot();
+                self.notify("Day Summary report refreshed", false);
+            }
+            ReportsAction::ExportPdf(size) => {
+                let (Some(snap), Some(rep)) =
+                    (self.snapshot.as_ref(), self.day_summary_report.as_ref())
+                else {
+                    return;
+                };
+                let bytes = render_day_summary_pdf(&snap.firm, rep, size);
+                let name = format!(
+                    "day-summary-{}-{}.pdf",
+                    rep.date.format("%Y-%m-%d"),
+                    size.label()
+                );
+                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+            ReportsAction::SaveThermalEscpos => {
+                let (Some(snap), Some(rep)) =
+                    (self.snapshot.as_ref(), self.day_summary_report.as_ref())
+                else {
+                    return;
+                };
+                let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
+                let bytes = render_day_summary_escpos(&snap.firm, rep, tw);
+                let name = format!("day-summary-{}-zreport.bin", rep.date.format("%Y-%m-%d"));
+                self.save_bytes_dialog(&name, &bytes, "ESC/POS Z-Report", "bin");
+            }
         }
     }
 
@@ -481,6 +555,9 @@ impl CountsApp {
                             if self.can_view_mis() {
                                 self.refresh_mis();
                             }
+                            if self.can_view_reports() {
+                                self.refresh_day_summary();
+                            }
                             self.notify(format!("Recorded {}", cm.display_number()), false);
                         }
                         Err(e) => self.crates_state.form_error = Some(e.to_string()),
@@ -516,6 +593,9 @@ impl CountsApp {
                             self.refresh_crates();
                             if self.can_view_mis() {
                                 self.refresh_mis();
+                            }
+                            if self.can_view_reports() {
+                                self.refresh_day_summary();
                             }
                             self.notify("Movement voided & logged", false);
                         }
@@ -807,6 +887,10 @@ impl CountsApp {
             self.active_tab = NavTab::Mis;
             self.refresh_mis();
         }
+        if self.can_view_reports() && ctx.input(|i| i.key_pressed(egui::Key::F10)) {
+            self.active_tab = NavTab::Reports;
+            self.refresh_day_summary();
+        }
         if self.can_manage_staff() && ctx.input(|i| i.key_pressed(egui::Key::F9)) {
             self.active_tab = NavTab::Staff;
             self.refresh_users();
@@ -1059,6 +1143,7 @@ impl eframe::App for CountsApp {
 
         let can_write = self.can_write();
         let can_view_mis = self.can_view_mis();
+        let can_view_reports = self.can_view_reports();
         let can_manage_staff = self.can_manage_staff();
         let is_root = self.is_root();
         let actor_name = self.current_actor();
@@ -1067,6 +1152,7 @@ impl eframe::App for CountsApp {
 
         // Guard against stale tab if user switched role
         if (self.active_tab == NavTab::Mis && !can_view_mis)
+            || (self.active_tab == NavTab::Reports && !can_view_reports)
             || (self.active_tab == NavTab::Staff && !can_manage_staff)
         {
             self.active_tab = NavTab::Cashbook;
@@ -1099,6 +1185,9 @@ impl eframe::App for CountsApp {
                 if can_view_mis {
                     items.push((NavTab::Mis, "MIS Dashboard (F8)"));
                 }
+                if can_view_reports {
+                    items.push((NavTab::Reports, "Reports & Day (F10)"));
+                }
                 if can_manage_staff {
                     items.push((NavTab::Staff, "Staff & Roles (F9)"));
                 }
@@ -1118,6 +1207,8 @@ impl eframe::App for CountsApp {
                         self.active_tab = tab;
                         if tab == NavTab::Mis {
                             self.refresh_mis();
+                        } else if tab == NavTab::Reports {
+                            self.refresh_day_summary();
                         } else if tab == NavTab::Staff {
                             self.refresh_users();
                         }
@@ -1339,6 +1430,24 @@ impl eframe::App for CountsApp {
                             p,
                         );
                         self.handle_mis_action(action);
+                    }
+                }
+                NavTab::Reports => {
+                    if can_view_reports
+                        && let Some(snap) = self.snapshot.as_ref()
+                    {
+                        let rep = self.day_summary_report.clone();
+                        let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
+                        let action = views::reports::show(
+                            ui,
+                            self.selected_date,
+                            &snap.firm,
+                            rep.as_ref(),
+                            &mut self.reports_state,
+                            tw,
+                            p,
+                        );
+                        self.handle_reports_action(action);
                     }
                 }
                 NavTab::Staff => {

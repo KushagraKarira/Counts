@@ -1,6 +1,6 @@
 use counts_core::{
-    ChargeSide, Firm, Trade, TradeMode, TradeStatus, Voucher, amount_in_words_inr,
-    format_inr_plain,
+    ChargeSide, DaySummaryReport, Firm, Trade, TradeMode, TradeStatus, Voucher,
+    amount_in_words_inr, format_inr_plain,
 };
 
 /// Supported thermal receipt paper widths.
@@ -337,6 +337,213 @@ pub fn render_trade_escpos(firm: &Firm, trade: &Trade, width: ThermalWidth) -> V
     out
 }
 
+/// Renders an ASCII-safe plain-text 58/80mm End-of-Day Purchase & Sale Z-Report slip.
+pub fn render_day_summary_text(
+    firm: &Firm,
+    report: &DaySummaryReport,
+    width: ThermalWidth,
+) -> String {
+    let cols = width.columns();
+    let sep = "-".repeat(cols);
+    let dsep = "=".repeat(cols);
+    let s = &report.summary;
+    let mut lines = Vec::new();
+
+    lines.push(center(&firm.name, cols));
+    if let Some(m) = firm.mandi_name.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(center(m, cols));
+    }
+    lines.push(dsep.clone());
+    lines.push(center("DAY SUMMARY / Z-REPORT", cols));
+    lines.push(center(&report.date.format("%d-%m-%Y").to_string(), cols));
+    lines.push(sep.clone());
+
+    lines.push("PURCHASES (INWARD)".to_string());
+    lines.push(two_col(
+        &format!("Direct ({})", s.direct_purchase_count),
+        &format!("Rs. {}", format_inr_plain(s.direct_purchase_net)),
+        cols,
+    ));
+    lines.push(two_col(
+        &format!("Patti Seller ({})", s.patti_count),
+        &format!("Rs. {}", format_inr_plain(s.patti_seller_net)),
+        cols,
+    ));
+    lines.push(two_col(
+        "TOTAL INWARD",
+        &format!("Rs. {}", format_inr_plain(s.total_purchase_value)),
+        cols,
+    ));
+    lines.push(sep.clone());
+
+    lines.push("SALES (OUTWARD)".to_string());
+    lines.push(two_col(
+        &format!("Direct ({})", s.direct_sale_count),
+        &format!("Rs. {}", format_inr_plain(s.direct_sale_net)),
+        cols,
+    ));
+    lines.push(two_col(
+        &format!("Patti Buyer ({})", s.patti_count),
+        &format!("Rs. {}", format_inr_plain(s.patti_buyer_net)),
+        cols,
+    ));
+    lines.push(two_col(
+        "TOTAL OUTWARD",
+        &format!("Rs. {}", format_inr_plain(s.total_sale_value)),
+        cols,
+    ));
+    lines.push(sep.clone());
+
+    lines.push(two_col(
+        "Patti Spread/Chg",
+        &format!("Rs. {}", format_inr_plain(s.patti_commission_spread)),
+        cols,
+    ));
+    lines.push(two_col(
+        "Voided Bills",
+        &s.voided_trade_count.to_string(),
+        cols,
+    ));
+    lines.push(sep.clone());
+
+    lines.push("CASHBOOK RECAP".to_string());
+    lines.push(two_col(
+        "Opening",
+        &format!("Rs. {}", format_inr_plain(s.opening_balance)),
+        cols,
+    ));
+    lines.push(two_col(
+        "Receipts (+)",
+        &format!("Rs. {}", format_inr_plain(s.total_receipts)),
+        cols,
+    ));
+    lines.push(two_col(
+        "Payments (-)",
+        &format!("Rs. {}", format_inr_plain(s.total_payments)),
+        cols,
+    ));
+    lines.push(two_col(
+        "Udhaar (-)",
+        &format!("Rs. {}", format_inr_plain(s.total_advances)),
+        cols,
+    ));
+    lines.push(two_col(
+        "CLOSING BAL",
+        &format!("Rs. {}", format_inr_plain(s.closing_balance)),
+        cols,
+    ));
+    lines.push(sep.clone());
+
+    lines.push(two_col(
+        "Crates Iss / Ret",
+        &format!("+{} / -{}", s.crates_issued, s.crates_returned),
+        cols,
+    ));
+    lines.push(two_col(
+        "Crates Pending",
+        &format!("{} pcs", s.crates_pending_total),
+        cols,
+    ));
+    lines.push(dsep);
+    lines.push(center("Counts by Kushagra Karira", cols));
+    lines.push(center("kushagrakarira.com | JJ Fruits", cols));
+
+    lines.join("\n")
+}
+
+/// Renders raw ESC/POS bytes for the End-of-Day Purchase & Sale Z-Report.
+pub fn render_day_summary_escpos(
+    firm: &Firm,
+    report: &DaySummaryReport,
+    width: ThermalWidth,
+) -> Vec<u8> {
+    let cols = width.columns();
+    let sep = "-".repeat(cols);
+    let dsep = "=".repeat(cols);
+    let s = &report.summary;
+    let mut out = Vec::with_capacity(768);
+
+    out.extend_from_slice(&[0x1B, 0x40]); // init
+    out.extend_from_slice(&[0x1B, 0x61, 0x01]); // center
+    out.extend_from_slice(&[0x1B, 0x45, 0x01]); // bold on
+    push_line(&mut out, &firm.name);
+    out.extend_from_slice(&[0x1B, 0x45, 0x00]); // bold off
+    if let Some(m) = firm.mandi_name.as_deref().filter(|s| !s.is_empty()) {
+        push_line(&mut out, m);
+    }
+    push_line(&mut out, "DAY SUMMARY / Z-REPORT");
+    push_line(&mut out, &report.date.format("%d-%m-%Y").to_string());
+
+    out.extend_from_slice(&[0x1B, 0x61, 0x00]); // left
+    push_line(&mut out, &dsep);
+    push_line(
+        &mut out,
+        &two_col(
+            "TOTAL PURCHASES",
+            &format!("Rs. {}", format_inr_plain(s.total_purchase_value)),
+            cols,
+        ),
+    );
+    push_line(
+        &mut out,
+        &two_col(
+            "TOTAL SALES",
+            &format!("Rs. {}", format_inr_plain(s.total_sale_value)),
+            cols,
+        ),
+    );
+    push_line(
+        &mut out,
+        &two_col(
+            "Patti Spread",
+            &format!("Rs. {}", format_inr_plain(s.patti_commission_spread)),
+            cols,
+        ),
+    );
+    push_line(&mut out, &sep);
+    push_line(
+        &mut out,
+        &two_col(
+            "Receipts (+)",
+            &format!("Rs. {}", format_inr_plain(s.total_receipts)),
+            cols,
+        ),
+    );
+    push_line(
+        &mut out,
+        &two_col(
+            "Payments/Adv (-)",
+            &format!("Rs. {}", format_inr_plain(s.total_payments + s.total_advances)),
+            cols,
+        ),
+    );
+    out.extend_from_slice(&[0x1B, 0x45, 0x01]);
+    push_line(
+        &mut out,
+        &two_col(
+            "CLOSING BAL",
+            &format!("Rs. {}", format_inr_plain(s.closing_balance)),
+            cols,
+        ),
+    );
+    out.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    push_line(&mut out, &sep);
+    push_line(
+        &mut out,
+        &two_col(
+            "Crates Iss/Ret",
+            &format!("+{} / -{}", s.crates_issued, s.crates_returned),
+            cols,
+        ),
+    );
+    push_line(&mut out, &dsep);
+    out.extend_from_slice(&[0x1B, 0x61, 0x01]); // center
+    push_line(&mut out, "Counts by Kushagra Karira");
+    push_line(&mut out, "kushagrakarira.com | JJ Fruits");
+    out.extend_from_slice(&[0x0A, 0x0A, 0x0A, 0x1D, 0x56, 0x42, 0x00]); // feed & cut
+    out
+}
+
 fn push_line(out: &mut Vec<u8>, text: &str) {
     for ch in text.chars() {
         if ch.is_ascii() {
@@ -442,5 +649,45 @@ mod tests {
         let bytes = render_voucher_escpos(&firm, &voucher, ThermalWidth::Mm80);
         assert!(bytes.starts_with(&[0x1B, 0x40]));
         assert!(bytes.ends_with(&[0x1D, 0x56, 0x42, 0x00]));
+    }
+
+    #[test]
+    fn renders_day_summary_thermal() {
+        use counts_core::DayPurchaseSaleSummary;
+        let d = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let firm = Firm {
+            id: Uuid::new_v4(),
+            name: "JJ Fruits".into(),
+            legal_name: None,
+            mandi_name: Some("Wholesale Fruit Mandi".into()),
+            address: None,
+            city: None,
+            state: None,
+            phone: None,
+            gstin: None,
+            license_no: None,
+            default_arhat_pct: Decimal::from(6),
+            default_mandi_tax_pct: Decimal::from(1),
+        };
+        let report = DaySummaryReport {
+            date: d,
+            summary: DayPurchaseSaleSummary {
+                total_purchase_value: Decimal::from(36320),
+                total_sale_value: Decimal::from(44720),
+                closing_balance: Decimal::from(255050),
+                ..Default::default()
+            },
+            purchases: Vec::new(),
+            sales: Vec::new(),
+            commodities: Vec::new(),
+        };
+        let txt = render_day_summary_text(&firm, &report, ThermalWidth::Mm58);
+        assert!(txt.contains("DAY SUMMARY / Z-REPORT"));
+        assert!(txt.contains("36,320.00"));
+        assert!(txt.contains("44,720.00"));
+
+        let bin = render_day_summary_escpos(&firm, &report, ThermalWidth::Mm80);
+        assert!(bin.starts_with(&[0x1B, 0x40]));
+        assert!(bin.ends_with(&[0x1D, 0x56, 0x42, 0x00]));
     }
 }

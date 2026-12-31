@@ -160,6 +160,16 @@ impl DataBackend {
         }
     }
 
+    pub fn load_day_summary(
+        &self,
+        date: NaiveDate,
+    ) -> Result<counts_core::DaySummaryReport, DbError> {
+        match self {
+            Self::Postgres { store, rt } => rt.block_on(store.load_day_summary(date)),
+            Self::Preview(mem) => Ok(mem.load_day_summary(date)),
+        }
+    }
+
     pub fn load_daybook(&self, date: NaiveDate) -> Result<DaybookSnapshot, DbError> {
         match self {
             Self::Postgres { store, rt } => rt.block_on(store.load_daybook(date)),

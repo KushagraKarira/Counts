@@ -1,8 +1,8 @@
 use chrono::NaiveDate;
 use counts_core::{
-    BatchRecord, CashbookSummary, ChargeSide, CrateOverviewSummary, Firm, MisSummary,
-    PartyCrateBalance, PartyStatement, Trade, TradeMode, TradeStatus, Voucher, VoucherStatus,
-    VoucherType, amount_in_words_inr, format_balance_plain, format_inr_plain,
+    BatchRecord, CashbookSummary, ChargeSide, CrateOverviewSummary, DaySummaryReport, DayTradeRow,
+    Firm, MisSummary, PartyCrateBalance, PartyStatement, Trade, TradeMode, TradeStatus, Voucher,
+    VoucherStatus, VoucherType, amount_in_words_inr, format_balance_plain, format_inr_plain,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -983,6 +983,303 @@ pub fn render_mis_batches_pdf(
     build_pdf(pages)
 }
 
+/// Renders a multi-page Daily Purchase & Sale Summary Report PDF (`admin` & `root` only).
+pub fn render_day_summary_pdf(
+    firm: &Firm,
+    report: &DaySummaryReport,
+    size: PageSize,
+) -> Vec<u8> {
+    let (w, h) = size.dims_pt();
+    let margin = if size == PageSize::A4 { 32.0 } else { 22.0 };
+    let usable = w - 2.0 * margin;
+    let row_h = 16.5;
+    let s = &report.summary;
+
+    // Flatten sections into drawable entries so pagination is exact across Purchases, Sales, and Commodities.
+    enum Item<'a> {
+        Section(&'static str),
+        TradeHeader(&'static str),
+        Trade(&'a DayTradeRow),
+        Empty(&'static str),
+        CommodityHeader,
+        Commodity(&'a counts_core::CommodityDayRow),
+        CashRecap,
+    }
+
+    let mut items: Vec<Item<'_>> = Vec::new();
+    items.push(Item::Section("ALL PURCHASES (INWARD — DIRECT PURCHASES + PATTI SELLER)"));
+    items.push(Item::TradeHeader("Seller / Farmer"));
+    if report.purchases.is_empty() {
+        items.push(Item::Empty("No purchases recorded for this date."));
+    } else {
+        for r in &report.purchases {
+            items.push(Item::Trade(r));
+        }
+    }
+
+    items.push(Item::Section("ALL SALES (OUTWARD — DIRECT SALES + PATTI BUYER)"));
+    items.push(Item::TradeHeader("Buyer / Party"));
+    if report.sales.is_empty() {
+        items.push(Item::Empty("No sales recorded for this date."));
+    } else {
+        for r in &report.sales {
+            items.push(Item::Trade(r));
+        }
+    }
+
+    items.push(Item::Section("COMMODITY BREAKDOWN (POSTED TRADES)"));
+    items.push(Item::CommodityHeader);
+    if report.commodities.is_empty() {
+        items.push(Item::Empty("No commodities traded on this date."));
+    } else {
+        for cm in &report.commodities {
+            items.push(Item::Commodity(cm));
+        }
+    }
+    items.push(Item::CashRecap);
+
+    let mut pages = Vec::new();
+    let mut idx = 0usize;
+    let mut page_num = 1usize;
+
+    loop {
+        let mut c = Canvas::new(w, h);
+        let mut y = h - margin;
+
+        c.text_bold(margin, y - 12.0, 14.0, &firm.name);
+        c.text_right_bold(
+            w - margin,
+            y - 12.0,
+            10.5,
+            &format!("DAY SUMMARY  |  {}", report.date.format("%d-%m-%Y")),
+        );
+        y -= 23.0;
+        if let Some(m) = firm.mandi_name.as_deref().filter(|s| !s.is_empty()) {
+            c.text(margin, y - 6.0, 8.2, m);
+        }
+        c.text_right(
+            w - margin,
+            y - 6.0,
+            7.8,
+            &format!(
+                "Voided Bills: {}  |  Crates Today: +{} / -{} (Pending: {})",
+                s.voided_trade_count, s.crates_issued, s.crates_returned, s.crates_pending_total
+            ),
+        );
+        y -= 11.0;
+        c.line(margin, y, w - margin, y, 0.9);
+        y -= 10.0;
+
+        if page_num == 1 {
+            let box_w = usable / 4.0;
+            let cards = [
+                (
+                    "Total Purchases (Inward)",
+                    format!("Rs. {}", format_inr_plain(s.total_purchase_value)),
+                ),
+                (
+                    "Total Sales (Outward)",
+                    format!("Rs. {}", format_inr_plain(s.total_sale_value)),
+                ),
+                (
+                    "Patti Spread / Charges",
+                    format!("Rs. {}", format_inr_plain(s.patti_commission_spread)),
+                ),
+                (
+                    "Cash/Bank Closing",
+                    format!("Rs. {}", format_inr_plain(s.closing_balance)),
+                ),
+            ];
+            for (i, (label, val)) in cards.iter().enumerate() {
+                let x = margin + i as f32 * box_w;
+                c.filled_rect(x + 1.0, y - 34.0, box_w - 2.0, 34.0, 0.95);
+                c.rect(x + 1.0, y - 34.0, box_w - 2.0, 34.0, 0.5);
+                c.text(x + 5.0, y - 12.0, 7.2, label);
+                c.text_bold(x + 5.0, y - 26.0, 8.4, val);
+            }
+            y -= 42.0;
+        }
+
+        while idx < items.len() {
+            let needed = match items[idx] {
+                Item::Section(_) => 24.0,
+                Item::CashRecap => 46.0,
+                _ => row_h,
+            };
+            if y - needed < margin + 24.0 {
+                break;
+            }
+            let item = &items[idx];
+            idx += 1;
+
+            match item {
+                Item::Section(title) => {
+                    y -= 6.0;
+                    c.text_bold(margin, y - 10.0, 8.4, title);
+                    y -= 15.0;
+                }
+                Item::TradeHeader(party_label) => {
+                    c.filled_rect(margin, y - row_h, usable, row_h, 0.88);
+                    c.rect(margin, y - row_h, usable, row_h, 0.5);
+                    c.text_bold(margin + 3.0, y - 11.0, 7.2, "Bill No");
+                    c.text_bold(margin + usable * 0.13, y - 11.0, 7.2, "Mode");
+                    c.text_bold(margin + usable * 0.24, y - 11.0, 7.2, party_label);
+                    c.text_bold(margin + usable * 0.48, y - 11.0, 7.2, "Items (Pkg)");
+                    c.text_right_bold(margin + usable * 0.77, y - 11.0, 7.2, "Gross");
+                    c.text_right_bold(margin + usable * 0.87, y - 11.0, 7.2, "Chg");
+                    c.text_right_bold(w - margin - 3.0, y - 11.0, 7.2, "Net (Rs)");
+                    y -= row_h;
+                }
+                Item::Trade(r) => {
+                    c.rect(margin, y - row_h, usable, row_h, 0.3);
+                    let max_party = if size == PageSize::A4 { 22 } else { 14 };
+                    let max_items = if size == PageSize::A4 { 26 } else { 15 };
+                    let mut bill_lbl = r.bill_no.clone();
+                    if r.status == TradeStatus::Voided {
+                        bill_lbl.push_str(" [V]");
+                    }
+                    c.text(margin + 3.0, y - 11.0, 7.0, &bill_lbl);
+                    c.text(margin + usable * 0.13, y - 11.0, 7.0, r.trade_mode.short_label());
+                    c.text(
+                        margin + usable * 0.24,
+                        y - 11.0,
+                        7.0,
+                        &truncate(&r.party_name, max_party),
+                    );
+                    c.text(
+                        margin + usable * 0.48,
+                        y - 11.0,
+                        6.8,
+                        &truncate(&r.items_summary, max_items),
+                    );
+                    c.text_right(
+                        margin + usable * 0.77,
+                        y - 11.0,
+                        7.0,
+                        &format_inr_plain(r.gross_amount),
+                    );
+                    c.text_right(
+                        margin + usable * 0.87,
+                        y - 11.0,
+                        7.0,
+                        &format_inr_plain(r.charges_amount),
+                    );
+                    c.text_right_bold(
+                        w - margin - 3.0,
+                        y - 11.0,
+                        7.0,
+                        &format_inr_plain(r.net_amount),
+                    );
+                    y -= row_h;
+                }
+                Item::Empty(msg) => {
+                    c.rect(margin, y - row_h, usable, row_h, 0.3);
+                    c.text(margin + 6.0, y - 11.0, 7.5, msg);
+                    y -= row_h;
+                }
+                Item::CommodityHeader => {
+                    c.filled_rect(margin, y - row_h, usable, row_h, 0.88);
+                    c.rect(margin, y - row_h, usable, row_h, 0.5);
+                    c.text_bold(margin + 3.0, y - 11.0, 7.2, "Commodity");
+                    c.text_right_bold(margin + usable * 0.36, y - 11.0, 7.2, "Pur. Pkg");
+                    c.text_right_bold(margin + usable * 0.54, y - 11.0, 7.2, "Pur. Amt (Rs)");
+                    c.text_right_bold(margin + usable * 0.68, y - 11.0, 7.2, "Sale Pkg");
+                    c.text_right_bold(margin + usable * 0.88, y - 11.0, 7.2, "Sale Amt (Rs)");
+                    c.text_right_bold(w - margin - 3.0, y - 11.0, 7.2, "Lots");
+                    y -= row_h;
+                }
+                Item::Commodity(cm) => {
+                    c.rect(margin, y - row_h, usable, row_h, 0.3);
+                    c.text(margin + 3.0, y - 11.0, 7.0, &truncate(&cm.commodity_name, 22));
+                    c.text_right(
+                        margin + usable * 0.36,
+                        y - 11.0,
+                        7.0,
+                        &cm.purchase_pkgs.to_string(),
+                    );
+                    c.text_right(
+                        margin + usable * 0.54,
+                        y - 11.0,
+                        7.0,
+                        &format_inr_plain(cm.purchase_amount),
+                    );
+                    c.text_right(
+                        margin + usable * 0.68,
+                        y - 11.0,
+                        7.0,
+                        &cm.sale_pkgs.to_string(),
+                    );
+                    c.text_right(
+                        margin + usable * 0.88,
+                        y - 11.0,
+                        7.0,
+                        &format_inr_plain(cm.sale_amount),
+                    );
+                    c.text_right(w - margin - 3.0, y - 11.0, 7.0, &cm.lot_count.to_string());
+                    y -= row_h;
+                }
+                Item::CashRecap => {
+                    y -= 6.0;
+                    c.filled_rect(margin, y - 34.0, usable, 34.0, 0.96);
+                    c.rect(margin, y - 34.0, usable, 34.0, 0.5);
+                    c.text_bold(
+                        margin + 6.0,
+                        y - 13.0,
+                        7.5,
+                        &format!(
+                            "Cashbook Recap:  Opening Rs. {}  |  Receipts +Rs. {}  |  Payments -Rs. {}  |  Udhaar -Rs. {}  |  Closing Rs. {}",
+                            format_inr_plain(s.opening_balance),
+                            format_inr_plain(s.total_receipts),
+                            format_inr_plain(s.total_payments),
+                            format_inr_plain(s.total_advances),
+                            format_inr_plain(s.closing_balance),
+                        ),
+                    );
+                    c.text(
+                        margin + 6.0,
+                        y - 26.0,
+                        7.2,
+                        &format!(
+                            "Net by Mode: Cash Rs. {}  |  UPI Rs. {}  |  Bank Rs. {}   •   Direct Spread: Rs. {}   •   Patti Spread: Rs. {}",
+                            format_inr_plain(s.cash_net),
+                            format_inr_plain(s.upi_net),
+                            format_inr_plain(s.bank_net),
+                            format_inr_plain(s.direct_trade_spread),
+                            format_inr_plain(s.patti_commission_spread),
+                        ),
+                    );
+                    y -= 38.0;
+                }
+            }
+        }
+
+        c.text(
+            margin,
+            margin + 6.0,
+            7.2,
+            &format!("Counts by Kushagra Karira (kushagrakarira.com) for JJ Fruits  |  Page {page_num}"),
+        );
+        c.text_right(
+            w - margin,
+            margin + 6.0,
+            7.2,
+            &format!(
+                "Purchases: Rs. {}  |  Sales: Rs. {}",
+                format_inr_plain(s.total_purchase_value),
+                format_inr_plain(s.total_sale_value)
+            ),
+        );
+
+        pages.push(c.finish());
+        if idx >= items.len() {
+            break;
+        }
+        page_num += 1;
+    }
+
+    build_pdf(pages)
+}
+
 struct Canvas {
     width: f32,
     height: f32,
@@ -1428,5 +1725,66 @@ mod tests {
         assert!(bytes.starts_with(b"%PDF-1.4"));
         assert!(bytes.ends_with(b"%%EOF\n"));
         assert!(String::from_utf8_lossy(&bytes).contains("MIS BATCH REPORT"));
+    }
+
+    #[test]
+    fn renders_day_summary_pdf() {
+        use counts_core::DayPurchaseSaleSummary;
+        let d = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let firm = Firm {
+            id: Uuid::new_v4(),
+            name: "JJ Fruits".into(),
+            legal_name: None,
+            mandi_name: Some("Wholesale Fruit Mandi".into()),
+            address: None,
+            city: None,
+            state: None,
+            phone: None,
+            gstin: None,
+            license_no: None,
+            default_arhat_pct: Decimal::from(6),
+            default_mandi_tax_pct: Decimal::from(1),
+        };
+        let report = DaySummaryReport {
+            date: d,
+            summary: DayPurchaseSaleSummary {
+                total_purchase_value: Decimal::from(26320),
+                total_sale_value: Decimal::from(28280),
+                patti_commission_spread: Decimal::from(1960),
+                closing_balance: Decimal::from(54000),
+                ..Default::default()
+            },
+            purchases: vec![DayTradeRow {
+                trade_id: Uuid::new_v4(),
+                bill_no: "PT-00001".into(),
+                trade_mode: TradeMode::CommissionAgency,
+                party_name: "Ramesh Patil".into(),
+                items_summary: "Alphonso Mango (20)".into(),
+                total_pkgs: 20,
+                total_weight: Decimal::from(200),
+                gross_amount: Decimal::from(28000),
+                charges_amount: Decimal::from(-1680),
+                net_amount: Decimal::from(26320),
+                status: TradeStatus::Posted,
+            }],
+            sales: vec![DayTradeRow {
+                trade_id: Uuid::new_v4(),
+                bill_no: "PT-00001".into(),
+                trade_mode: TradeMode::CommissionAgency,
+                party_name: "Kisan Fresh Mart".into(),
+                items_summary: "Alphonso Mango (20)".into(),
+                total_pkgs: 20,
+                total_weight: Decimal::from(200),
+                gross_amount: Decimal::from(28000),
+                charges_amount: Decimal::from(280),
+                net_amount: Decimal::from(28280),
+                status: TradeStatus::Posted,
+            }],
+            commodities: Vec::new(),
+        };
+        let bytes = render_day_summary_pdf(&firm, &report, PageSize::A4);
+        assert!(bytes.starts_with(b"%PDF-1.4"));
+        assert!(bytes.ends_with(b"%%EOF\n"));
+        assert!(String::from_utf8_lossy(&bytes).contains("DAY SUMMARY"));
     }
 }
