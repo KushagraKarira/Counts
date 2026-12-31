@@ -1,9 +1,14 @@
+pub mod crates;
 pub mod domain;
 pub mod ledger;
 pub mod money;
 pub mod trade;
 pub mod voucher;
 
+pub use crates::{
+    CrateMovement, CrateMovementStatus, CrateMovementType, CrateOverviewSummary, CrateType,
+    NewCrateMovementRequest, PartyCrateBalance, compute_party_crate_balances, summarize_crates,
+};
 pub use domain::{
     Account, AccountSubtype, AccountType, BalanceSide, Firm, Party, PartyType,
 };

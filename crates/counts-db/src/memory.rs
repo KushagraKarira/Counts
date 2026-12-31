@@ -1,12 +1,14 @@
 use crate::postgres::summarize_daybook;
-use crate::{DaybookSnapshot, DbError, NewPartyRequest, PartyFormRequest};
+use crate::{CrateSnapshot, CrateTypeFormRequest, DaybookSnapshot, DbError, NewPartyRequest, PartyFormRequest};
 use chrono::{NaiveDate, Utc};
 use counts_core::{
-    Account, AccountSubtype, AccountType, BalanceSide, ChargeSide, Firm, NewTradeRequest,
-    NewVoucherRequest, Party, PartyBalanceSummary, PartyStatement, PartyType, PaymentMode,
-    RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLine, TradeMode, TradeStatus, Voucher,
-    VoucherStatus, VoucherType, build_balanced_entries, build_party_statement, build_trade_voucher,
-    signed_amount,
+    Account, AccountSubtype, AccountType, BalanceSide, ChargeSide, CrateMovement,
+    CrateMovementStatus, CrateMovementType, CrateType, Firm, NewCrateMovementRequest,
+    NewTradeRequest, NewVoucherRequest, Party, PartyBalanceSummary, PartyStatement, PartyType,
+    PaymentMode, RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLine, TradeMode,
+    TradeStatus, Voucher, VoucherStatus, VoucherType, build_balanced_entries,
+    build_party_statement, build_trade_voucher, compute_party_crate_balances, signed_amount,
+    summarize_crates,
 };
 use rust_decimal::Decimal;
 use std::collections::HashMap;
@@ -20,8 +22,11 @@ pub struct MemoryStore {
     parties: Vec<Party>,
     vouchers: Vec<Voucher>,
     trades: Vec<Trade>,
+    crate_types: Vec<CrateType>,
+    crate_movements: Vec<CrateMovement>,
     seq: HashMap<String, i64>,
     bill_seq: HashMap<String, i64>,
+    crate_seq: i64,
 }
 
 impl MemoryStore {
@@ -130,15 +135,80 @@ impl MemoryStore {
             None,
         );
 
+        let mk_ct = |code: &str, name: &str, rate: i64| CrateType {
+            id: Uuid::new_v4(),
+            firm_id,
+            code: code.into(),
+            name: name.into(),
+            deposit_rate: Decimal::from(rate),
+            is_active: true,
+        };
+        let ct_pl20 = mk_ct("PL20", "Plastic Crate (20 kg)", 150);
+        let ct_mango = mk_ct("MGBOX", "Mango Wooden Box", 80);
+        let ct_grape = mk_ct("GRCRT", "Grape Carton", 40);
+        let ct_apple = mk_ct("APCRT", "Apple Carton", 60);
+        let ct_gunny = mk_ct("GUNNY", "Gunny Bag (Bardana)", 50);
+
         let mut store = Self {
             firm,
             accounts: vec![cash.clone(), bank.clone(), upi.clone(), recv.clone(), adv.clone(), pay.clone(), arhat, sales, pur, hamali],
             parties: vec![p_farmer.clone(), p_buyer.clone(), p_trader.clone(), p_hamal.clone()],
             vouchers: Vec::new(),
             trades: Vec::new(),
+            crate_types: vec![ct_pl20.clone(), ct_mango.clone(), ct_grape, ct_apple.clone(), ct_gunny],
+            crate_movements: Vec::new(),
             seq: HashMap::new(),
             bill_seq: HashMap::new(),
+            crate_seq: 0,
         };
+
+        let sample_crates = [
+            NewCrateMovementRequest {
+                movement_date: today,
+                party_id: p_buyer.id,
+                party_name: p_buyer.name.clone(),
+                crate_type_id: ct_pl20.id,
+                crate_type_name: ct_pl20.name.clone(),
+                movement_type: CrateMovementType::Issued,
+                quantity: 35,
+                deposit_rate: ct_pl20.deposit_rate,
+                trade_id: None,
+                notes: "Morning dispatch crates".into(),
+                created_by: "Owner".into(),
+                workstation: Some("preview".into()),
+            },
+            NewCrateMovementRequest {
+                movement_date: today,
+                party_id: p_buyer.id,
+                party_name: p_buyer.name.clone(),
+                crate_type_id: ct_pl20.id,
+                crate_type_name: ct_pl20.name.clone(),
+                movement_type: CrateMovementType::Returned,
+                quantity: 15,
+                deposit_rate: ct_pl20.deposit_rate,
+                trade_id: None,
+                notes: "Empties returned by tempo".into(),
+                created_by: "Owner".into(),
+                workstation: Some("preview".into()),
+            },
+            NewCrateMovementRequest {
+                movement_date: today,
+                party_id: p_trader.id,
+                party_name: p_trader.name.clone(),
+                crate_type_id: ct_apple.id,
+                crate_type_name: ct_apple.name.clone(),
+                movement_type: CrateMovementType::Issued,
+                quantity: 12,
+                deposit_rate: ct_apple.deposit_rate,
+                trade_id: None,
+                notes: "Shimla apple box dispatch".into(),
+                created_by: "Owner".into(),
+                workstation: Some("preview".into()),
+            },
+        ];
+        for cm in sample_crates {
+            let _ = store.post_crate_movement(cm);
+        }
 
         let samples = [
             NewVoucherRequest {
@@ -648,6 +718,94 @@ impl MemoryStore {
         Ok(())
     }
 
+    pub fn load_crate_snapshot(&self, today: NaiveDate) -> CrateSnapshot {
+        let party_types: HashMap<Uuid, PartyType> =
+            self.parties.iter().map(|p| (p.id, p.party_type)).collect();
+        let mut movements = self.crate_movements.clone();
+        movements.reverse();
+        let balances = compute_party_crate_balances(&movements, &self.crate_types, &party_types);
+        let summary = summarize_crates(&balances, &movements, today);
+        CrateSnapshot {
+            crate_types: self.crate_types.clone(),
+            movements,
+            balances,
+            summary,
+        }
+    }
+
+    pub fn create_crate_type(&mut self, req: CrateTypeFormRequest) -> Result<CrateType, DbError> {
+        let code = req.code.trim().to_uppercase();
+        let name = req.name.trim();
+        if code.is_empty() || name.is_empty() {
+            return Err(DbError::Core(counts_core::CoreError::MissingField(
+                "crate type code and name",
+            )));
+        }
+        let rate = req.deposit_rate.max(Decimal::ZERO).round_dp(2);
+        if let Some(existing) = self.crate_types.iter_mut().find(|c| c.code == code) {
+            existing.name = name.to_string();
+            existing.deposit_rate = rate;
+            existing.is_active = true;
+            return Ok(existing.clone());
+        }
+        let ct = CrateType {
+            id: Uuid::new_v4(),
+            firm_id: self.firm.id,
+            code,
+            name: name.to_string(),
+            deposit_rate: rate,
+            is_active: true,
+        };
+        self.crate_types.push(ct.clone());
+        self.crate_types
+            .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        Ok(ct)
+    }
+
+    pub fn post_crate_movement(
+        &mut self,
+        req: NewCrateMovementRequest,
+    ) -> Result<CrateMovement, DbError> {
+        if req.quantity <= 0 {
+            return Err(DbError::Core(counts_core::CoreError::NonPositiveAmount));
+        }
+        self.crate_seq += 1;
+        let cm = CrateMovement {
+            id: Uuid::new_v4(),
+            firm_id: self.firm.id,
+            movement_no: self.crate_seq,
+            movement_prefix: "CR".to_string(),
+            movement_date: req.movement_date,
+            party_id: req.party_id,
+            party_name: req.party_name,
+            crate_type_id: req.crate_type_id,
+            crate_type_name: req.crate_type_name,
+            movement_type: req.movement_type,
+            quantity: req.quantity,
+            deposit_rate: req.deposit_rate.max(Decimal::ZERO).round_dp(2),
+            trade_id: req.trade_id,
+            notes: req.notes.trim().to_string(),
+            status: CrateMovementStatus::Posted,
+            void_reason: None,
+            created_by: req.created_by,
+            workstation: req.workstation,
+            created_at: Utc::now(),
+        };
+        self.crate_movements.push(cm.clone());
+        Ok(cm)
+    }
+
+    pub fn void_crate_movement(&mut self, movement_id: Uuid, reason: &str) -> Result<(), DbError> {
+        let m = self
+            .crate_movements
+            .iter_mut()
+            .find(|m| m.id == movement_id && m.status == CrateMovementStatus::Posted)
+            .ok_or_else(|| DbError::NotFound("Posted crate movement not found".into()))?;
+        m.status = CrateMovementStatus::Voided;
+        m.void_reason = Some(reason.trim().to_string());
+        Ok(())
+    }
+
     pub fn update_firm(&mut self, firm: Firm) {
         self.firm = firm;
     }
@@ -719,5 +877,22 @@ mod tests {
             .unwrap();
         // Back to opening Dr 95,000 - receipt Cr 42,500 = Dr 52,500
         assert_eq!(buyer.closing_balance, Decimal::from(52500));
+    }
+
+    #[test]
+    fn sample_crates_track_pending_and_void() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let mut store = MemoryStore::with_sample_data(today);
+        let snap = store.load_crate_snapshot(today);
+        // Kisan Fresh Mart: 35 issued - 15 returned = 20 PL20 (@ 150 = 3000)
+        // Mahesh Agro Traders: 12 APCRT (@ 60 = 720)
+        assert_eq!(snap.summary.total_pending, 32);
+        assert_eq!(snap.summary.total_deposit_value, Decimal::from(3720));
+        assert_eq!(snap.summary.parties_holding, 2);
+
+        let target = snap.movements[0].id;
+        store.void_crate_movement(target, "Wrong entry").unwrap();
+        let after = store.load_crate_snapshot(today);
+        assert_eq!(after.summary.total_pending, 20);
     }
 }

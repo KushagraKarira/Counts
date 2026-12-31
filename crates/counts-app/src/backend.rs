@@ -1,11 +1,14 @@
 use chrono::NaiveDate;
 use counts_core::{
-    Firm, NewTradeRequest, NewVoucherRequest, Party, PartyBalanceSummary, PartyStatement, Trade,
-    Voucher,
+    CrateMovement, CrateType, Firm, NewCrateMovementRequest, NewTradeRequest, NewVoucherRequest,
+    Party, PartyBalanceSummary, PartyStatement, Trade, Voucher,
 };
 use counts_db::memory::MemoryStore;
 use counts_db::postgres::PostgresStore;
-use counts_db::{DaybookSnapshot, DbError, NewPartyRequest, PartyFormRequest};
+use counts_db::{
+    CrateSnapshot, CrateTypeFormRequest, DaybookSnapshot, DbError, NewPartyRequest,
+    PartyFormRequest,
+};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
@@ -157,6 +160,45 @@ impl DataBackend {
                 rt.block_on(store.void_trade(trade_id, reason, actor, workstation))
             }
             Self::Preview(mem) => mem.void_trade(trade_id, reason),
+        }
+    }
+
+    pub fn load_crate_snapshot(&self, today: NaiveDate) -> Result<CrateSnapshot, DbError> {
+        match self {
+            Self::Postgres { store, rt } => rt.block_on(store.load_crate_snapshot(today)),
+            Self::Preview(mem) => Ok(mem.load_crate_snapshot(today)),
+        }
+    }
+
+    pub fn create_crate_type(&mut self, req: CrateTypeFormRequest) -> Result<CrateType, DbError> {
+        match self {
+            Self::Postgres { store, rt } => rt.block_on(store.create_crate_type(req)),
+            Self::Preview(mem) => mem.create_crate_type(req),
+        }
+    }
+
+    pub fn post_crate_movement(
+        &mut self,
+        req: NewCrateMovementRequest,
+    ) -> Result<CrateMovement, DbError> {
+        match self {
+            Self::Postgres { store, rt } => rt.block_on(store.post_crate_movement(req)),
+            Self::Preview(mem) => mem.post_crate_movement(req),
+        }
+    }
+
+    pub fn void_crate_movement(
+        &mut self,
+        movement_id: Uuid,
+        reason: &str,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.void_crate_movement(movement_id, reason, actor, workstation))
+            }
+            Self::Preview(mem) => mem.void_crate_movement(movement_id, reason),
         }
     }
 

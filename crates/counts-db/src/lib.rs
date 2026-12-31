@@ -3,7 +3,10 @@ pub mod memory;
 pub mod postgres;
 
 use chrono::NaiveDate;
-use counts_core::{Account, BalanceSide, CashbookSummary, Firm, Party, PartyType, Voucher};
+use counts_core::{
+    Account, BalanceSide, CashbookSummary, CrateMovement, CrateOverviewSummary, CrateType, Firm,
+    Party, PartyType, Voucher,
+};
 use rust_decimal::Decimal;
 use thiserror::Error;
 
@@ -43,6 +46,21 @@ pub struct PartyFormRequest {
     pub opening_side: BalanceSide,
     pub credit_limit: Option<Decimal>,
     pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CrateTypeFormRequest {
+    pub code: String,
+    pub name: String,
+    pub deposit_rate: Decimal,
+}
+
+#[derive(Debug, Clone)]
+pub struct CrateSnapshot {
+    pub crate_types: Vec<CrateType>,
+    pub movements: Vec<CrateMovement>,
+    pub balances: Vec<counts_core::PartyCrateBalance>,
+    pub summary: CrateOverviewSummary,
 }
 
 /// Snapshot of data loaded for a single daybook/cashbook screen refresh.

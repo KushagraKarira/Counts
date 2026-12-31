@@ -1,7 +1,8 @@
 use chrono::NaiveDate;
 use counts_core::{
-    CashbookSummary, ChargeSide, Firm, PartyStatement, Trade, TradeMode, TradeStatus, Voucher,
-    VoucherStatus, VoucherType, amount_in_words_inr, format_balance_plain, format_inr_plain,
+    CashbookSummary, ChargeSide, CrateOverviewSummary, Firm, PartyCrateBalance, PartyStatement,
+    Trade, TradeMode, TradeStatus, Voucher, VoucherStatus, VoucherType, amount_in_words_inr,
+    format_balance_plain, format_inr_plain,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -680,6 +681,128 @@ pub fn render_trade_pdf(firm: &Firm, trade: &Trade, size: PageSize) -> Vec<u8> {
     build_pdf(vec![c.finish()])
 }
 
+/// Renders a multi-page Crate / Box / Bardana Outstanding Balance PDF (A4 or A5).
+pub fn render_crate_balance_pdf(
+    firm: &Firm,
+    as_of: NaiveDate,
+    summary: &CrateOverviewSummary,
+    balances: &[PartyCrateBalance],
+    size: PageSize,
+) -> Vec<u8> {
+    let (w, h) = size.dims_pt();
+    let margin = if size == PageSize::A4 { 36.0 } else { 24.0 };
+    let usable = w - 2.0 * margin;
+    let row_h = 18.0;
+    let mut pages = Vec::new();
+    let mut idx = 0usize;
+    let mut page_num = 1usize;
+
+    loop {
+        let mut c = Canvas::new(w, h);
+        let mut y = h - margin;
+
+        c.text_bold(margin, y - 12.0, 14.0, &firm.name);
+        c.text_right_bold(
+            w - margin,
+            y - 12.0,
+            10.0,
+            &format!("CRATE / BARDANA REPORT  |  {}", as_of.format("%d-%m-%Y")),
+        );
+        y -= 24.0;
+        if let Some(m) = firm.mandi_name.as_deref().filter(|s| !s.is_empty()) {
+            c.text(margin, y - 6.0, 8.5, m);
+            y -= 12.0;
+        }
+        c.line(margin, y, w - margin, y, 0.9);
+        y -= 12.0;
+
+        if page_num == 1 {
+            let box_w = usable / 3.0;
+            let cards = [
+                ("Pending Empties Out", format!("{} pcs", summary.total_pending)),
+                (
+                    "Est. Deposit Held",
+                    format!("Rs. {}", format_inr_plain(summary.total_deposit_value)),
+                ),
+                ("Parties Holding", summary.parties_holding.to_string()),
+            ];
+            for (i, (label, val)) in cards.iter().enumerate() {
+                let x = margin + i as f32 * box_w;
+                c.filled_rect(x + 1.0, y - 34.0, box_w - 2.0, 34.0, 0.95);
+                c.rect(x + 1.0, y - 34.0, box_w - 2.0, 34.0, 0.5);
+                c.text(x + 6.0, y - 12.0, 7.5, label);
+                c.text_bold(x + 6.0, y - 26.0, 9.2, val);
+            }
+            y -= 46.0;
+        }
+
+        c.filled_rect(margin, y - row_h, usable, row_h, 0.88);
+        c.rect(margin, y - row_h, usable, row_h, 0.6);
+
+        let c_party = margin + 4.0;
+        let c_crate = margin + usable * 0.30;
+        let c_iss = margin + usable * 0.60;
+        let c_ret = margin + usable * 0.70;
+        let c_pend = margin + usable * 0.82;
+        let c_dep = w - margin - 4.0;
+
+        c.text_bold(c_party, y - 12.0, 7.8, "Party");
+        c.text_bold(c_crate, y - 12.0, 7.8, "Crate / Box / Bag");
+        c.text_right_bold(c_iss, y - 12.0, 7.8, "Issued");
+        c.text_right_bold(c_ret, y - 12.0, 7.8, "Ret.");
+        c.text_right_bold(c_pend, y - 12.0, 7.8, "Pending");
+        c.text_right_bold(c_dep, y - 12.0, 7.8, "Deposit (Rs)");
+        y -= row_h;
+
+        while idx < balances.len() && y - row_h > margin + 28.0 {
+            let b = &balances[idx];
+            idx += 1;
+
+            c.rect(margin, y - row_h, usable, row_h, 0.3);
+            c.text(c_party, y - 12.0, 7.6, &truncate(&b.party_name, 26));
+            c.text(c_crate, y - 12.0, 7.6, &truncate(&b.crate_type_name, 22));
+            c.text_right(c_iss, y - 12.0, 7.6, &b.issued_qty.to_string());
+            c.text_right(c_ret, y - 12.0, 7.6, &b.returned_qty.to_string());
+            c.text_right_bold(c_pend, y - 12.0, 7.6, &b.pending_qty.to_string());
+            c.text_right(c_dep, y - 12.0, 7.6, &format_inr_plain(b.deposit_value));
+            y -= row_h;
+        }
+
+        if balances.is_empty() && page_num == 1 {
+            c.text(
+                margin + 10.0,
+                y - 16.0,
+                9.0,
+                "No pending crate or bardana balances recorded.",
+            );
+        }
+
+        c.text(
+            margin,
+            margin + 6.0,
+            7.5,
+            &format!("Counts by Kushagra Karira (kushagrakarira.com) for JJ Fruits  |  Page {page_num}"),
+        );
+        c.text_right(
+            w - margin,
+            margin + 6.0,
+            7.5,
+            &format!(
+                "Today: +{} issued / -{} returned",
+                summary.issued_today, summary.returned_today
+            ),
+        );
+
+        pages.push(c.finish());
+        if idx >= balances.len() {
+            break;
+        }
+        page_num += 1;
+    }
+
+    build_pdf(pages)
+}
+
 struct Canvas {
     width: f32,
     height: f32,
@@ -1028,5 +1151,54 @@ mod tests {
         let slip = crate::thermal::render_trade_text(&firm, &trade, crate::ThermalWidth::Mm80);
         assert!(slip.contains("Alphonso Mango"));
         assert!(slip.contains("BUYER TOTAL"));
+    }
+
+    #[test]
+    fn renders_crate_balance_pdf() {
+        use counts_core::PartyType;
+        let firm = Firm {
+            id: Uuid::new_v4(),
+            name: "JJ Fruits".into(),
+            legal_name: None,
+            mandi_name: Some("Wholesale Fruit Mandi".into()),
+            address: None,
+            city: None,
+            state: None,
+            phone: None,
+            gstin: None,
+            license_no: None,
+            default_arhat_pct: Decimal::from(6),
+            default_mandi_tax_pct: Decimal::from(1),
+        };
+        let bal = PartyCrateBalance {
+            party_id: Uuid::new_v4(),
+            party_name: "Kisan Fresh Mart".into(),
+            party_type: PartyType::Buyer,
+            crate_type_id: Uuid::new_v4(),
+            crate_type_name: "Plastic Crate (20 kg)".into(),
+            deposit_rate: Decimal::from(150),
+            issued_qty: 35,
+            returned_qty: 15,
+            lost_qty: 0,
+            pending_qty: 20,
+            deposit_value: Decimal::from(3000),
+        };
+        let summary = CrateOverviewSummary {
+            total_pending: 20,
+            total_deposit_value: Decimal::from(3000),
+            parties_holding: 1,
+            issued_today: 35,
+            returned_today: 15,
+        };
+        let bytes = render_crate_balance_pdf(
+            &firm,
+            NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            &summary,
+            &[bal],
+            PageSize::A4,
+        );
+        assert!(bytes.starts_with(b"%PDF-1.4"));
+        assert!(bytes.ends_with(b"%%EOF\n"));
+        assert!(String::from_utf8_lossy(&bytes).contains("CRATE / BARDANA REPORT"));
     }
 }

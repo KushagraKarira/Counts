@@ -7,6 +7,7 @@ Native cross-platform mandi wholesale accounting application made by **Kushagra 
 - **Cashbook / Daybook (`F1`):** Daily receipts (*jama* `F2`), payments (*bhugtan* `F3`), advances/udhaar (`F4`), contra transfers, cash/UPI/bank breakdown, quick **+ Party**, void-with-reason audit trail, thermal slip preview, and A4/A5 PDF export.
 - **Party Khata & Ledgers (`F5`):** Unified farmers (*kisan*), buyers (*kharedar*), suppliers, traders, staff, and bank accounts with opening balances (`Dr`/`Cr`), credit-limit alerts, date-range presets (including Indian FY Apr–Mar), running statements, soft archive/restore, and multi-page A4/A5 PDF statements.
 - **Billing & Auctions (`F6`):** Unified **Commission Agency (*Arhtiya / Patti*)**, **Direct Purchase**, and **Direct Sale** entry with lot/weight/tare/net calculations, fruit quick-picks, configurable charge presets (*arhat* %, mandi tax %, *hamali*, *tulai*, freight), atomic double-entry posting to Party Khata, thermal *parchi* slips, and A4/A5 PDF bills.
+- **Crates / Box / Bardana (`F7`):** Track returnable plastic crates, wooden fruit boxes, cartons, and gunny bags per party (opening, issued, returned, lost/damaged), deposit valuation, one-click **Return** prefill, custom crate types, and multi-page A4/A5 PDF outstanding reports.
 - **Auto-Updates:** Checks [GitHub Releases](https://github.com/KushagraKarira/Counts/releases) (`KushagraKarira/Counts`) in the background, verifies `.sha256` checksums, safely replaces the running executable, and prompts to restart. Toggle or trigger manually under **Settings & Updates**.
 - **Exact Accounting:** All monetary math uses `rust_decimal` and PostgreSQL `NUMERIC(14,2)` with strict balanced double-entry postings (`debit = credit`) and an immutable `audit_log` table.
 
@@ -15,9 +16,10 @@ Native cross-platform mandi wholesale accounting application made by **Kushagra 
 ```text
 Counts/
 ├── migrations/
-│   └── 001_initial_schema.sql   # PostgreSQL schema (firms, FY, users, parties, COA, vouchers, trades, audit_log)
+│   ├── 001_initial_schema.sql   # PostgreSQL schema (firms, FY, users, parties, COA, vouchers, trades, audit_log)
+│   └── 002_crates_bardana.sql   # Crate/box/bardana types and movement ledger
 └── crates/
-    ├── counts-core/             # Exact INR math/formatting, Indian amount-in-words, ledger & trade double-entry rules
+    ├── counts-core/             # Exact INR math/formatting, Indian amount-in-words, ledger, trade & crate rules
     ├── counts-db/               # Cross-platform AppConfig, sqlx PostgreSQL store, Preview Mode in-memory store
     ├── counts-print/            # ESC/POS 58/80mm thermal slip generator + pure-Rust A4/A5 PDF 1.4 generator
     └── counts-app/              # Native eframe/egui desktop UI + GitHub Releases auto-updater
@@ -207,6 +209,7 @@ Release binaries are written to `target/release/counts` (Linux) and `target/rele
 | `F4` | New Advance / Udhaar *(in Cashbook)* |
 | `F5` | Switch to Party Khata & Ledgers |
 | `F6` | Switch to Billing & Auctions |
+| `F7` | Switch to Crates / Box / Bardana |
 | `Enter` | Post entry from Amount or Note field *(in Cashbook)* |
 
 ---

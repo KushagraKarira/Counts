@@ -8,6 +8,7 @@ use crate::views;
 use crate::views::billing::{BillingAction, BillingState};
 use crate::views::cashbook::{CashbookAction, CashbookState};
 use crate::views::connect::{ConnectAction, ConnectState};
+use crate::views::crates::{CratesAction, CratesState};
 use crate::views::parties::{PartiesAction, PartiesState};
 use crate::views::settings::SettingsAction;
 use chrono::{Local, NaiveDate};
@@ -15,10 +16,10 @@ use counts_core::{
     NewVoucherRequest, PartyBalanceSummary, PartyStatement, Trade, VoucherType, parse_amount,
 };
 use counts_db::config::AppConfig;
-use counts_db::{DaybookSnapshot, NewPartyRequest};
+use counts_db::{CrateSnapshot, DaybookSnapshot, NewPartyRequest};
 use counts_print::{
-    ThermalWidth, render_daybook_pdf, render_party_statement_pdf, render_trade_escpos,
-    render_trade_pdf, render_voucher_escpos, render_voucher_pdf,
+    ThermalWidth, render_crate_balance_pdf, render_daybook_pdf, render_party_statement_pdf,
+    render_trade_escpos, render_trade_pdf, render_voucher_escpos, render_voucher_pdf,
 };
 use eframe::egui::{self, RichText};
 use std::fs;
@@ -29,6 +30,7 @@ enum NavTab {
     Cashbook,
     Billing,
     Parties,
+    Crates,
     Settings,
 }
 
@@ -51,6 +53,8 @@ pub struct CountsApp {
     parties_state: PartiesState,
     party_summaries: Vec<PartyBalanceSummary>,
     party_statement: Option<PartyStatement>,
+    crates_state: CratesState,
+    crate_snapshot: Option<CrateSnapshot>,
     updater: Updater,
     update_banner_dismissed: bool,
     toast: Option<Toast>,
@@ -80,6 +84,8 @@ impl CountsApp {
             parties_state: PartiesState::default(),
             party_summaries: Vec::new(),
             party_statement: None,
+            crates_state: CratesState::default(),
+            crate_snapshot: None,
             updater,
             update_banner_dismissed: false,
             toast: None,
@@ -104,6 +110,97 @@ impl CountsApp {
         }
         self.refresh_trades();
         self.refresh_parties();
+        self.refresh_crates();
+    }
+
+    fn refresh_crates(&mut self) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        match backend.load_crate_snapshot(self.selected_date) {
+            Ok(snap) => self.crate_snapshot = Some(snap),
+            Err(e) => self.notify(format!("Failed to load crates: {e}"), true),
+        }
+    }
+
+    fn handle_crates_action(&mut self, action: CratesAction) {
+        match action {
+            CratesAction::None => {}
+            CratesAction::Refresh => {
+                self.refresh_crates();
+                self.notify("Crates / Bardana refreshed", false);
+            }
+            CratesAction::PostMovement(req) => {
+                if let Some(ref mut backend) = self.backend {
+                    match backend.post_crate_movement(req) {
+                        Ok(cm) => {
+                            self.crates_state.clear_entry();
+                            self.refresh_crates();
+                            self.notify(format!("Recorded {}", cm.display_number()), false);
+                        }
+                        Err(e) => self.crates_state.form_error = Some(e.to_string()),
+                    }
+                }
+            }
+            CratesAction::CreateCrateType(req) => {
+                if let Some(ref mut backend) = self.backend {
+                    match backend.create_crate_type(req) {
+                        Ok(ct) => {
+                            self.crates_state.crate_type_id = Some(ct.id);
+                            self.crates_state.deposit_text = format!("{:.2}", ct.deposit_rate);
+                            self.refresh_crates();
+                            self.notify(format!("Saved crate type '{}'", ct.name), false);
+                        }
+                        Err(e) => self.notify(format!("Failed to save crate type: {e}"), true),
+                    }
+                }
+            }
+            CratesAction::VoidMovement {
+                movement_id,
+                reason,
+            } => {
+                if let Some(ref mut backend) = self.backend {
+                    match backend.void_crate_movement(
+                        movement_id,
+                        &reason,
+                        &self.config.operator_name,
+                        Some(&self.config.workstation_label),
+                    ) {
+                        Ok(()) => {
+                            self.refresh_crates();
+                            self.notify("Movement voided & logged", false);
+                        }
+                        Err(e) => self.notify(format!("Void failed: {e}"), true),
+                    }
+                }
+            }
+            CratesAction::ExportBalancePdf(size) => {
+                let (Some(snap), Some(csnap)) =
+                    (self.snapshot.as_ref(), self.crate_snapshot.as_ref())
+                else {
+                    return;
+                };
+                let pending_only: Vec<_> = csnap
+                    .balances
+                    .iter()
+                    .filter(|b| !self.crates_state.only_pending || b.pending_qty > 0)
+                    .cloned()
+                    .collect();
+                let bytes = render_crate_balance_pdf(
+                    &snap.firm,
+                    self.selected_date,
+                    &csnap.summary,
+                    &pending_only,
+                    size,
+                );
+                let name = format!(
+                    "crates-bardana-{}-{}.pdf",
+                    self.selected_date.format("%Y-%m-%d"),
+                    size.label()
+                );
+                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+        }
     }
 
     fn refresh_trades(&mut self) {
@@ -342,6 +439,10 @@ impl CountsApp {
         if ctx.input(|i| i.key_pressed(egui::Key::F6)) {
             self.active_tab = NavTab::Billing;
             self.refresh_trades();
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F7)) {
+            self.active_tab = NavTab::Crates;
+            self.refresh_crates();
         }
         if self.active_tab == NavTab::Cashbook {
             if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
@@ -589,6 +690,7 @@ impl eframe::App for CountsApp {
                     (NavTab::Cashbook, "Cashbook / Daybook"),
                     (NavTab::Billing, "Billing & Auctions"),
                     (NavTab::Parties, "Party Khata"),
+                    (NavTab::Crates, "Crates / Bardana"),
                     (NavTab::Settings, "Settings & Updates"),
                 ] {
                     let selected = self.active_tab == tab;
@@ -772,6 +874,23 @@ impl eframe::App for CountsApp {
                     );
                     self.handle_parties_action(action);
                 }
+                NavTab::Crates => {
+                    if let (Some(snap), Some(csnap)) =
+                        (self.snapshot.as_ref(), self.crate_snapshot.clone())
+                    {
+                        let action = views::crates::show(
+                            ui,
+                            self.selected_date,
+                            &snap.parties,
+                            &csnap,
+                            &mut self.crates_state,
+                            &self.config.operator_name,
+                            &self.config.workstation_label,
+                            p,
+                        );
+                        self.handle_crates_action(action);
+                    }
+                }
                 NavTab::Settings => {
                     if let Some(mut firm) = self.snapshot.as_ref().map(|s| s.firm.clone()) {
                         let action = views::settings::show(
@@ -814,6 +933,7 @@ impl eframe::App for CountsApp {
                                 self.party_summaries.clear();
                                 self.party_statement = None;
                                 self.parties_state.selected_party_id = None;
+                                self.crate_snapshot = None;
                                 self.active_tab = NavTab::Cashbook;
                             }
                             SettingsAction::CheckForUpdates => {
