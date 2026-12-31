@@ -8,7 +8,14 @@ Native cross-platform mandi wholesale accounting application made by **Kushagra 
 - **Party Khata & Ledgers (`F5`):** Unified farmers (*kisan*), buyers (*kharedar*), suppliers, traders, staff, and bank accounts with opening balances (`Dr`/`Cr`), credit-limit alerts, date-range presets (including Indian FY Apr–Mar), running statements, soft archive/restore, and multi-page A4/A5 PDF statements.
 - **Billing & Auctions (`F6`):** Unified **Commission Agency (*Arhtiya / Patti*)**, **Direct Purchase**, and **Direct Sale** entry with lot/weight/tare/net calculations, fruit quick-picks, configurable charge presets (*arhat* %, mandi tax %, *hamali*, *tulai*, freight), atomic double-entry posting to Party Khata, thermal *parchi* slips, and A4/A5 PDF bills.
 - **Crates / Box / Bardana (`F7`):** Track returnable plastic crates, wooden fruit boxes, cartons, and gunny bags per party (opening, issued, returned, lost/damaged), deposit valuation, one-click **Return** prefill, custom crate types, and multi-page A4/A5 PDF outstanding reports.
-- **Auto-Updates:** Checks [GitHub Releases](https://github.com/KushagraKarira/Counts/releases) (`KushagraKarira/Counts`) in the background, verifies `.sha256` checksums, safely replaces the running executable, and prompts to restart. Toggle or trigger manually under **Settings & Updates**.
+- **MIS Dashboard (`F8`, `admin` & `root` only):** Full tracking of all batches/lots, crate/bardana movements, receivables/payables, voided bills, and user/workstation audit trail across date presets (including Indian FY), with multi-page A4/A5 PDF batch export.
+- **Reports & Day Summary (`F10`, `admin` & `root` only):** All purchases (Direct Purchases + Patti seller commitments) and sales (Direct Sales + Patti buyer bills) for the day, commodity-wise breakdown, agency & direct spreads, cashbook mode recap, crate/bardana totals, 58/80mm thermal **Z-Report**, and multi-page A4/A5 PDF export.
+- **Staff & Roles (`F9`, `admin` & `root` only):** Role-based access control using Argon2id password hashing and a first-run **Create Root Account** setup (no hardcoded default passwords).
+  - `emp`: read-only access (view & print/export PDFs only).
+  - `accountant`: read & write access across Cashbook, Billing, Party Khata, and Crates.
+  - `admin`: read & write + **MIS Dashboard (`F8`)** + **Reports & Day Summary (`F10`)** + manage `emp` and `accountant` accounts only.
+  - `root`: unrestricted control — manages all staff roles, **database pointer** (host/port/db/switch/disconnect), firm parameters (`arhat %`, `mandi tax %`), workstation settings, and updates.
+- **Auto-Updates:** Checks [GitHub Releases](https://github.com/KushagraKarira/Counts/releases) (`KushagraKarira/Counts`) in the background, verifies `.sha256` checksums, safely replaces the running executable, and prompts to restart. Toggle or trigger manually under **Settings & Updates** (`root` installs updates).
 - **Exact Accounting:** All monetary math uses `rust_decimal` and PostgreSQL `NUMERIC(14,2)` with strict balanced double-entry postings (`debit = credit`) and an immutable `audit_log` table.
 
 ### Workspace Layout
@@ -17,11 +24,12 @@ Native cross-platform mandi wholesale accounting application made by **Kushagra 
 Counts/
 ├── migrations/
 │   ├── 001_initial_schema.sql   # PostgreSQL schema (firms, FY, users, parties, COA, vouchers, trades, audit_log)
-│   └── 002_crates_bardana.sql   # Crate/box/bardana types and movement ledger
+│   ├── 002_crates_bardana.sql   # Crate/box/bardana types and movement ledger
+│   └── 003_staff_roles_mis.sql  # RBAC role CHECK (emp/accountant/admin/root), last_login_at, MIS index
 └── crates/
-    ├── counts-core/             # Exact INR math/formatting, Indian amount-in-words, ledger, trade & crate rules
-    ├── counts-db/               # Cross-platform AppConfig, sqlx PostgreSQL store, Preview Mode in-memory store
-    ├── counts-print/            # ESC/POS 58/80mm thermal slip generator + pure-Rust A4/A5 PDF 1.4 generator
+    ├── counts-core/             # Exact INR math/formatting, ledger, trade, crate, RBAC/MIS & day summary rules
+    ├── counts-db/               # Cross-platform AppConfig, Argon2id auth, sqlx PostgreSQL & Preview stores
+    ├── counts-print/            # ESC/POS 58/80mm thermal slips & Z-Report + pure-Rust A4/A5 PDF 1.4 generator
     └── counts-app/              # Native eframe/egui desktop UI + GitHub Releases auto-updater
 ```
 
