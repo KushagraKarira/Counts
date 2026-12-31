@@ -12,9 +12,9 @@ on:
         description: "Create a GitHub Release with attached executables"
         required: true
         type: boolean
-        default: false
+        default: true
       draft:
-        description: "Save GitHub Release as draft"
+        description: "Save as draft (uncheck to publish live for auto-update)"
         required: false
         type: boolean
         default: true
@@ -135,7 +135,7 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
+    if: github.event_name == 'workflow_dispatch' && (inputs.publish_release == true || github.event.inputs.publish_release == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: write

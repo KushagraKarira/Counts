@@ -2,14 +2,13 @@
 
 Native cross-platform mandi wholesale accounting application made by **Kushagra Karira** ([kushagrakarira.com](https://kushagrakarira.com)) for **JJ Fruits** — built in Rust with **egui** (`eframe`) and **PostgreSQL** for multi-PC setups. Runs natively on **GNOME Linux** (Wayland/X11) and **Windows 11**.
 
-## Decisions & Architecture
+## Features & Modules
 
+- **Cashbook / Daybook (`F1`):** Daily receipts (*jama* `F2`), payments (*bhugtan* `F3`), advances/udhaar (`F4`), contra transfers, cash/UPI/bank breakdown, quick **+ Party**, void-with-reason audit trail, thermal slip preview, and A4/A5 PDF export.
+- **Party Khata & Ledgers (`F5`):** Unified farmers (*kisan*), buyers (*kharedar*), suppliers, traders, staff, and bank accounts with opening balances (`Dr`/`Cr`), credit-limit alerts, date-range presets (including Indian FY Apr–Mar), running statements, soft archive/restore, and multi-page A4/A5 PDF statements.
+- **Billing & Auctions (`F6`):** Unified **Commission Agency (*Arhtiya / Patti*)**, **Direct Purchase**, and **Direct Sale** entry with lot/weight/tare/net calculations, fruit quick-picks, configurable charge presets (*arhat* %, mandi tax %, *hamali*, *tulai*, freight), atomic double-entry posting to Party Khata, thermal *parchi* slips, and A4/A5 PDF bills.
 - **Auto-Updates:** Checks [GitHub Releases](https://github.com/KushagraKarira/Counts/releases) (`KushagraKarira/Counts`) in the background, verifies `.sha256` checksums, safely replaces the running executable, and prompts to restart. Toggle or trigger manually under **Settings & Updates**.
-
-- **Business Model:** Supports both **Commission Agency (Arhtiya / Patti)** and **Direct Wholesale Trading**.
-- **Database:** Multi-PC **PostgreSQL 14+** with strict double-entry voucher postings (`NUMERIC(14,2)` exact amounts via `rust_decimal`, never floats) and immutable audit logging.
-- **Printing:** Built-in **ESC/POS thermal receipts** (`58mm` / `80mm`) and **A4/A5 PDF** receipts & daybook statements.
-- **First MVP Module:** **Cashbook / Daybook** (receipts, payments, advances/udhaar, contra, quick party add, void-with-reason, live Indian Rupee `₹` grouping, thermal preview, and PDF export).
+- **Exact Accounting:** All monetary math uses `rust_decimal` and PostgreSQL `NUMERIC(14,2)` with strict balanced double-entry postings (`debit = credit`) and an immutable `audit_log` table.
 
 ### Workspace Layout
 
@@ -18,62 +17,216 @@ Counts/
 ├── migrations/
 │   └── 001_initial_schema.sql   # PostgreSQL schema (firms, FY, users, parties, COA, vouchers, trades, audit_log)
 └── crates/
-    ├── counts-core/             # Exact INR math/formatting, Indian amount-in-words, domain & double-entry rules
+    ├── counts-core/             # Exact INR math/formatting, Indian amount-in-words, ledger & trade double-entry rules
     ├── counts-db/               # Cross-platform AppConfig, sqlx PostgreSQL store, Preview Mode in-memory store
     ├── counts-print/            # ESC/POS 58/80mm thermal slip generator + pure-Rust A4/A5 PDF 1.4 generator
-    └── counts-app/              # Native eframe/egui desktop UI (GNOME Linux + Windows 11)
+    └── counts-app/              # Native eframe/egui desktop UI + GitHub Releases auto-updater
 ```
 
-## Quick Start
+---
 
-### 1. Prerequisites
+## Setup Instructions
 
-- **Rust 1.95+** (via `rustup`)
-- **GNOME Linux (Ubuntu/Debian):**
+### Option A: Install Prebuilt Executables (Recommended for Shop Counters)
+
+Download the latest archive from **[GitHub Releases](https://github.com/KushagraKarira/Counts/releases)** (or from **Actions → Build & Manual Release** artifacts if no release is published yet).
+
+#### GNOME Linux (`x86_64`)
+
+1. Extract the archive into a user-writable folder so the built-in auto-updater can replace the binary without `sudo`:
+   ```bash
+   mkdir -p ~/.local/share/counts
+   tar -xzf counts-v*-linux-x86_64.tar.gz -C ~/.local/share/counts --strip-components=1
+   chmod +x ~/.local/share/counts/counts
+   ```
+2. Verify checksum (optional):
+   ```bash
+   sha256sum -c counts-v*-linux-x86_64.tar.gz.sha256
+   ```
+3. Run Counts:
+   ```bash
+   ~/.local/share/counts/counts
+   ```
+
+*(Optional GNOME launcher)* Create `~/.local/share/applications/counts.desktop`:
+```ini
+[Desktop Entry]
+Name=Counts
+Comment=JJ Fruits Mandi Wholesale Accounting
+Exec=/home/YOUR_USER/.local/share/counts/counts
+Terminal=false
+Type=Application
+Categories=Office;Finance;
+```
+Replace `YOUR_USER` with your Linux username (`echo $USER`).
+
+#### Windows 11 (`x86_64`)
+
+1. Right-click `counts-v*-windows-x86_64.zip` → **Extract All…** to a user-writable folder such as `C:\Users\<YourName>\Apps\Counts\` *(avoid `C:\Program Files\` so auto-updates do not require Administrator rights)*.
+2. Double-click **`counts.exe`** to launch.
+   - If Windows SmartScreen warns about an unsigned app, click **More info → Run anyway**.
+3. Optional: right-click `counts.exe` → **Show more options → Send to → Desktop (create shortcut)**.
+
+---
+
+### Option B: Try Preview Mode (No Database Needed)
+
+Launch Counts and click **Open Preview Mode** on the startup screen. It loads sample **JJ Fruits** data in memory (Cashbook entries, Party Khata balances with a credit-limit alert, an auction *Patti*, and a direct sale) so you can test the UI, thermal slip previews, and PDF exports immediately. **Changes in Preview Mode are not saved.**
+
+---
+
+### PostgreSQL Setup (Live Multi-PC Mode)
+
+Install **PostgreSQL 14 or newer** on the main counter PC (or a local office server).
+
+#### 1. Install PostgreSQL
+
+- **Ubuntu / Debian (GNOME Linux):**
   ```bash
-  sudo apt-get install libxkbcommon-dev libwayland-dev libxcb-render0-dev \
-      libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev libfontconfig1-dev libssl-dev
+  sudo apt-get update && sudo apt-get install -y postgresql postgresql-client
+  sudo systemctl enable --now postgresql
   ```
-- **Windows 11:** No extra GUI libraries needed (uses Win32/OpenGL/SChannel out of the box). Install the MSVC Build Tools via Visual Studio Installer.
+- **Windows 11:**
+  Download and run the PostgreSQL installer from https://www.postgresql.org/download/windows/ (keep default port `5432` and note the `postgres` superuser password you set).
 
-### 2. PostgreSQL Setup (for live multi-PC mode)
+#### 2. Create Database, User & Extension
+
+Run inside `psql` as the `postgres` superuser (`sudo -u postgres psql` on Linux, or **SQL Shell (psql)** on Windows):
 
 ```sql
 CREATE DATABASE counts_mandi;
 CREATE USER counts_user WITH PASSWORD 'change_me_strong_password';
 GRANT ALL PRIVILEGES ON DATABASE counts_mandi TO counts_user;
+
+\c counts_mandi
+-- PostgreSQL 15+ requires explicit schema permissions
+GRANT ALL ON SCHEMA public TO counts_user;
+-- Required by migrations/001_initial_schema.sql (pre-create as superuser)
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
 ```
 
-Migrations run automatically on first connection (including default firm profile and chart of accounts). You can also set `COUNTS_DATABASE_URL` in the environment instead of typing credentials in the UI.
+Tables, indexes, the default **JJ Fruits** firm profile, and the double-entry chart of accounts are created **automatically** the first time Counts connects.
 
-### 3. Build & Run
+#### 3. Enable LAN Access (for Multiple Counter PCs)
+
+On the **server PC** only (skip if running everything on a single PC):
+
+1. Edit `postgresql.conf`:
+   - Linux: `/etc/postgresql/<version>/main/postgresql.conf`
+   - Windows: `C:\Program Files\PostgreSQL\<version>\data\postgresql.conf`
+   - Set:
+     ```ini
+     listen_addresses = '*'
+     ```
+2. Edit `pg_hba.conf` in the same directory and allow your local shop network (adjust subnet to match your router, e.g. `192.168.1.0/24`):
+   ```conf
+   host    counts_mandi    counts_user    192.168.1.0/24    scram-sha-256
+   ```
+3. Restart PostgreSQL:
+   - Linux: `sudo systemctl restart postgresql`
+   - Windows: **Services** app → restart `postgresql-x64-<version>`
+4. Open TCP port **`5432`** for your local LAN only:
+   - Linux (UFW): `sudo ufw allow from 192.168.1.0/24 to any port 5432 proto tcp`
+   - Windows: **Windows Defender Firewall → Advanced Settings → Inbound Rules → New Rule** → Port `5432` TCP → Allow on **Private** network.
+5. Find the server PC's LAN IP (`hostname -I` on Linux, `ipconfig` on Windows) and enter it as **Host / Server IP** on every counter PC.
+
+#### 4. Connect Counts
+
+On each counter PC:
+1. Launch Counts and fill in:
+   - **Host / Server IP:** `127.0.0.1` (same PC) or the server PC's LAN IP (e.g. `192.168.1.10`)
+   - **Port:** `5432`
+   - **Database:** `counts_mandi`
+   - **Username:** `counts_user`
+   - **Password:** the password you created above *(never saved to disk)*
+   - **Station / Counter:** a unique label like `counter-1`, `cash-desk`, or `auction-yard` (recorded in `audit_log`)
+2. Click **Connect to PostgreSQL**.
+
+*(Optional environment variable)* Set `COUNTS_DATABASE_URL` instead of typing credentials at launch:
+```bash
+export COUNTS_DATABASE_URL="postgres://counts_user:YOUR_PASSWORD@192.168.1.10:5432/counts_mandi?sslmode=prefer"
+```
+Non-secret workstation settings (host, port, database, username, station label, theme, thermal paper width, auto-update toggle) are saved to your OS config folder when you connect or save in **Settings & Updates**.
+
+#### 5. Backups & Restore
+
+Take regular daily backups from the PostgreSQL server PC:
+```bash
+# Backup
+pg_dump -U counts_user -h 127.0.0.1 -Fc counts_mandi > counts_backup_$(date +%F).dump
+
+# Restore into a fresh database
+pg_restore -U counts_user -h 127.0.0.1 -d counts_mandi --clean --if-exists counts_backup_YYYY-MM-DD.dump
+```
+
+---
+
+### First-Run Checklist (JJ Fruits)
+
+1. Open **Settings & Updates**:
+   - Fill in **Firm & Mandi Details** (address, city, phone, APMC license, GSTIN) and click **Save Firm Profile**.
+   - Set **Operator Name**, **Counter / PC Label**, **Thermal Paper** (`58 mm` or `80 mm`), **Dark mode**, and **Auto-check on startup**, then click **Save Workstation Settings**.
+2. Open **Party Khata (`F5`) → + New Party**:
+   - Add regular farmers (*kisan*), buyers (*kharedar*), suppliers, traders, and staff with their opening `Dr`/`Cr` balances and optional credit limits.
+3. Start recording daily **Cashbook (`F1`)** entries and **Billing & Auctions (`F6`)** bills/pattis.
+4. For thermal slips, click **Slip → Save ESC/POS (`.bin`)** to save raw printer bytes (or export **A4/A5 PDF**).
+
+---
+
+## Building from Source (Developers)
+
+### Prerequisites
+
+- **Rust 1.95+** via [rustup](https://rustup.rs/)
+- **GNOME Linux (Ubuntu/Debian):**
+  ```bash
+  sudo apt-get update && sudo apt-get install -y \
+      pkg-config libxkbcommon-dev libwayland-dev libxcb-render0-dev \
+      libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev libfontconfig1-dev libssl-dev
+  ```
+- **Windows 11:** No extra GUI libraries needed (uses Win32/OpenGL/SChannel). Install the **Desktop development with C++ (MSVC)** workload via Visual Studio Build Tools.
+
+### Test & Build
 
 ```bash
 cargo test --workspace
 cargo run --release --bin counts
 ```
 
-If you don't have a PostgreSQL server running yet, click **Open Preview Mode** on the startup screen to explore the Cashbook / Daybook UI, thermal slip preview, and PDF exports using sample in-memory data.
+Release binaries are written to `target/release/counts` (Linux) and `target/release/counts.exe` (Windows 11).
 
-## Keyboard Shortcuts (Cashbook / Daybook)
+---
+
+## Keyboard Shortcuts
 
 | Key | Action |
 | --- | --- |
 | `F1` | Switch to Cashbook / Daybook |
-| `F2` | New Receipt (Jama) |
-| `F3` | New Payment (Bhugtan) |
-| `F4` | New Advance / Udhaar |
+| `F2` | New Receipt (*Jama*) *(in Cashbook)* |
+| `F3` | New Payment (*Bhugtan*) *(in Cashbook)* |
+| `F4` | New Advance / Udhaar *(in Cashbook)* |
 | `F5` | Switch to Party Khata & Ledgers |
 | `F6` | Switch to Billing & Auctions |
-| `Enter` | Post entry from Amount or Note field |
+| `Enter` | Post entry from Amount or Note field *(in Cashbook)* |
 
-## GitHub Actions (Build & Manual Release)
+---
 
-- **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): Runs `cargo test` and `cargo check` on both **Ubuntu 24.04 (GNOME/Wayland/X11)** and **Windows 11 (MSVC)** on every push and pull request to `main`.
-- **Build & Manual Release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): Open **Actions → Build & Manual Release → Run workflow** to compile release binaries (`counts-<version>-linux-x86_64.tar.gz` and `counts-<version>-windows-x86_64.zip` with `.sha256` checksums).
-  - Leave `publish_release` unchecked to download executables as workflow artifacts only.
-  - Check `publish_release` (with optional `draft`, `prerelease`, and `release_notes`) to publish a GitHub Release attached to that tag.
+## GitHub Actions & Releases
+
+- **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): Runs `cargo test` and `cargo check` on **Ubuntu 24.04 (GNOME/Wayland/X11)** and **Windows 11 (MSVC)** on every push and pull request to `main`.
+- **Build & Manual Release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): Open **Actions → Build & Manual Release → Run workflow** to compile release binaries (`counts-<version>-linux-x86_64.tar.gz` and `counts-<version>-windows-x86_64.zip` with `.sha256` checksums) and create a GitHub Release (`publish_release` defaults to **checked**).
+  - Uncheck `publish_release` to download executables as workflow artifacts only.
+  - Uncheck `draft` (and `prerelease`) to publish the release live — existing installs then pick it up automatically via the in-app updater.
 - **Dependabot** ([`.github/dependabot.yml`](.github/dependabot.yml)): Opens weekly PRs (Monday 06:00 IST) for Cargo dependencies (grouping `egui`/`eframe`/`egui_extras` together) and GitHub Actions updates. `Cargo.lock` is tracked for reproducible builds.
+
+---
+
+## Troubleshooting
+
+- **`permission denied for schema public` or `permission denied to create extension "pgcrypto"`:** Re-run the `GRANT ALL ON SCHEMA public TO counts_user;` and `CREATE EXTENSION IF NOT EXISTS pgcrypto;` SQL statements as the `postgres` superuser (see step 2 above).
+- **Counter PC cannot reach server PC:** Confirm PostgreSQL is listening on `*` (`listen_addresses = '*'`), `pg_hba.conf` allows your LAN subnet, firewall port `5432/tcp` is open on the server, and both PCs are on the same network.
+- **Auto-updater says "No write permission":** Move the Counts folder into a user-writable directory (`~/.local/share/counts` on Linux or `C:\Users\<Name>\Apps\Counts` on Windows) or download the latest release manually.
+- **Auto-updater says "No published GitHub releases yet":** The updater checks the latest *published* (non-draft, non-prerelease) release at `https://github.com/KushagraKarira/Counts/releases/latest`.
 
 ## License
 
