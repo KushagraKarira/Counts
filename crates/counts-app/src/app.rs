@@ -1,5 +1,5 @@
 use crate::backend::DataBackend;
-use crate::theme::{Palette, apply_theme};
+use crate::theme::{Palette, apply_theme, bold_text, install_fonts, os_theme_label};
 use crate::updater::{
     AUTHOR_URL, CURRENT_VERSION, UpdateEvent, Updater, UpdaterState, open_url,
     restart_application,
@@ -82,7 +82,8 @@ pub struct CountsApp {
 impl CountsApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let config = AppConfig::load();
-        apply_theme(&cc.egui_ctx, config.dark_mode);
+        install_fonts(&cc.egui_ctx);
+        apply_theme(&cc.egui_ctx, config.theme_mode);
         let today = Local::now().date_naive();
 
         let mut updater = Updater::default();
@@ -1073,7 +1074,7 @@ impl CountsApp {
 impl eframe::App for CountsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let p = Palette::for_mode(self.config.dark_mode);
+        let p = Palette::for_context(&ctx, self.config.theme_mode);
 
         // Poll background GitHub Releases updater
         if let Some(ev) = self.updater.poll() {
@@ -1166,7 +1167,7 @@ impl eframe::App for CountsApp {
             .exact_size(214.0)
             .show(ui, |ui| {
                 ui.add_space(10.0);
-                ui.label(RichText::new("Counts").size(22.0).strong().color(p.accent));
+                ui.label(bold_text("Counts", 22.0, p.accent));
                 ui.label(
                     RichText::new("JJ Fruits  •  Wholesale")
                         .size(11.5)
@@ -1193,6 +1194,7 @@ impl eframe::App for CountsApp {
                 }
                 items.push((NavTab::Settings, "Settings & Updates"));
 
+                let btn_w = ui.available_width();
                 for (tab, label) in items {
                     let selected = self.active_tab == tab;
                     let text = if selected {
@@ -1201,7 +1203,7 @@ impl eframe::App for CountsApp {
                         RichText::new(label)
                     };
                     if ui
-                        .add_sized([190.0, 32.0], egui::Button::selectable(selected, text))
+                        .add_sized([btn_w, 32.0], egui::Button::selectable(selected, text))
                         .clicked()
                     {
                         self.active_tab = tab;
@@ -1478,6 +1480,7 @@ impl eframe::App for CountsApp {
                             &self.updater.state,
                             is_root,
                             &current_user_label,
+                            os_theme_label(&ctx),
                             p,
                         );
                         match action {
@@ -1485,7 +1488,7 @@ impl eframe::App for CountsApp {
                             SettingsAction::SignOut => self.sign_out(),
                             SettingsAction::SaveConfig => {
                                 if self.require_root() {
-                                    apply_theme(&ctx, self.config.dark_mode);
+                                    apply_theme(&ctx, self.config.theme_mode);
                                     match self.config.save() {
                                         Ok(path) => {
                                             self.notify(

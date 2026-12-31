@@ -443,11 +443,13 @@ fn kpi_card(
         .fill(p.bg_card)
         .stroke(egui::Stroke::new(1.0, p.border))
         .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(10))
+        .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            ui.set_width(ui.available_width());
+            ui.set_min_height(66.0);
             ui.label(RichText::new(title).size(11.0).color(p.text_muted));
-            ui.label(RichText::new(value).size(16.0).strong().color(accent));
+            ui.add_space(2.0);
+            ui.label(crate::theme::semibold_text(value, 16.5, accent));
             ui.label(RichText::new(subtitle).size(10.5).color(p.text_muted));
         });
 }

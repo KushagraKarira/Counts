@@ -16,6 +16,7 @@ Native cross-platform mandi wholesale accounting application made by **Kushagra 
   - `admin`: read & write + **MIS Dashboard (`F8`)** + **Reports & Day Summary (`F10`)** + manage `emp` and `accountant` accounts only.
   - `root`: unrestricted control — manages all staff roles, **database pointer** (host/port/db/switch/disconnect), firm parameters (`arhat %`, `mandi tax %`), workstation settings, and updates.
 - **Auto-Updates:** Checks [GitHub Releases](https://github.com/KushagraKarira/Counts/releases) (`KushagraKarira/Counts`) in the background, verifies `.sha256` checksums, safely replaces the running executable, and prompts to restart. Toggle or trigger manually under **Settings & Updates** (`root` installs updates).
+- **UI & Theme:** Bundled **Inter** font family (Regular, Medium, SemiBold, Bold with native `₹` glyph), responsive aligned layouts, and **Auto (Follow OS) / Light / Dark** appearance syncing live with GNOME Linux and Windows 11.
 - **Exact Accounting:** All monetary math uses `rust_decimal` and PostgreSQL `NUMERIC(14,2)` with strict balanced double-entry postings (`debit = credit`) and an immutable `audit_log` table.
 
 ### Workspace Layout

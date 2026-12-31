@@ -11,6 +11,28 @@ fn default_true() -> bool {
     true
 }
 
+/// Workstation color theme preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (Follow OS)",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+
+    pub const ALL: [ThemeMode; 3] = [Self::Auto, Self::Light, Self::Dark];
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub host: String,
@@ -20,7 +42,11 @@ pub struct AppConfig {
     pub ssl_mode: String,
     pub workstation_label: String,
     pub operator_name: String,
-    pub dark_mode: bool,
+    #[serde(default)]
+    pub theme_mode: ThemeMode,
+    /// Legacy boolean kept optional for backwards-compatible deserialization of older config files.
+    #[serde(default, skip_serializing)]
+    pub dark_mode: Option<bool>,
     pub thermal_width_mm: u16,
     pub default_printer_target: String,
     #[serde(default = "default_true")]
@@ -40,7 +66,8 @@ impl Default for AppConfig {
             ssl_mode: "prefer".to_string(),
             workstation_label: host_label,
             operator_name: "Owner".to_string(),
-            dark_mode: false,
+            theme_mode: ThemeMode::Auto,
+            dark_mode: None,
             thermal_width_mm: 80,
             default_printer_target: String::new(),
             auto_check_updates: true,
@@ -53,6 +80,25 @@ impl AppConfig {
         ProjectDirs::from("in", "counts", "Counts").map(|d| d.config_dir().join("config.json"))
     }
 
+    pub fn from_json_str(raw: &str) -> Self {
+        let has_theme_mode = serde_json::from_str::<serde_json::Value>(raw)
+            .ok()
+            .and_then(|v| v.get("theme_mode").cloned())
+            .is_some();
+        let mut cfg: Self = serde_json::from_str(raw).unwrap_or_default();
+        if !has_theme_mode
+            && let Some(legacy_dark) = cfg.dark_mode
+        {
+            cfg.theme_mode = if legacy_dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
+        }
+        cfg.dark_mode = None;
+        cfg
+    }
+
     pub fn load() -> Self {
         let Some(path) = Self::config_path() else {
             return Self::default();
@@ -60,7 +106,7 @@ impl AppConfig {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        Self::from_json_str(&raw)
     }
 
     pub fn save(&self) -> Result<PathBuf, DbError> {
@@ -105,4 +151,29 @@ fn percent_encode(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_mode_defaults_to_auto_and_migrates_legacy_dark_mode() {
+        assert_eq!(AppConfig::default().theme_mode, ThemeMode::Auto);
+
+        let legacy_dark = r#"{
+            "host": "127.0.0.1", "port": 5432, "database": "counts_mandi",
+            "username": "counts_user", "ssl_mode": "prefer",
+            "workstation_label": "pc1", "operator_name": "Owner",
+            "dark_mode": true, "thermal_width_mm": 80, "default_printer_target": ""
+        }"#;
+        let parsed = AppConfig::from_json_str(legacy_dark);
+        assert_eq!(parsed.theme_mode, ThemeMode::Dark);
+
+        let legacy_light = legacy_dark.replace("true", "false");
+        assert_eq!(
+            AppConfig::from_json_str(&legacy_light).theme_mode,
+            ThemeMode::Light
+        );
+    }
 }

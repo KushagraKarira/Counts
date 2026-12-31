@@ -303,19 +303,24 @@ pub fn show(
                 });
         }
         ReportsSubTab::CashAndBardana => {
-            ui.horizontal_top(|ui| {
+            ui.columns(2, |cols| {
                 egui::Frame::new()
                     .fill(p.bg_card)
                     .stroke(egui::Stroke::new(1.0, p.border))
                     .corner_radius(egui::CornerRadius::same(8))
                     .inner_margin(egui::Margin::same(16))
-                    .show(ui, |ui| {
-                        ui.set_min_width(360.0);
-                        ui.label(RichText::new("Cashbook Reconciliation").strong().size(15.0));
-                        ui.add_space(8.0);
+                    .show(&mut cols[0], |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height(260.0);
+                        ui.label(crate::theme::semibold_text(
+                            "Cashbook Reconciliation",
+                            15.0,
+                            p.text_primary,
+                        ));
+                        ui.add_space(10.0);
                         egui::Grid::new("recap_cash_grid")
                             .num_columns(2)
-                            .spacing([24.0, 7.0])
+                            .spacing([24.0, 8.0])
                             .show(ui, |ui| {
                                 recap_row(ui, "Opening Balance", format_inr(s.opening_balance), p.text_primary);
                                 recap_row(ui, "Receipts (+ Jama)", format_inr(s.total_receipts), p.inflow);
@@ -328,17 +333,20 @@ pub fn show(
                             });
                     });
 
-                ui.add_space(12.0);
-
                 egui::Frame::new()
                     .fill(p.bg_card)
                     .stroke(egui::Stroke::new(1.0, p.border))
                     .corner_radius(egui::CornerRadius::same(8))
                     .inner_margin(egui::Margin::same(16))
-                    .show(ui, |ui| {
-                        ui.set_min_width(340.0);
-                        ui.label(RichText::new("Crates, Trade Spreads & Bills").strong().size(15.0));
-                        ui.add_space(8.0);
+                    .show(&mut cols[1], |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height(260.0);
+                        ui.label(crate::theme::semibold_text(
+                            "Crates, Trade Spreads & Bills",
+                            15.0,
+                            p.text_primary,
+                        ));
+                        ui.add_space(10.0);
                         egui::Grid::new("recap_crates_grid")
                             .num_columns(2)
                             .spacing([24.0, 7.0])
@@ -551,11 +559,13 @@ fn kpi_card(
         .fill(p.bg_card)
         .stroke(egui::Stroke::new(1.0, p.border))
         .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(10))
+        .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            ui.set_width(ui.available_width());
+            ui.set_min_height(66.0);
             ui.label(RichText::new(title).size(11.0).color(p.text_muted));
-            ui.label(RichText::new(value).size(16.0).strong().color(accent));
+            ui.add_space(2.0);
+            ui.label(crate::theme::semibold_text(value, 16.5, accent));
             ui.label(RichText::new(subtitle).size(10.5).color(p.text_muted));
         });
 }

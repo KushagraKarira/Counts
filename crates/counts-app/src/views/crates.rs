@@ -163,11 +163,9 @@ pub fn show(
     ui.add_space(10.0);
 
     // KPI cards
-    let card_w = ((ui.available_width() - 40.0) / 5.0).max(135.0);
-    ui.horizontal(|ui| {
+    ui.columns(5, |cols| {
         kpi_card(
-            ui,
-            card_w,
+            &mut cols[0],
             "Pending Empties Out",
             &format!("{} pcs", snap.summary.total_pending),
             "Returnable balance",
@@ -175,8 +173,7 @@ pub fn show(
             p,
         );
         kpi_card(
-            ui,
-            card_w,
+            &mut cols[1],
             "Est. Deposit Held",
             &format_inr(snap.summary.total_deposit_value),
             "At current deposit rates",
@@ -184,8 +181,7 @@ pub fn show(
             p,
         );
         kpi_card(
-            ui,
-            card_w,
+            &mut cols[2],
             "Parties Holding",
             &snap.summary.parties_holding.to_string(),
             "Active holders",
@@ -193,8 +189,7 @@ pub fn show(
             p,
         );
         kpi_card(
-            ui,
-            card_w,
+            &mut cols[3],
             "Issued Today",
             &format!("+{}", snap.summary.issued_today),
             "Given out",
@@ -202,8 +197,7 @@ pub fn show(
             p,
         );
         kpi_card(
-            ui,
-            card_w,
+            &mut cols[4],
             "Returned Today",
             &format!("-{}", snap.summary.returned_today),
             "Received back",
@@ -837,7 +831,6 @@ pub fn show(
 
 fn kpi_card(
     ui: &mut egui::Ui,
-    width: f32,
     title: &str,
     value: &str,
     subtitle: &str,
@@ -850,11 +843,11 @@ fn kpi_card(
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
-            ui.set_width((width - 24.0).max(105.0));
-            ui.label(RichText::new(title).size(11.5).color(p.text_muted));
-            ui.add_space(3.0);
-            ui.label(RichText::new(value).size(17.0).strong().color(accent));
+            ui.set_width(ui.available_width());
+            ui.set_min_height(66.0);
+            ui.label(RichText::new(title).size(11.0).color(p.text_muted));
             ui.add_space(2.0);
+            ui.label(crate::theme::semibold_text(value, 16.5, accent));
             ui.label(RichText::new(subtitle).size(10.5).color(p.text_muted));
         });
 }

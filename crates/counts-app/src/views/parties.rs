@@ -208,12 +208,9 @@ pub fn show(
     let net_signed = total_receivable - total_payable;
     let (net_amt, net_side) = counts_core::unsigned_with_side(net_signed);
 
-    let avail = ui.available_width();
-    let card_w = ((avail - 30.0) / 4.0).max(150.0);
-    ui.horizontal(|ui| {
+    ui.columns(4, |cols| {
         kpi_card(
-            ui,
-            card_w,
+            &mut cols[0],
             "Total Receivables (Dr)",
             &format_inr(total_receivable),
             "Parties owe JJ Fruits",
@@ -221,8 +218,7 @@ pub fn show(
             p,
         );
         kpi_card(
-            ui,
-            card_w,
+            &mut cols[1],
             "Total Payables (Cr)",
             &format_inr(total_payable),
             "JJ Fruits owes parties",
@@ -230,8 +226,7 @@ pub fn show(
             p,
         );
         kpi_card(
-            ui,
-            card_w,
+            &mut cols[2],
             "Net Party Position",
             &format_balance_inr(net_amt, net_side),
             "Receivable minus payable",
@@ -239,8 +234,7 @@ pub fn show(
             p,
         );
         kpi_card(
-            ui,
-            card_w,
+            &mut cols[3],
             "Active Parties",
             &active_count.to_string(),
             &format!("{over_limit_count} over credit limit"),
@@ -1004,7 +998,6 @@ pub fn show(
 
 fn kpi_card(
     ui: &mut egui::Ui,
-    width: f32,
     title: &str,
     value: &str,
     subtitle: &str,
@@ -1017,11 +1010,11 @@ fn kpi_card(
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
-            ui.set_width((width - 24.0).max(115.0));
-            ui.label(RichText::new(title).size(11.5).color(p.text_muted));
-            ui.add_space(3.0);
-            ui.label(RichText::new(value).size(17.5).strong().color(accent));
+            ui.set_width(ui.available_width());
+            ui.set_min_height(66.0);
+            ui.label(RichText::new(title).size(11.0).color(p.text_muted));
             ui.add_space(2.0);
+            ui.label(crate::theme::semibold_text(value, 16.5, accent));
             ui.label(RichText::new(subtitle).size(10.5).color(p.text_muted));
         });
 }

@@ -233,11 +233,9 @@ pub fn show(
         }
     }
 
-    let card_w = ((ui.available_width() - 40.0) / 5.0).max(135.0);
-    ui.horizontal(|ui| {
+    ui.columns(5, |cols| {
         kpi_card(
-            ui,
-            card_w,
+            &mut cols[0],
             "Bills Posted",
             &posted_count.to_string(),
             "For selected date",
@@ -245,8 +243,7 @@ pub fn show(
             p,
         );
         kpi_card(
-            ui,
-            card_w,
+            &mut cols[1],
             "Auction Patti Gross",
             &format_inr(patti_gross),
             "Commission agency",
@@ -254,8 +251,7 @@ pub fn show(
             p,
         );
         kpi_card(
-            ui,
-            card_w,
+            &mut cols[2],
             "Direct Sales",
             &format_inr(direct_sales),
             "Wholesale invoices",
@@ -263,8 +259,7 @@ pub fn show(
             p,
         );
         kpi_card(
-            ui,
-            card_w,
+            &mut cols[3],
             "Direct Purchases",
             &format_inr(direct_purchases),
             "Supplier bills",
@@ -272,8 +267,7 @@ pub fn show(
             p,
         );
         kpi_card(
-            ui,
-            card_w,
+            &mut cols[4],
             "Charges / Arhat",
             &format_inr(total_charges),
             "Commission, tax & fees",
@@ -1076,7 +1070,6 @@ fn party_combo(
 
 fn kpi_card(
     ui: &mut egui::Ui,
-    width: f32,
     title: &str,
     value: &str,
     subtitle: &str,
@@ -1089,11 +1082,11 @@ fn kpi_card(
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
-            ui.set_width((width - 24.0).max(105.0));
-            ui.label(RichText::new(title).size(11.5).color(p.text_muted));
-            ui.add_space(3.0);
-            ui.label(RichText::new(value).size(17.0).strong().color(accent));
+            ui.set_width(ui.available_width());
+            ui.set_min_height(66.0);
+            ui.label(RichText::new(title).size(11.0).color(p.text_muted));
             ui.add_space(2.0);
+            ui.label(crate::theme::semibold_text(value, 16.5, accent));
             ui.label(RichText::new(subtitle).size(10.5).color(p.text_muted));
         });
 }
