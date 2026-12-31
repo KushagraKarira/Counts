@@ -7,11 +7,12 @@ use crate::{
 use chrono::{NaiveDate, Utc};
 use counts_core::{
     Account, AccountSubtype, AccountType, AuditLogEntry, BalanceSide, BatchRecord, ChargeSide,
-    CrateMovement, CrateMovementStatus, CrateMovementType, CrateType, Firm, MisSummary,
-    NewCrateMovementRequest, NewTradeRequest, NewVoucherRequest, Party, PartyBalanceSummary,
-    PartyStatement, PartyType, PaymentMode, RawPartyEntry, Trade, TradeAccounts, TradeCharge,
-    TradeLine, TradeMode, TradeStatus, UserAccount, UserRole, Voucher, VoucherStatus, VoucherType,
-    build_balanced_entries, build_party_statement, build_trade_voucher,
+    CrateMovement, CrateMovementStatus, CrateMovementType, CrateType, Firm, ManualJournalRequest,
+    MisSummary, NewCrateMovementRequest, NewTradeRequest, NewVoucherRequest, Party,
+    PartyBalanceSummary, PartyStatement, PartyType, PaymentMode, RawPartyEntry, Trade,
+    TradeAccounts, TradeCharge, TradeLedgerDetail, TradeLine, TradeMode, TradeStatus, UserAccount,
+    UserRole, Voucher, VoucherStatus, VoucherType, build_balanced_entries,
+    build_manual_journal_entries, build_party_statement, build_trade_voucher,
     compute_party_crate_balances, signed_amount, summarize_crates,
 };
 use rust_decimal::Decimal;
@@ -70,16 +71,16 @@ impl MemoryStore {
             }
         };
 
-        let cash = mk_acc("1001", "Cash in Hand (Galla)", AccountType::Asset, AccountSubtype::Cash, 85000);
+        let cash = mk_acc("1001", "Cash in Hand", AccountType::Asset, AccountSubtype::Cash, 85000);
         let bank = mk_acc("1002", "Primary Bank A/c", AccountType::Asset, AccountSubtype::Bank, 145000);
         let upi = mk_acc("1003", "UPI / QR Settlement", AccountType::Asset, AccountSubtype::Upi, 0);
-        let recv = mk_acc("1100", "Buyer Receivables (Kharedar)", AccountType::Asset, AccountSubtype::Receivable, 0);
-        let adv = mk_acc("1200", "Farmer / Staff Advances (Udhaar)", AccountType::Asset, AccountSubtype::AdvanceUdhaar, 0);
-        let pay = mk_acc("2100", "Farmer / Supplier Payables (Kisan)", AccountType::Liability, AccountSubtype::Payable, 0);
-        let arhat = mk_acc("4001", "Commission Income (Arhat)", AccountType::Income, AccountSubtype::CommissionIncome, 0);
+        let recv = mk_acc("1100", "Buyer Receivables", AccountType::Asset, AccountSubtype::Receivable, 0);
+        let adv = mk_acc("1200", "Farmer / Staff Advances", AccountType::Asset, AccountSubtype::AdvanceUdhaar, 0);
+        let pay = mk_acc("2100", "Farmer / Supplier Payables", AccountType::Liability, AccountSubtype::Payable, 0);
+        let arhat = mk_acc("4001", "Commission Income", AccountType::Income, AccountSubtype::CommissionIncome, 0);
         let sales = mk_acc("4002", "Direct Trading Sales", AccountType::Income, AccountSubtype::TradingSales, 0);
         let pur = mk_acc("5001", "Direct Trading Purchases", AccountType::Expense, AccountSubtype::TradingPurchase, 0);
-        let hamali = mk_acc("5003", "Hamali / Loading Charges", AccountType::Expense, AccountSubtype::HamaliExpense, 0);
+        let hamali = mk_acc("5003", "Loading Charges", AccountType::Expense, AccountSubtype::HamaliExpense, 0);
 
         let now = Utc::now();
         let mk_party = |name: &str,
@@ -115,7 +116,7 @@ impl MemoryStore {
             None,
         );
         let p_buyer = mk_party(
-            "Kisan Fresh Mart",
+            "Fresh Mart",
             PartyType::Buyer,
             "Pune",
             "98220 22202",
@@ -154,7 +155,7 @@ impl MemoryStore {
         let ct_mango = mk_ct("MGBOX", "Mango Wooden Box", 80);
         let ct_grape = mk_ct("GRCRT", "Grape Carton", 40);
         let ct_apple = mk_ct("APCRT", "Apple Carton", 60);
-        let ct_gunny = mk_ct("GUNNY", "Gunny Bag (Bardana)", 50);
+        let ct_gunny = mk_ct("GUNNY", "Gunny Bag", 50);
 
         let mk_user = |username: &str, display_name: &str, role: UserRole| {
             (
@@ -253,6 +254,7 @@ impl MemoryStore {
                 amount: Decimal::from(42500),
                 reference_no: Some("PT-00112".into()),
                 narration: "Onion auction settlement (50 bags)".into(),
+                notes: "Paid in cash at counter".into(),
                 created_by: "Owner".into(),
                 workstation: Some("preview".into()),
             },
@@ -267,6 +269,7 @@ impl MemoryStore {
                 amount: Decimal::from(18750),
                 reference_no: Some("UTR43651209876".into()),
                 narration: "Direct tomato crate sale".into(),
+                notes: String::new(),
                 created_by: "Owner".into(),
                 workstation: Some("preview".into()),
             },
@@ -280,7 +283,8 @@ impl MemoryStore {
                 counter_account_id: pay.id,
                 amount: Decimal::from(31200),
                 reference_no: Some("NEFT20261231".into()),
-                narration: "Kisan patti payout after arhat & hamali".into(),
+                narration: "Farmer commission payout after charges".into(),
+                notes: "Settled via NEFT".into(),
                 created_by: "Owner".into(),
                 workstation: Some("preview".into()),
             },
@@ -295,6 +299,7 @@ impl MemoryStore {
                 amount: Decimal::from(5000),
                 reference_no: None,
                 narration: "Diesel & transport advance".into(),
+                notes: String::new(),
                 created_by: "Owner".into(),
                 workstation: Some("preview".into()),
             },
@@ -334,12 +339,12 @@ impl MemoryStore {
                 ],
                 charges: vec![
                     TradeCharge {
-                        label: "Arhat (6%)".into(),
+                        label: "Commission (6%)".into(),
                         side: ChargeSide::DeductFromSeller,
                         amount: Decimal::from(2265),
                     },
                     TradeCharge {
-                        label: "Hamali".into(),
+                        label: "Loading Charges".into(),
                         side: ChargeSide::DeductFromSeller,
                         amount: Decimal::from(350),
                     },
@@ -462,6 +467,7 @@ impl MemoryStore {
             amount: req.amount,
             reference_no: req.reference_no,
             narration: req.narration.trim().to_string(),
+            notes: req.notes.trim().to_string(),
             status: VoucherStatus::Posted,
             void_reason: None,
             created_by: req.created_by,
@@ -484,6 +490,77 @@ impl MemoryStore {
             ),
         );
         Ok(voucher)
+    }
+
+    pub fn post_manual_journal(&mut self, req: ManualJournalRequest) -> Result<Voucher, DbError> {
+        let id = Uuid::new_v4();
+        let (entries, amount) = build_manual_journal_entries(id, &req)?;
+        let prefix = VoucherType::Journal.prefix().to_string();
+        let next = self.seq.entry(prefix.clone()).or_insert(0);
+        *next += 1;
+        let first_party = entries.iter().find_map(|e| e.party_id);
+
+        let voucher = Voucher {
+            id,
+            firm_id: self.firm.id,
+            voucher_no: *next,
+            voucher_prefix: prefix,
+            voucher_date: req.voucher_date,
+            voucher_type: VoucherType::Journal,
+            payment_mode: PaymentMode::Mixed,
+            party_id: first_party,
+            party_name_snap: None,
+            amount,
+            reference_no: req.reference_no,
+            narration: req.narration.trim().to_string(),
+            notes: req.notes.trim().to_string(),
+            status: VoucherStatus::Posted,
+            void_reason: None,
+            created_by: req.created_by,
+            workstation: req.workstation,
+            created_at: Utc::now(),
+            entries,
+        };
+        self.vouchers.push(voucher.clone());
+        self.record_audit(
+            "journal",
+            Some(voucher.id),
+            "create",
+            &voucher.created_by,
+            voucher.workstation.as_deref(),
+            format!(
+                "{{\"voucher_no\":\"{}\",\"amount\":\"{}\",\"lines\":{}}}",
+                voucher.display_number(),
+                voucher.amount,
+                voucher.entries.len()
+            ),
+        );
+        Ok(voucher)
+    }
+
+    pub fn load_vouchers_range(
+        &self,
+        types: &[VoucherType],
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Vec<Voucher> {
+        let mut out: Vec<Voucher> = self
+            .vouchers
+            .iter()
+            .filter(|v| {
+                v.voucher_date >= from_date
+                    && v.voucher_date <= to_date
+                    && types.contains(&v.voucher_type)
+            })
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| {
+            b.voucher_date
+                .cmp(&a.voucher_date)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+                .then_with(|| b.voucher_no.cmp(&a.voucher_no))
+        });
+        out
     }
 
     pub fn void_voucher(&mut self, voucher_id: Uuid, reason: &str) -> Result<(), DbError> {
@@ -587,6 +664,17 @@ impl MemoryStore {
                         prior_net += e.debit - e.credit;
                     }
                 } else if v.voucher_date <= to_date {
+                    let trade_details = self
+                        .trades
+                        .iter()
+                        .find(|t| t.voucher_id == Some(v.id))
+                        .map(|t| TradeLedgerDetail {
+                            trade_mode: t.trade_mode,
+                            bill_no: t.display_number(),
+                            lines: t.lines.clone(),
+                            charges: t.charges.clone(),
+                            notes: t.notes.clone(),
+                        });
                     raw_entries.push(RawPartyEntry {
                         voucher_id: v.id,
                         date: v.voucher_date,
@@ -595,6 +683,8 @@ impl MemoryStore {
                         payment_mode: v.payment_mode,
                         reference_no: v.reference_no.clone(),
                         narration: v.narration.clone(),
+                        notes: v.notes.clone(),
+                        trade_details,
                         debit: e.debit,
                         credit: e.credit,
                         status: v.status,
@@ -697,13 +787,22 @@ impl MemoryStore {
     }
 
     pub fn load_trades(&self, date: NaiveDate) -> Vec<Trade> {
+        self.load_trades_range(date, date)
+    }
+
+    pub fn load_trades_range(&self, from_date: NaiveDate, to_date: NaiveDate) -> Vec<Trade> {
         let mut list: Vec<Trade> = self
             .trades
             .iter()
-            .filter(|t| t.trade_date == date)
+            .filter(|t| t.trade_date >= from_date && t.trade_date <= to_date)
             .cloned()
             .collect();
-        list.reverse();
+        list.sort_by(|a, b| {
+            b.trade_date
+                .cmp(&a.trade_date)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+                .then_with(|| b.bill_no.cmp(&a.bill_no))
+        });
         list
     }
 
@@ -1402,16 +1501,16 @@ mod tests {
     }
 
     #[test]
-    fn party_khata_summaries_and_statement() {
+    fn party_ledger_summaries_and_statement() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
         let store = MemoryStore::with_sample_data(today);
         let summaries = store.fetch_party_summaries(false);
         assert_eq!(summaries.len(), 4);
 
-        // Kisan Fresh Mart: opening Dr 95,000 - receipt Cr 42,500 + patti Dr (28000+9750+378=38128) = Dr 90,628
+        // Fresh Mart: opening Dr 95,000 - receipt Cr 42,500 + commission bill Dr (28000+9750+378=38128) = Dr 90,628
         let buyer = summaries
             .iter()
-            .find(|s| s.party.name == "Kisan Fresh Mart")
+            .find(|s| s.party.name == "Fresh Mart")
             .unwrap();
         assert_eq!(buyer.closing_balance, Decimal::from(90628));
         assert_eq!(buyer.closing_side, BalanceSide::Dr);
@@ -1422,26 +1521,27 @@ mod tests {
             .unwrap();
         assert_eq!(stmt.opening_balance, Decimal::from(95000));
         assert_eq!(stmt.closing_balance, Decimal::from(90628));
-        assert_eq!(stmt.rows.len(), 2); // 1 cash receipt + 1 patti journal
+        assert_eq!(stmt.rows.len(), 2); // 1 cash receipt + 1 trade journal
+        assert!(stmt.rows.iter().any(|r| r.is_purchase_or_sale()));
     }
 
     #[test]
-    fn voiding_trade_voids_linked_journal_and_reverts_khata() {
+    fn voiding_trade_voids_linked_journal_and_reverts_ledger() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
         let mut store = MemoryStore::with_sample_data(today);
         let trades = store.load_trades(today);
         assert_eq!(trades.len(), 2);
 
-        let patti = trades
+        let bill = trades
             .iter()
             .find(|t| t.trade_mode == TradeMode::CommissionAgency)
             .unwrap();
-        store.void_trade(patti.id, "Auction cancelled").unwrap();
+        store.void_trade(bill.id, "Auction cancelled").unwrap();
 
         let buyer = store
             .fetch_party_summaries(false)
             .into_iter()
-            .find(|s| s.party.name == "Kisan Fresh Mart")
+            .find(|s| s.party.name == "Fresh Mart")
             .unwrap();
         // Back to opening Dr 95,000 - receipt Cr 42,500 = Dr 52,500
         assert_eq!(buyer.closing_balance, Decimal::from(52500));
@@ -1452,7 +1552,7 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
         let mut store = MemoryStore::with_sample_data(today);
         let snap = store.load_crate_snapshot(today);
-        // Kisan Fresh Mart: 35 issued - 15 returned = 20 PL20 (@ 150 = 3000)
+        // Fresh Mart: 35 issued - 15 returned = 20 PL20 (@ 150 = 3000)
         // Mahesh Agro Traders: 12 APCRT (@ 60 = 720)
         assert_eq!(snap.summary.total_pending, 32);
         assert_eq!(snap.summary.total_deposit_value, Decimal::from(3720));
@@ -1490,8 +1590,8 @@ mod tests {
         let created = store
             .create_user(
                 CreateUserRequest {
-                    username: "munim1".into(),
-                    display_name: "Munim Ji".into(),
+                    username: "accountant1".into(),
+                    display_name: "Senior Accountant".into(),
                     role: UserRole::Accountant,
                     password: "secret".into(),
                 },
@@ -1499,16 +1599,16 @@ mod tests {
                 Some("counter-1"),
             )
             .unwrap();
-        let logged_in = store.authenticate("munim1", "secret", Some("counter-1")).unwrap();
+        let logged_in = store.authenticate("accountant1", "secret", Some("counter-1")).unwrap();
         assert_eq!(logged_in.id, created.id);
         assert_eq!(logged_in.role, UserRole::Accountant);
-        assert!(store.authenticate("munim1", "bad", None).is_err());
+        assert!(store.authenticate("accountant1", "bad", None).is_err());
 
         // Deactivating blocks login
         store
-            .update_user(created.id, "Munim Ji", UserRole::Accountant, false, "root", None)
+            .update_user(created.id, "Senior Accountant", UserRole::Accountant, false, "root", None)
             .unwrap();
-        assert!(store.authenticate("munim1", "secret", None).is_err());
+        assert!(store.authenticate("accountant1", "secret", None).is_err());
     }
 
     #[test]
@@ -1516,7 +1616,7 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
         let store = MemoryStore::with_sample_data(today);
         let mis = store.load_mis_snapshot(today, today);
-        // 2 lines in CommissionAgency patti + 1 line in DirectSale = 3 batches
+        // 2 lines in CommissionAgency bill + 1 line in DirectSale = 3 batches
         assert_eq!(mis.batches.len(), 3);
         assert_eq!(mis.summary.total_batches, 3);
         assert_eq!(mis.summary.total_pkgs, 47); // 20 + 15 + 12

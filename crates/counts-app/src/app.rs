@@ -5,37 +5,42 @@ use crate::updater::{
     restart_application,
 };
 use crate::views;
-use crate::views::billing::{BillingAction, BillingState};
-use crate::views::cashbook::{CashbookAction, CashbookState};
 use crate::views::connect::{ConnectAction, ConnectState};
 use crate::views::crates::{CratesAction, CratesState};
+use crate::views::journal::{JournalAction, JournalState};
 use crate::views::login::{LoginAction, LoginState};
 use crate::views::mis::{MisAction, MisState};
 use crate::views::parties::{PartiesAction, PartiesState};
 use crate::views::reports::{ReportsAction, ReportsState};
 use crate::views::settings::SettingsAction;
 use crate::views::staff::{StaffAction, StaffState};
+use crate::views::trading::{TradeSection, TradeSectionState, TradeViewAction};
+use crate::views::vouchers::{VoucherSection, VoucherSectionState, VoucherViewAction};
 use chrono::{Local, NaiveDate};
 use counts_core::{
-    DaySummaryReport, NewVoucherRequest, PartyBalanceSummary, PartyStatement, Trade, UserAccount,
-    UserRole, VoucherType, parse_amount,
+    DaySummaryReport, PartyBalanceSummary, PartyStatement, Trade, UserAccount, UserRole, Voucher,
+    VoucherType, format_balance_inr, whatsapp_ledger_url,
 };
 use counts_db::config::AppConfig;
-use counts_db::{CrateSnapshot, DaybookSnapshot, MisSnapshot, NewPartyRequest};
+use counts_db::{CrateSnapshot, DaybookSnapshot, MisSnapshot};
 use counts_print::{
-    ThermalWidth, render_crate_balance_pdf, render_day_summary_escpos, render_day_summary_pdf,
-    render_daybook_pdf, render_mis_batches_pdf, render_party_statement_pdf, render_trade_escpos,
-    render_trade_pdf, render_voucher_escpos, render_voucher_pdf,
+    PageSize, ThermalWidth, render_crate_balance_pdf, render_day_summary_escpos,
+    render_day_summary_pdf, render_mis_batches_pdf, render_party_statement_pdf,
+    render_trade_escpos, render_trade_pdf, render_voucher_escpos, render_voucher_pdf,
 };
 use eframe::egui::{self, RichText};
 use std::fs;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
-    Cashbook,
-    Billing,
-    Parties,
+    Receipts,
+    Payments,
+    Purchase,
+    Sale,
+    Journal,
+    Ledger,
     Crates,
     Mis,
     Reports,
@@ -59,9 +64,20 @@ pub struct CountsApp {
     active_tab: NavTab,
     selected_date: NaiveDate,
     snapshot: Option<DaybookSnapshot>,
-    cashbook_state: CashbookState,
-    billing_state: BillingState,
-    trades: Vec<Trade>,
+
+    // New clear sections
+    receipts_state: VoucherSectionState,
+    receipts: Vec<Voucher>,
+    payments_state: VoucherSectionState,
+    payments: Vec<Voucher>,
+    purchase_state: TradeSectionState,
+    purchase_trades: Vec<Trade>,
+    sale_state: TradeSectionState,
+    sale_trades: Vec<Trade>,
+    journal_state: JournalState,
+    journals: Vec<Voucher>,
+
+    // Ledger, Crates, MIS, Reports, Staff, Settings
     parties_state: PartiesState,
     party_summaries: Vec<PartyBalanceSummary>,
     party_statement: Option<PartyStatement>,
@@ -98,12 +114,19 @@ impl CountsApp {
             current_user: None,
             needs_root_bootstrap: false,
             login_state: LoginState::default(),
-            active_tab: NavTab::Cashbook,
+            active_tab: NavTab::Receipts,
             selected_date: today,
             snapshot: None,
-            cashbook_state: CashbookState::default(),
-            billing_state: BillingState::default(),
-            trades: Vec::new(),
+            receipts_state: VoucherSectionState::new(VoucherSection::Receipts, today),
+            receipts: Vec::new(),
+            payments_state: VoucherSectionState::new(VoucherSection::Payments, today),
+            payments: Vec::new(),
+            purchase_state: TradeSectionState::new(TradeSection::Purchase, today),
+            purchase_trades: Vec::new(),
+            sale_state: TradeSectionState::new(TradeSection::Sale, today),
+            sale_trades: Vec::new(),
+            journal_state: JournalState::default(),
+            journals: Vec::new(),
             parties_state: PartiesState::default(),
             party_summaries: Vec::new(),
             party_statement: None,
@@ -157,7 +180,7 @@ impl CountsApp {
         self.toast = Some(Toast {
             message: msg.into(),
             is_error,
-            expires_at: Instant::now() + Duration::from_secs(4),
+            expires_at: Instant::now() + Duration::from_secs(5),
         });
     }
 
@@ -183,7 +206,11 @@ impl CountsApp {
         self.current_user = None;
         self.login_state.clear_secrets();
         self.snapshot = None;
-        self.trades.clear();
+        self.receipts.clear();
+        self.payments.clear();
+        self.purchase_trades.clear();
+        self.sale_trades.clear();
+        self.journals.clear();
         self.party_summaries.clear();
         self.party_statement = None;
         self.parties_state.selected_party_id = None;
@@ -193,7 +220,7 @@ impl CountsApp {
         self.users.clear();
         self.staff_state = StaffState::default();
         self.settings_firm_draft = None;
-        self.active_tab = NavTab::Cashbook;
+        self.active_tab = NavTab::Receipts;
     }
 
     fn sign_out(&mut self) {
@@ -219,9 +246,13 @@ impl CountsApp {
                 self.settings_firm_draft = Some(snap.firm.clone());
                 self.snapshot = Some(snap);
             }
-            Err(e) => self.notify(format!("Failed to load daybook: {e}"), true),
+            Err(e) => self.notify(format!("Failed to load firm data: {e}"), true),
         }
-        self.refresh_trades();
+        self.refresh_receipts();
+        self.refresh_payments();
+        self.refresh_purchases();
+        self.refresh_sales();
+        self.refresh_journals();
         self.refresh_parties();
         self.refresh_crates();
         if self.can_view_mis() {
@@ -232,6 +263,373 @@ impl CountsApp {
         }
         if self.can_manage_staff() {
             self.refresh_users();
+        }
+    }
+
+    fn refresh_receipts(&mut self) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        match backend.load_vouchers_range(
+            VoucherSection::Receipts.voucher_types(),
+            self.receipts_state.from_date,
+            self.receipts_state.to_date,
+        ) {
+            Ok(list) => self.receipts = list,
+            Err(e) => self.notify(format!("Failed to load receipts: {e}"), true),
+        }
+    }
+
+    fn refresh_payments(&mut self) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        match backend.load_vouchers_range(
+            VoucherSection::Payments.voucher_types(),
+            self.payments_state.from_date,
+            self.payments_state.to_date,
+        ) {
+            Ok(list) => self.payments = list,
+            Err(e) => self.notify(format!("Failed to load payments: {e}"), true),
+        }
+    }
+
+    fn refresh_purchases(&mut self) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        match backend.load_trades_range(self.purchase_state.from_date, self.purchase_state.to_date)
+        {
+            Ok(list) => self.purchase_trades = list,
+            Err(e) => self.notify(format!("Failed to load purchases: {e}"), true),
+        }
+    }
+
+    fn refresh_sales(&mut self) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        match backend.load_trades_range(self.sale_state.from_date, self.sale_state.to_date) {
+            Ok(list) => self.sale_trades = list,
+            Err(e) => self.notify(format!("Failed to load sales: {e}"), true),
+        }
+    }
+
+    fn refresh_journals(&mut self) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        match backend.load_vouchers_range(
+            &[VoucherType::Journal],
+            self.journal_state.from_date,
+            self.journal_state.to_date,
+        ) {
+            Ok(list) => self.journals = list,
+            Err(e) => self.notify(format!("Failed to load journals: {e}"), true),
+        }
+    }
+
+    fn handle_voucher_action(&mut self, section: VoucherSection, action: VoucherViewAction) {
+        let actor = self.current_actor();
+        let ws = self.config.workstation_label.clone();
+        match action {
+            VoucherViewAction::None => {}
+            VoucherViewAction::ChangeDateRange { from, to } => {
+                match section {
+                    VoucherSection::Receipts => {
+                        self.receipts_state.from_date = from;
+                        self.receipts_state.to_date = to;
+                        self.refresh_receipts();
+                    }
+                    VoucherSection::Payments => {
+                        self.payments_state.from_date = from;
+                        self.payments_state.to_date = to;
+                        self.refresh_payments();
+                    }
+                }
+            }
+            VoucherViewAction::Refresh => {
+                self.refresh_snapshot();
+                self.notify(format!("{} refreshed", section.title()), false);
+            }
+            VoucherViewAction::PostVoucher(mut req) => {
+                if !self.require_write() {
+                    return;
+                }
+                req.created_by = actor;
+                req.workstation = Some(ws);
+                if let Some(ref mut backend) = self.backend {
+                    match backend.post_voucher(req) {
+                        Ok(v) => {
+                            match section {
+                                VoucherSection::Receipts => self.receipts_state.clear_entry(),
+                                VoucherSection::Payments => self.payments_state.clear_entry(),
+                            }
+                            self.refresh_snapshot();
+                            self.notify(
+                                format!("Posted {} (updated ledger)", v.display_number()),
+                                false,
+                            );
+                        }
+                        Err(e) => match section {
+                            VoucherSection::Receipts => {
+                                self.receipts_state.form_error = Some(e.to_string())
+                            }
+                            VoucherSection::Payments => {
+                                self.payments_state.form_error = Some(e.to_string())
+                            }
+                        },
+                    }
+                }
+            }
+            VoucherViewAction::CreateParty(req) => {
+                if !self.require_write() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.create_party(req) {
+                        Ok(pt) => {
+                            match section {
+                                VoucherSection::Receipts => {
+                                    self.receipts_state.party_id = Some(pt.id)
+                                }
+                                VoucherSection::Payments => {
+                                    self.payments_state.party_id = Some(pt.id)
+                                }
+                            }
+                            self.refresh_snapshot();
+                            self.notify(format!("Added party '{}'", pt.name), false);
+                        }
+                        Err(e) => self.notify(format!("Failed to add party: {e}"), true),
+                    }
+                }
+            }
+            VoucherViewAction::VoidVoucher { voucher_id, reason } => {
+                if !self.require_write() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.void_voucher(voucher_id, &reason, &actor, Some(&ws)) {
+                        Ok(()) => {
+                            self.refresh_snapshot();
+                            self.notify("Voucher voided & ledger reversed", false);
+                        }
+                        Err(e) => self.notify(format!("Void failed: {e}"), true),
+                    }
+                }
+            }
+            VoucherViewAction::SaveThermalEscpos(v) => {
+                let Some(ref snap) = self.snapshot else {
+                    return;
+                };
+                let width = ThermalWidth::from_mm(self.config.thermal_width_mm);
+                let bytes = render_voucher_escpos(&snap.firm, &v, width);
+                let name = format!("{}-thermal.bin", v.display_number());
+                self.save_bytes_dialog(&name, &bytes, "ESC/POS Thermal Slip", "bin");
+            }
+            VoucherViewAction::SaveVoucherPdf(v, size) => {
+                let Some(ref snap) = self.snapshot else {
+                    return;
+                };
+                let bytes = render_voucher_pdf(&snap.firm, &v, size);
+                let name = format!("{}-{}.pdf", v.display_number(), size.label());
+                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+        }
+    }
+
+    fn handle_trade_action(&mut self, section: TradeSection, action: TradeViewAction) {
+        let actor = self.current_actor();
+        let ws = self.config.workstation_label.clone();
+        match action {
+            TradeViewAction::None => {}
+            TradeViewAction::ChangeDateRange { from, to } => match section {
+                TradeSection::Purchase => {
+                    self.purchase_state.from_date = from;
+                    self.purchase_state.to_date = to;
+                    self.refresh_purchases();
+                }
+                TradeSection::Sale => {
+                    self.sale_state.from_date = from;
+                    self.sale_state.to_date = to;
+                    self.refresh_sales();
+                }
+            },
+            TradeViewAction::Refresh => {
+                self.refresh_snapshot();
+                self.notify(format!("{} refreshed", section.title()), false);
+            }
+            TradeViewAction::PostTrade(mut req) => {
+                if !self.require_write() {
+                    return;
+                }
+                req.created_by = actor;
+                req.workstation = Some(ws);
+                if let Some(ref mut backend) = self.backend {
+                    match backend.post_trade(req) {
+                        Ok(trade) => {
+                            match section {
+                                TradeSection::Purchase => self.purchase_state.clear_single(),
+                                TradeSection::Sale => self.sale_state.clear_single(),
+                            }
+                            self.refresh_snapshot();
+                            self.notify(
+                                format!("Posted {} (updated ledger)", trade.display_number()),
+                                false,
+                            );
+                        }
+                        Err(e) => match section {
+                            TradeSection::Purchase => {
+                                self.purchase_state.form_error = Some(e.to_string())
+                            }
+                            TradeSection::Sale => {
+                                self.sale_state.form_error = Some(e.to_string())
+                            }
+                        },
+                    }
+                }
+            }
+            TradeViewAction::PostBulkTrades(reqs) => {
+                if !self.require_write() {
+                    return;
+                }
+                let mut posted = 0usize;
+                let mut grand_total = rust_decimal::Decimal::ZERO;
+                let mut err_msg: Option<String> = None;
+                if let Some(ref mut backend) = self.backend {
+                    for mut req in reqs {
+                        req.created_by = actor.clone();
+                        req.workstation = Some(ws.clone());
+                        match backend.post_trade(req) {
+                            Ok(t) => {
+                                posted += 1;
+                                grand_total += t.gross_amount;
+                            }
+                            Err(e) => {
+                                err_msg = Some(e.to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(err) = err_msg {
+                    match section {
+                        TradeSection::Purchase => self.purchase_state.form_error = Some(err.clone()),
+                        TradeSection::Sale => self.sale_state.form_error = Some(err.clone()),
+                    }
+                    if posted > 0 {
+                        self.refresh_snapshot();
+                    }
+                    self.notify(
+                        format!("Posted {posted} bill(s), stopped on error: {err}"),
+                        true,
+                    );
+                } else {
+                    match section {
+                        TradeSection::Purchase => self.purchase_state.clear_bulk(),
+                        TradeSection::Sale => self.sale_state.clear_bulk(),
+                    }
+                    self.refresh_snapshot();
+                    self.notify(
+                        format!(
+                            "Bulk posted {posted} {} bill(s) totaling {}",
+                            section.title().to_lowercase(),
+                            counts_core::format_inr(grand_total)
+                        ),
+                        false,
+                    );
+                }
+            }
+            TradeViewAction::VoidTrade { trade_id, reason } => {
+                if !self.require_write() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.void_trade(trade_id, &reason, &actor, Some(&ws)) {
+                        Ok(()) => {
+                            self.refresh_snapshot();
+                            self.notify("Bill voided & ledger journal reversed", false);
+                        }
+                        Err(e) => self.notify(format!("Void failed: {e}"), true),
+                    }
+                }
+            }
+            TradeViewAction::SaveThermalEscpos(t) => {
+                let Some(ref snap) = self.snapshot else {
+                    return;
+                };
+                let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
+                let bytes = render_trade_escpos(&snap.firm, &t, tw);
+                let name = format!("{}-thermal.bin", t.display_number());
+                self.save_bytes_dialog(&name, &bytes, "ESC/POS Thermal Slip", "bin");
+            }
+            TradeViewAction::SaveTradePdf(t, size) => {
+                let Some(ref snap) = self.snapshot else {
+                    return;
+                };
+                let bytes = render_trade_pdf(&snap.firm, &t, size);
+                let name = format!("{}-{}.pdf", t.display_number(), size.label());
+                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+        }
+    }
+
+    fn handle_journal_action(&mut self, action: JournalAction) {
+        let actor = self.current_actor();
+        let ws = self.config.workstation_label.clone();
+        match action {
+            JournalAction::None => {}
+            JournalAction::ChangeDateRange { from, to } => {
+                self.journal_state.from_date = from;
+                self.journal_state.to_date = to;
+                self.refresh_journals();
+            }
+            JournalAction::Refresh => {
+                self.refresh_snapshot();
+                self.notify("Journal refreshed", false);
+            }
+            JournalAction::PostJournal(mut req) => {
+                if !self.require_write() {
+                    return;
+                }
+                req.created_by = actor;
+                req.workstation = Some(ws);
+                if let Some(ref mut backend) = self.backend {
+                    match backend.post_manual_journal(req) {
+                        Ok(v) => {
+                            self.journal_state.clear_entry();
+                            self.refresh_snapshot();
+                            self.notify(
+                                format!("Posted manual journal {}", v.display_number()),
+                                false,
+                            );
+                        }
+                        Err(e) => self.journal_state.form_error = Some(e.to_string()),
+                    }
+                }
+            }
+            JournalAction::VoidVoucher { voucher_id, reason } => {
+                if !self.require_write() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.void_voucher(voucher_id, &reason, &actor, Some(&ws)) {
+                        Ok(()) => {
+                            self.refresh_snapshot();
+                            self.notify("Journal voided and reversed", false);
+                        }
+                        Err(e) => self.notify(format!("Void failed: {e}"), true),
+                    }
+                }
+            }
+            JournalAction::SaveVoucherPdf(v, size) => {
+                let Some(ref snap) = self.snapshot else {
+                    return;
+                };
+                let bytes = render_voucher_pdf(&snap.firm, &v, size);
+                let name = format!("{}-{}.pdf", v.display_number(), size.label());
+                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
         }
     }
 
@@ -339,7 +737,7 @@ impl CountsApp {
                         self.needs_root_bootstrap = false;
                         self.login_state.clear_secrets();
                         self.current_user = Some(user.clone());
-                        self.active_tab = NavTab::Cashbook;
+                        self.active_tab = NavTab::Receipts;
                         self.refresh_snapshot();
                         self.notify(
                             format!("Created root account '{}' & signed in.", user.username),
@@ -360,7 +758,7 @@ impl CountsApp {
                     Some(Ok(user)) => {
                         self.login_state.clear_secrets();
                         self.current_user = Some(user.clone());
-                        self.active_tab = NavTab::Cashbook;
+                        self.active_tab = NavTab::Receipts;
                         self.refresh_snapshot();
                         self.notify(
                             format!("Signed in as {} ({})", user.username, user.role.as_str()),
@@ -381,7 +779,7 @@ impl CountsApp {
                     Some(Ok(user)) => {
                         self.login_state.clear_secrets();
                         self.current_user = Some(user.clone());
-                        self.active_tab = NavTab::Cashbook;
+                        self.active_tab = NavTab::Receipts;
                         self.refresh_snapshot();
                         self.notify(
                             format!("Preview login as {} ({})", user.username, user.role.as_str()),
@@ -490,7 +888,14 @@ impl CountsApp {
                     return;
                 }
                 if let Some(ref mut backend) = self.backend {
-                    match backend.update_user(user_id, &display_name, role, is_active, &actor, Some(&ws)) {
+                    match backend.update_user(
+                        user_id,
+                        &display_name,
+                        role,
+                        is_active,
+                        &actor,
+                        Some(&ws),
+                    ) {
                         Ok(()) => {
                             self.refresh_users();
                             self.notify("User account updated", false);
@@ -540,7 +945,7 @@ impl CountsApp {
             CratesAction::None => {}
             CratesAction::Refresh => {
                 self.refresh_crates();
-                self.notify("Crates / Bardana refreshed", false);
+                self.notify("Crates & Boxes refreshed", false);
             }
             CratesAction::PostMovement(mut req) => {
                 if !self.require_write() {
@@ -624,89 +1029,10 @@ impl CountsApp {
                     size,
                 );
                 let name = format!(
-                    "crates-bardana-{}-{}.pdf",
+                    "crates-boxes-{}-{}.pdf",
                     self.selected_date.format("%Y-%m-%d"),
                     size.label()
                 );
-                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
-            }
-        }
-    }
-
-    fn refresh_trades(&mut self) {
-        let Some(ref backend) = self.backend else {
-            return;
-        };
-        match backend.load_trades(self.selected_date) {
-            Ok(list) => self.trades = list,
-            Err(e) => self.notify(format!("Failed to load bills: {e}"), true),
-        }
-    }
-
-    fn handle_billing_action(&mut self, action: BillingAction) {
-        let actor = self.current_actor();
-        let ws = self.config.workstation_label.clone();
-        match action {
-            BillingAction::None => {}
-            BillingAction::ChangeDate(d) => {
-                self.selected_date = d;
-                self.refresh_snapshot();
-            }
-            BillingAction::Refresh => {
-                self.refresh_snapshot();
-                self.notify("Bills refreshed", false);
-            }
-            BillingAction::PostTrade(mut req) => {
-                if !self.require_write() {
-                    return;
-                }
-                req.created_by = actor;
-                req.workstation = Some(ws);
-                if let Some(ref mut backend) = self.backend {
-                    match backend.post_trade(req) {
-                        Ok(trade) => {
-                            self.billing_state.clear_entry();
-                            self.refresh_snapshot();
-                            self.notify(
-                                format!("Posted {} (updated Party Khata)", trade.display_number()),
-                                false,
-                            );
-                        }
-                        Err(e) => {
-                            self.billing_state.form_error = Some(e.to_string());
-                        }
-                    }
-                }
-            }
-            BillingAction::VoidTrade { trade_id, reason } => {
-                if !self.require_write() {
-                    return;
-                }
-                if let Some(ref mut backend) = self.backend {
-                    match backend.void_trade(trade_id, &reason, &actor, Some(&ws)) {
-                        Ok(()) => {
-                            self.refresh_snapshot();
-                            self.notify("Bill voided & Khata journal reversed", false);
-                        }
-                        Err(e) => self.notify(format!("Void failed: {e}"), true),
-                    }
-                }
-            }
-            BillingAction::SaveThermalEscpos(t) => {
-                let Some(ref snap) = self.snapshot else {
-                    return;
-                };
-                let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
-                let bytes = render_trade_escpos(&snap.firm, &t, tw);
-                let name = format!("{}-thermal.bin", t.display_number());
-                self.save_bytes_dialog(&name, &bytes, "ESC/POS Thermal Parchi", "bin");
-            }
-            BillingAction::SaveTradePdf(t, size) => {
-                let Some(ref snap) = self.snapshot else {
-                    return;
-                };
-                let bytes = render_trade_pdf(&snap.firm, &t, size);
-                let name = format!("{}-{}.pdf", t.display_number(), size.label());
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
             }
         }
@@ -748,9 +1074,29 @@ impl CountsApp {
             Ok(stmt) => self.party_statement = Some(stmt),
             Err(e) => {
                 self.party_statement = None;
-                self.notify(format!("Failed to load party statement: {e}"), true);
+                self.notify(format!("Failed to load ledger statement: {e}"), true);
             }
         }
+    }
+
+    fn ledger_pdf_filename(stmt: &PartyStatement, only_purchase_sale: bool, size: PageSize) -> String {
+        let safe_name: String = stmt
+            .party
+            .name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let kind = if only_purchase_sale {
+            "ledger-ps"
+        } else {
+            "ledger"
+        };
+        format!(
+            "{kind}-{}-{}-{}.pdf",
+            safe_name.trim_matches('-').to_lowercase(),
+            stmt.to_date.format("%Y-%m-%d"),
+            size.label()
+        )
     }
 
     fn handle_parties_action(&mut self, action: PartiesAction) {
@@ -760,7 +1106,7 @@ impl CountsApp {
             PartiesAction::None => {}
             PartiesAction::RefreshList => {
                 self.refresh_parties();
-                self.notify("Party Khata refreshed", false);
+                self.notify("Ledger refreshed", false);
             }
             PartiesAction::ToggleIncludeArchived => {
                 self.refresh_parties();
@@ -809,25 +1155,110 @@ impl CountsApp {
                     }
                 }
             }
-            PartiesAction::ExportStatementPdf(size) => {
+            PartiesAction::ExportStatementPdf {
+                size,
+                only_purchase_sale,
+                detailed,
+            } => {
                 let (Some(snap), Some(stmt)) = (self.snapshot.as_ref(), self.party_statement.as_ref())
                 else {
                     return;
                 };
-                let bytes = render_party_statement_pdf(&snap.firm, stmt, size);
-                let safe_name: String = stmt
-                    .party
-                    .name
-                    .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                    .collect();
-                let default_name = format!(
-                    "khata-{}-{}-{}.pdf",
-                    safe_name.trim_matches('-').to_lowercase(),
-                    stmt.to_date.format("%Y-%m-%d"),
-                    size.label()
-                );
+                let bytes =
+                    render_party_statement_pdf(&snap.firm, stmt, only_purchase_sale, detailed, size);
+                let default_name = Self::ledger_pdf_filename(stmt, only_purchase_sale, size);
                 self.save_bytes_dialog(&default_name, &bytes, "PDF Document", "pdf");
+            }
+            PartiesAction::PrintStatementPdf {
+                only_purchase_sale,
+                detailed,
+            } => {
+                let (Some(snap), Some(stmt)) = (self.snapshot.as_ref(), self.party_statement.as_ref())
+                else {
+                    return;
+                };
+                let bytes = render_party_statement_pdf(
+                    &snap.firm,
+                    stmt,
+                    only_purchase_sale,
+                    detailed,
+                    PageSize::A4,
+                );
+                let default_name =
+                    Self::ledger_pdf_filename(stmt, only_purchase_sale, PageSize::A4);
+                let path = std::env::temp_dir().join(default_name);
+                if let Err(e) = fs::write(&path, &bytes) {
+                    self.notify(format!("Failed to prepare PDF for printing: {e}"), true);
+                    return;
+                }
+                match print_pdf_file(&path) {
+                    Ok(msg) => self.notify(msg, false),
+                    Err(e) => self.notify(e, true),
+                }
+            }
+            PartiesAction::ShareWhatsApp {
+                only_purchase_sale,
+                detailed,
+            } => {
+                let (Some(snap), Some(stmt)) = (self.snapshot.as_ref(), self.party_statement.as_ref())
+                else {
+                    return;
+                };
+                let bytes = render_party_statement_pdf(
+                    &snap.firm,
+                    stmt,
+                    only_purchase_sale,
+                    detailed,
+                    PageSize::A4,
+                );
+                let default_name =
+                    Self::ledger_pdf_filename(stmt, only_purchase_sale, PageSize::A4);
+                let saved_path = rfd::FileDialog::new()
+                    .set_file_name(&default_name)
+                    .add_filter("PDF Document", &["pdf"])
+                    .save_file()
+                    .or_else(|| {
+                        let home = std::env::var_os("HOME")
+                            .or_else(|| std::env::var_os("USERPROFILE"))
+                            .map(std::path::PathBuf::from);
+                        let base = home
+                            .map(|h| h.join("Downloads"))
+                            .filter(|d| d.is_dir())
+                            .unwrap_or_else(std::env::temp_dir);
+                        Some(base.join(&default_name))
+                    });
+                let Some(path) = saved_path else {
+                    return;
+                };
+                if let Err(e) = fs::write(&path, &bytes) {
+                    self.notify(format!("Failed to save ledger PDF: {e}"), true);
+                    return;
+                }
+                let kind = if only_purchase_sale {
+                    "Purchase & Sale Ledger"
+                } else {
+                    "Ledger Statement"
+                };
+                let message = format!(
+                    "{} — {}\nParty: {}\nPeriod: {} to {}\nClosing Balance: {}\n(PDF attached: {})",
+                    snap.firm.name,
+                    kind,
+                    stmt.party.name,
+                    stmt.from_date.format("%d-%m-%Y"),
+                    stmt.to_date.format("%d-%m-%Y"),
+                    format_balance_inr(stmt.closing_balance, stmt.closing_side),
+                    path.file_name().and_then(|n| n.to_str()).unwrap_or(&default_name),
+                );
+                let phone = stmt.party.phone.as_deref().unwrap_or("");
+                let url = whatsapp_ledger_url(phone, &message);
+                open_url(&url);
+                self.notify(
+                    format!(
+                        "Saved {} — WhatsApp opened! Attach this PDF in the chat.",
+                        path.display()
+                    ),
+                    false,
+                );
             }
         }
     }
@@ -870,15 +1301,28 @@ impl CountsApp {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
-            self.active_tab = NavTab::Cashbook;
+            self.active_tab = NavTab::Receipts;
+            self.refresh_receipts();
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
+            self.active_tab = NavTab::Payments;
+            self.refresh_payments();
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F3)) {
+            self.active_tab = NavTab::Purchase;
+            self.refresh_purchases();
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F4)) {
+            self.active_tab = NavTab::Sale;
+            self.refresh_sales();
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F5)) {
-            self.active_tab = NavTab::Parties;
-            self.refresh_parties();
+            self.active_tab = NavTab::Journal;
+            self.refresh_journals();
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F6)) {
-            self.active_tab = NavTab::Billing;
-            self.refresh_trades();
+            self.active_tab = NavTab::Ledger;
+            self.refresh_parties();
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F7)) {
             self.active_tab = NavTab::Crates;
@@ -888,171 +1332,13 @@ impl CountsApp {
             self.active_tab = NavTab::Mis;
             self.refresh_mis();
         }
-        if self.can_view_reports() && ctx.input(|i| i.key_pressed(egui::Key::F10)) {
-            self.active_tab = NavTab::Reports;
-            self.refresh_day_summary();
-        }
         if self.can_manage_staff() && ctx.input(|i| i.key_pressed(egui::Key::F9)) {
             self.active_tab = NavTab::Staff;
             self.refresh_users();
         }
-        if self.active_tab == NavTab::Cashbook && self.can_write() {
-            if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
-                self.cashbook_state.voucher_type = VoucherType::Receipt;
-                self.cashbook_state.entry_open = true;
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::F3)) {
-                self.cashbook_state.voucher_type = VoucherType::Payment;
-                self.cashbook_state.entry_open = true;
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::F4)) {
-                self.cashbook_state.voucher_type = VoucherType::AdvanceUdhaar;
-                self.cashbook_state.entry_open = true;
-            }
-        }
-    }
-
-    fn handle_cashbook_action(&mut self, action: CashbookAction) {
-        let actor = self.current_actor();
-        let ws = self.config.workstation_label.clone();
-        match action {
-            CashbookAction::None => {}
-            CashbookAction::ChangeDate(d) => {
-                self.selected_date = d;
-                self.refresh_snapshot();
-            }
-            CashbookAction::Refresh => {
-                self.refresh_snapshot();
-                self.notify("Daybook refreshed", false);
-            }
-            CashbookAction::PostVoucher {
-                voucher_type,
-                payment_mode,
-                cash_or_bank_account_id,
-                counter_account_id,
-                party_id,
-                party_name,
-                amount_text,
-                reference_no,
-                narration,
-            } => {
-                if !self.require_write() {
-                    return;
-                }
-                let amount = match parse_amount(&amount_text) {
-                    Ok(a) => a,
-                    Err(e) => {
-                        self.cashbook_state.form_error = Some(e.to_string());
-                        return;
-                    }
-                };
-                let req = NewVoucherRequest {
-                    voucher_date: self.selected_date,
-                    voucher_type,
-                    payment_mode,
-                    party_id,
-                    party_name,
-                    cash_or_bank_account_id,
-                    counter_account_id,
-                    amount,
-                    reference_no: if reference_no.trim().is_empty() {
-                        None
-                    } else {
-                        Some(reference_no.trim().to_string())
-                    },
-                    narration,
-                    created_by: actor,
-                    workstation: Some(ws),
-                };
-                if let Some(ref mut backend) = self.backend {
-                    match backend.post_voucher(req) {
-                        Ok(v) => {
-                            self.cashbook_state.clear_entry_fields();
-                            self.refresh_snapshot();
-                            self.notify(format!("Posted {}", v.display_number()), false);
-                        }
-                        Err(e) => {
-                            self.cashbook_state.form_error = Some(e.to_string());
-                        }
-                    }
-                }
-            }
-            CashbookAction::CreateQuickParty {
-                name,
-                party_type,
-                village,
-                phone,
-            } => {
-                if !self.require_write() {
-                    return;
-                }
-                let req = NewPartyRequest {
-                    name,
-                    party_type,
-                    village_or_city: if village.is_empty() {
-                        None
-                    } else {
-                        Some(village)
-                    },
-                    phone: if phone.is_empty() { None } else { Some(phone) },
-                    gstin: None,
-                };
-                if let Some(ref mut backend) = self.backend {
-                    match backend.create_party(req) {
-                        Ok(pt) => {
-                            self.cashbook_state.party_id = Some(pt.id);
-                            self.refresh_snapshot();
-                            self.notify(format!("Added party '{}'", pt.name), false);
-                        }
-                        Err(e) => self.notify(format!("Failed to add party: {e}"), true),
-                    }
-                }
-            }
-            CashbookAction::VoidVoucher { voucher_id, reason } => {
-                if !self.require_write() {
-                    return;
-                }
-                if let Some(ref mut backend) = self.backend {
-                    match backend.void_voucher(voucher_id, &reason, &actor, Some(&ws)) {
-                        Ok(()) => {
-                            self.refresh_snapshot();
-                            self.notify("Voucher voided and logged", false);
-                        }
-                        Err(e) => self.notify(format!("Void failed: {e}"), true),
-                    }
-                }
-            }
-            CashbookAction::SaveThermalEscpos(v) => {
-                let Some(ref snap) = self.snapshot else {
-                    return;
-                };
-                let width = ThermalWidth::from_mm(self.config.thermal_width_mm);
-                let bytes = render_voucher_escpos(&snap.firm, &v, width);
-                let default_name = format!("{}-thermal.bin", v.display_number());
-                self.save_bytes_dialog(&default_name, &bytes, "ESC/POS Thermal Slip", "bin");
-            }
-            CashbookAction::SaveVoucherPdf(v, size) => {
-                let Some(ref snap) = self.snapshot else {
-                    return;
-                };
-                let bytes = render_voucher_pdf(&snap.firm, &v, size);
-                let default_name = format!("{}-{}.pdf", v.display_number(), size.label());
-                self.save_bytes_dialog(&default_name, &bytes, "PDF Document", "pdf");
-            }
-            CashbookAction::SaveDaybookPdf(size) => {
-                let Some(ref snap) = self.snapshot else {
-                    return;
-                };
-                let bytes = render_daybook_pdf(
-                    &snap.firm,
-                    snap.date,
-                    &snap.summary,
-                    &snap.vouchers,
-                    size,
-                );
-                let default_name = format!("daybook-{}.pdf", snap.date.format("%Y-%m-%d"));
-                self.save_bytes_dialog(&default_name, &bytes, "PDF Document", "pdf");
-            }
+        if self.can_view_reports() && ctx.input(|i| i.key_pressed(egui::Key::F10)) {
+            self.active_tab = NavTab::Reports;
+            self.refresh_day_summary();
         }
     }
 
@@ -1068,6 +1354,55 @@ impl CountsApp {
             Ok(()) => self.notify(format!("Saved {}", path.display()), false),
             Err(e) => self.notify(format!("Save failed: {e}"), true),
         }
+    }
+}
+
+fn print_pdf_file(path: &std::path::Path) -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(status) = Command::new("lp").arg(path).status()
+            && status.success()
+        {
+            return Ok(format!("Sent {} to default printer.", path.display()));
+        }
+        if Command::new("xdg-open").arg(path).spawn().is_ok() {
+            return Ok(format!(
+                "No default printer responded — opened {} in PDF viewer.",
+                path.display()
+            ));
+        }
+        Err(format!("Could not print or open {}.", path.display()))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let p = path.to_string_lossy().replace('\'', "''");
+        let cmd = format!("Start-Process -FilePath '{p}' -Verb Print");
+        if let Ok(status) = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &cmd])
+            .status()
+            && status.success()
+        {
+            return Ok(format!("Sent {} to default printer.", path.display()));
+        }
+        let open_cmd = format!("Start-Process -FilePath '{p}'");
+        if Command::new("powershell")
+            .args(["-NoProfile", "-Command", &open_cmd])
+            .spawn()
+            .is_ok()
+        {
+            return Ok(format!(
+                "Opened {} in PDF viewer (use Ctrl+P to print).",
+                path.display()
+            ));
+        }
+        Err(format!("Could not print or open {}.", path.display()))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        Err(format!(
+            "Saved PDF at {} — please print from your viewer.",
+            path.display()
+        ))
     }
 }
 
@@ -1156,7 +1491,7 @@ impl eframe::App for CountsApp {
             || (self.active_tab == NavTab::Reports && !can_view_reports)
             || (self.active_tab == NavTab::Staff && !can_manage_staff)
         {
-            self.active_tab = NavTab::Cashbook;
+            self.active_tab = NavTab::Receipts;
         }
 
         self.handle_shortcuts(&ctx);
@@ -1178,19 +1513,22 @@ impl eframe::App for CountsApp {
                 ui.add_space(8.0);
 
                 let mut items: Vec<(NavTab, &str)> = vec![
-                    (NavTab::Cashbook, "Cashbook / Daybook"),
-                    (NavTab::Billing, "Billing & Auctions"),
-                    (NavTab::Parties, "Party Khata"),
-                    (NavTab::Crates, "Crates / Bardana"),
+                    (NavTab::Receipts, "Receipts (F1)"),
+                    (NavTab::Payments, "Payments (F2)"),
+                    (NavTab::Purchase, "Purchase (F3)"),
+                    (NavTab::Sale, "Sale (F4)"),
+                    (NavTab::Journal, "Journal (F5)"),
+                    (NavTab::Ledger, "Ledger (F6)"),
+                    (NavTab::Crates, "Crates & Boxes (F7)"),
                 ];
                 if can_view_mis {
                     items.push((NavTab::Mis, "MIS Dashboard (F8)"));
                 }
-                if can_view_reports {
-                    items.push((NavTab::Reports, "Reports & Day (F10)"));
-                }
                 if can_manage_staff {
                     items.push((NavTab::Staff, "Staff & Roles (F9)"));
+                }
+                if can_view_reports {
+                    items.push((NavTab::Reports, "Reports & Day (F10)"));
                 }
                 items.push((NavTab::Settings, "Settings & Updates"));
 
@@ -1203,16 +1541,22 @@ impl eframe::App for CountsApp {
                         RichText::new(label)
                     };
                     if ui
-                        .add_sized([btn_w, 32.0], egui::Button::selectable(selected, text))
+                        .add_sized([btn_w, 30.0], egui::Button::selectable(selected, text))
                         .clicked()
                     {
                         self.active_tab = tab;
-                        if tab == NavTab::Mis {
-                            self.refresh_mis();
-                        } else if tab == NavTab::Reports {
-                            self.refresh_day_summary();
-                        } else if tab == NavTab::Staff {
-                            self.refresh_users();
+                        match tab {
+                            NavTab::Receipts => self.refresh_receipts(),
+                            NavTab::Payments => self.refresh_payments(),
+                            NavTab::Purchase => self.refresh_purchases(),
+                            NavTab::Sale => self.refresh_sales(),
+                            NavTab::Journal => self.refresh_journals(),
+                            NavTab::Ledger => self.refresh_parties(),
+                            NavTab::Crates => self.refresh_crates(),
+                            NavTab::Mis => self.refresh_mis(),
+                            NavTab::Reports => self.refresh_day_summary(),
+                            NavTab::Staff => self.refresh_users(),
+                            NavTab::Settings => {}
                         }
                     }
                 }
@@ -1357,41 +1701,102 @@ impl eframe::App for CountsApp {
             }
 
             match self.active_tab {
-                NavTab::Cashbook => {
+                NavTab::Receipts => {
                     if let Some(snap) = self.snapshot.clone() {
+                        let list = self.receipts.clone();
                         let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
-                        let action = views::cashbook::show(
+                        let action = views::vouchers::show(
                             ui,
-                            &snap,
-                            &mut self.cashbook_state,
-                            tw,
-                            can_write,
-                            p,
-                        );
-                        self.handle_cashbook_action(action);
-                    }
-                }
-                NavTab::Billing => {
-                    if let Some(snap) = self.snapshot.clone() {
-                        let trades = self.trades.clone();
-                        let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
-                        let action = views::billing::show(
-                            ui,
-                            self.selected_date,
                             &snap.firm,
+                            &snap.accounts,
                             &snap.parties,
-                            &trades,
-                            &mut self.billing_state,
+                            &list,
+                            &mut self.receipts_state,
                             &actor_name,
                             &self.config.workstation_label,
                             tw,
                             can_write,
                             p,
                         );
-                        self.handle_billing_action(action);
+                        self.handle_voucher_action(VoucherSection::Receipts, action);
                     }
                 }
-                NavTab::Parties => {
+                NavTab::Payments => {
+                    if let Some(snap) = self.snapshot.clone() {
+                        let list = self.payments.clone();
+                        let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
+                        let action = views::vouchers::show(
+                            ui,
+                            &snap.firm,
+                            &snap.accounts,
+                            &snap.parties,
+                            &list,
+                            &mut self.payments_state,
+                            &actor_name,
+                            &self.config.workstation_label,
+                            tw,
+                            can_write,
+                            p,
+                        );
+                        self.handle_voucher_action(VoucherSection::Payments, action);
+                    }
+                }
+                NavTab::Purchase => {
+                    if let Some(snap) = self.snapshot.clone() {
+                        let list = self.purchase_trades.clone();
+                        let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
+                        let action = views::trading::show(
+                            ui,
+                            &snap.firm,
+                            &snap.parties,
+                            &list,
+                            &mut self.purchase_state,
+                            &actor_name,
+                            &self.config.workstation_label,
+                            tw,
+                            can_write,
+                            p,
+                        );
+                        self.handle_trade_action(TradeSection::Purchase, action);
+                    }
+                }
+                NavTab::Sale => {
+                    if let Some(snap) = self.snapshot.clone() {
+                        let list = self.sale_trades.clone();
+                        let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
+                        let action = views::trading::show(
+                            ui,
+                            &snap.firm,
+                            &snap.parties,
+                            &list,
+                            &mut self.sale_state,
+                            &actor_name,
+                            &self.config.workstation_label,
+                            tw,
+                            can_write,
+                            p,
+                        );
+                        self.handle_trade_action(TradeSection::Sale, action);
+                    }
+                }
+                NavTab::Journal => {
+                    if let Some(snap) = self.snapshot.clone() {
+                        let list = self.journals.clone();
+                        let action = views::journal::show(
+                            ui,
+                            &snap.accounts,
+                            &snap.parties,
+                            &list,
+                            &mut self.journal_state,
+                            &actor_name,
+                            &self.config.workstation_label,
+                            can_write,
+                            p,
+                        );
+                        self.handle_journal_action(action);
+                    }
+                }
+                NavTab::Ledger => {
                     let summaries = self.party_summaries.clone();
                     let stmt = self.party_statement.clone();
                     let action = views::parties::show(

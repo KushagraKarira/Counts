@@ -25,7 +25,19 @@ pub enum PartiesAction {
         party_id: Uuid,
         active: bool,
     },
-    ExportStatementPdf(PageSize),
+    ExportStatementPdf {
+        size: PageSize,
+        only_purchase_sale: bool,
+        detailed: bool,
+    },
+    PrintStatementPdf {
+        only_purchase_sale: bool,
+        detailed: bool,
+    },
+    ShareWhatsApp {
+        only_purchase_sale: bool,
+        detailed: bool,
+    },
 }
 
 pub struct PartiesState {
@@ -38,6 +50,8 @@ pub struct PartiesState {
     pub from_text: String,
     pub to_text: String,
     pub date_error: Option<String>,
+    pub only_purchase_sale: bool,
+    pub detailed_view: bool,
 
     // Add / Edit Party modal
     pub form_open: bool,
@@ -68,6 +82,8 @@ impl Default for PartiesState {
             from_text: from.format("%Y-%m-%d").to_string(),
             to_text: today.format("%Y-%m-%d").to_string(),
             date_error: None,
+            only_purchase_sale: false,
+            detailed_view: false,
             form_open: false,
             editing_id: None,
             form_name: String::new(),
@@ -153,7 +169,7 @@ pub fn show(
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Party Khata & Ledgers").size(22.0).strong());
+                ui.label(RichText::new("Ledger").size(22.0).strong());
                 if !can_write {
                     ui.label(
                         RichText::new("  •  Read-only (emp)")
@@ -165,7 +181,7 @@ pub fn show(
             });
             ui.label(
                 RichText::new(
-                    "Running Dr/Cr statements for farmers (kisan), buyers (kharedar), traders & staff",
+                    "Running Dr/Cr statements for farmers, buyers, vendors & staff — filter, export PDF, print or send via WhatsApp",
                 )
                 .size(12.0)
                 .color(p.text_muted),
@@ -451,7 +467,7 @@ pub fn show(
 
         ui.add_space(10.0);
 
-        // Right: Selected Party Khata Statement
+        // Right: Selected Party Ledger Statement
         egui::Frame::new()
             .fill(p.bg_card)
             .stroke(egui::Stroke::new(1.0, p.border))
@@ -465,7 +481,7 @@ pub fn show(
                     ui.add_space(48.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new("Select a party on the left to view their Khata statement.")
+                            RichText::new("Select a party on the left to view their ledger statement.")
                                 .color(p.text_muted)
                                 .size(14.0),
                         );
@@ -510,14 +526,42 @@ pub fn show(
                     });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("A5 PDF").clicked() {
-                            action = PartiesAction::ExportStatementPdf(PageSize::A5);
-                        }
                         if ui
-                            .add(egui::Button::new("A4 Statement PDF").fill(p.accent))
+                            .add(egui::Button::new(RichText::new("WhatsApp").strong()).fill(p.inflow))
+                            .on_hover_text("Save PDF and open WhatsApp chat with party summary")
                             .clicked()
                         {
-                            action = PartiesAction::ExportStatementPdf(PageSize::A4);
+                            action = PartiesAction::ShareWhatsApp {
+                                only_purchase_sale: state.only_purchase_sale,
+                                detailed: state.detailed_view,
+                            };
+                        }
+                        if ui
+                            .button("Print")
+                            .on_hover_text("Send PDF to system printer or open viewer")
+                            .clicked()
+                        {
+                            action = PartiesAction::PrintStatementPdf {
+                                only_purchase_sale: state.only_purchase_sale,
+                                detailed: state.detailed_view,
+                            };
+                        }
+                        if ui.button("A5 PDF").clicked() {
+                            action = PartiesAction::ExportStatementPdf {
+                                size: PageSize::A5,
+                                only_purchase_sale: state.only_purchase_sale,
+                                detailed: state.detailed_view,
+                            };
+                        }
+                        if ui
+                            .add(egui::Button::new("Export PDF").fill(p.accent))
+                            .clicked()
+                        {
+                            action = PartiesAction::ExportStatementPdf {
+                                size: PageSize::A4,
+                                only_purchase_sale: state.only_purchase_sale,
+                                detailed: state.detailed_view,
+                            };
                         }
                         if can_write {
                             if party.is_active {
@@ -618,10 +662,24 @@ pub fn show(
                             }
                             _ => {
                                 state.date_error =
-                                    Some("Use valid YYYY-MM-DD dates (From ≤ To).".into());
+                                    Some("Use valid YYYY-MM-DD dates (From <= To).".into());
                             }
                         }
                     }
+                });
+
+                ui.add_space(6.0);
+                // Ledger View Mode: All vs Purchase & Sale Only + Detail toggle
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("View:").size(12.0).color(p.text_muted));
+                    ui.selectable_value(&mut state.only_purchase_sale, false, "All Entries");
+                    ui.selectable_value(
+                        &mut state.only_purchase_sale,
+                        true,
+                        "Purchase & Sale Only",
+                    );
+                    ui.separator();
+                    ui.checkbox(&mut state.detailed_view, "Detailed View (items, charges & notes)");
                 });
 
                 if let Some(ref err) = state.date_error {
@@ -629,6 +687,17 @@ pub fn show(
                 }
 
                 ui.add_space(8.0);
+
+                let filtered_stmt = stmt.filtered(state.only_purchase_sale);
+                let filtered_rows = &filtered_stmt.rows;
+                let mut disp_dr = Decimal::ZERO;
+                let mut disp_cr = Decimal::ZERO;
+                for r in filtered_rows {
+                    if r.status != VoucherStatus::Voided {
+                        disp_dr += r.debit;
+                        disp_cr += r.credit;
+                    }
+                }
 
                 // Statement KPI strip
                 let s_w = ((ui.available_width() - 24.0) / 4.0).max(110.0);
@@ -644,16 +713,24 @@ pub fn show(
                     mini_stat(
                         ui,
                         s_w,
-                        "Period Debit (Dr)",
-                        &format_inr(stmt.total_debit),
+                        if state.only_purchase_sale {
+                            "Pur./Sale Dr"
+                        } else {
+                            "Period Debit (Dr)"
+                        },
+                        &format_inr(disp_dr),
                         p.udhaar,
                         p,
                     );
                     mini_stat(
                         ui,
                         s_w,
-                        "Period Credit (Cr)",
-                        &format_inr(stmt.total_credit),
+                        if state.only_purchase_sale {
+                            "Pur./Sale Cr"
+                        } else {
+                            "Period Credit (Cr)"
+                        },
+                        &format_inr(disp_cr),
                         p.inflow,
                         p,
                     );
@@ -675,14 +752,173 @@ pub fn show(
                 ui.add_space(8.0);
 
                 // Ledger rows
-                if stmt.rows.is_empty() {
+                if filtered_rows.is_empty() {
                     ui.add_space(24.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new("No voucher entries for this party in the selected range.")
-                                .color(p.text_muted),
-                        );
+                        let msg = if state.only_purchase_sale {
+                            "No purchase or sale entries for this party in the selected range."
+                        } else {
+                            "No voucher entries for this party in the selected range."
+                        };
+                        ui.label(RichText::new(msg).color(p.text_muted));
                     });
+                } else if state.detailed_view {
+                    // Detailed card list showing line items, charges, and notes under every entry
+                    egui::ScrollArea::vertical()
+                        .id_salt("party_statement_detailed_scroll")
+                        .show(ui, |ui| {
+                            for row in filtered_rows {
+                                let voided = row.status == VoucherStatus::Voided;
+                                egui::Frame::new()
+                                    .fill(p.bg_subtle)
+                                    .stroke(egui::Stroke::new(0.6, p.border))
+                                    .corner_radius(egui::CornerRadius::same(6))
+                                    .inner_margin(egui::Margin::symmetric(10, 7))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                RichText::new(row.date.format("%d-%m-%Y").to_string())
+                                                    .size(11.5)
+                                                    .color(p.text_muted),
+                                            );
+                                            ui.label(
+                                                RichText::new(&row.voucher_no)
+                                                    .monospace()
+                                                    .strong()
+                                                    .size(11.5),
+                                            );
+                                            let mode_lbl = if let Some(ref td) = row.trade_details {
+                                                td.trade_mode.label()
+                                            } else {
+                                                row.voucher_type.label()
+                                            };
+                                            let title = if voided {
+                                                format!("[VOIDED] {mode_lbl}")
+                                            } else {
+                                                mode_lbl.to_string()
+                                            };
+                                            ui.label(
+                                                RichText::new(title)
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(if voided { p.text_muted } else { p.accent }),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(format_balance_inr(
+                                                            row.running_balance,
+                                                            row.running_side,
+                                                        ))
+                                                        .monospace()
+                                                        .strong()
+                                                        .size(11.5),
+                                                    );
+                                                    if row.credit > Decimal::ZERO {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "Cr {}",
+                                                                format_inr_plain(row.credit)
+                                                            ))
+                                                            .monospace()
+                                                            .color(p.inflow)
+                                                            .size(11.5),
+                                                        );
+                                                    }
+                                                    if row.debit > Decimal::ZERO {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "Dr {}",
+                                                                format_inr_plain(row.debit)
+                                                            ))
+                                                            .monospace()
+                                                            .color(p.udhaar)
+                                                            .size(11.5),
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                        });
+
+                                        let mut meta = format!("Mode: {}", row.payment_mode.label());
+                                        if let Some(ref rf) = row
+                                            .reference_no
+                                            .as_deref()
+                                            .filter(|s| !s.is_empty())
+                                        {
+                                            meta.push_str(&format!("  •  Ref: {rf}"));
+                                        }
+                                        if !row.narration.trim().is_empty() {
+                                            meta.push_str(&format!("  •  {}", row.narration.trim()));
+                                        }
+                                        ui.label(RichText::new(meta).size(11.0).color(p.text_muted));
+
+                                        if let Some(ref td) = row.trade_details {
+                                            for line in &td.lines {
+                                                let lot = line
+                                                    .lot_no
+                                                    .as_deref()
+                                                    .filter(|s| !s.is_empty())
+                                                    .map(|l| format!(" [Lot {l}]"))
+                                                    .unwrap_or_default();
+                                                let wt = if line.net_weight > Decimal::ZERO {
+                                                    format!(" | {} kg", line.net_weight.normalize())
+                                                } else {
+                                                    String::new()
+                                                };
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "  • {}{} — {} pkg{} @ {} = {}",
+                                                        line.commodity_name,
+                                                        lot,
+                                                        line.bags_or_crates,
+                                                        wt,
+                                                        format_inr_plain(line.rate),
+                                                        format_inr(line.amount),
+                                                    ))
+                                                    .monospace()
+                                                    .size(11.0),
+                                                );
+                                            }
+                                            for ch in &td.charges {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "  + {}: {}",
+                                                        ch.label,
+                                                        format_inr(ch.amount)
+                                                    ))
+                                                    .size(11.0)
+                                                    .color(p.text_muted),
+                                                );
+                                            }
+                                            if let Some(ref tn) =
+                                                td.notes.as_deref().filter(|s| !s.trim().is_empty())
+                                            {
+                                                ui.label(
+                                                    RichText::new(format!("  Bill note: {tn}"))
+                                                        .size(11.0)
+                                                        .italics()
+                                                        .color(p.text_muted),
+                                                );
+                                            }
+                                        }
+                                        if !row.notes.trim().is_empty() {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "  Note: {}",
+                                                    row.notes.trim()
+                                                ))
+                                                .size(11.0)
+                                                .italics()
+                                                .color(p.text_muted),
+                                            );
+                                        }
+                                    });
+                                ui.add_space(5.0);
+                            }
+                        });
                 } else {
                     TableBuilder::new(ui)
                         .id_salt("party_statement_table")
@@ -710,7 +946,7 @@ pub fn show(
                             }
                         })
                         .body(|mut body| {
-                            for row in &stmt.rows {
+                            for row in filtered_rows {
                                 let voided = row.status == VoucherStatus::Voided;
                                 body.row(28.0, |mut r| {
                                     r.col(|ui| {
@@ -749,6 +985,9 @@ pub fn show(
                                         }
                                         if !row.narration.trim().is_empty() {
                                             text.push_str(&format!(" — {}", row.narration.trim()));
+                                        }
+                                        if !row.notes.trim().is_empty() {
+                                            text.push_str(&format!(" | Note: {}", row.notes.trim()));
                                         }
                                         if voided {
                                             text = format!("[VOIDED] {text}");

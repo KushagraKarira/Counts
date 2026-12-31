@@ -122,7 +122,7 @@ pub fn show(
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Crates / Box / Bardana").size(22.0).strong());
+                ui.label(RichText::new("Crates & Boxes").size(22.0).strong());
                 if !can_write {
                     ui.label(
                         RichText::new("  •  Read-only (emp)")
@@ -218,9 +218,9 @@ pub fn show(
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let lbl = if state.entry_open {
-                        "▼ Record Crate / Bardana Movement"
+                        "▼ Record Crate & Box Movement"
                     } else {
-                        "▶ Record Crate / Bardana Movement"
+                        "▶ Record Crate & Box Movement"
                     };
                     if ui
                         .selectable_label(false, RichText::new(lbl).strong().size(14.0))
@@ -229,7 +229,7 @@ pub fn show(
                         state.entry_open = !state.entry_open;
                     }
                     ui.label(
-                        RichText::new("F7 Crates / Bardana  •  Updates pending counts immediately")
+                        RichText::new("F7 Crates & Boxes  •  Updates pending counts immediately")
                             .size(11.0)
                             .color(p.text_muted),
                     );
@@ -458,7 +458,7 @@ pub fn show(
                     ui.add_space(28.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new("No crate/bardana balances match this filter.")
+                            RichText::new("No crate or box balances match this filter.")
                                 .color(p.text_muted),
                         );
                     });
@@ -708,7 +708,7 @@ pub fn show(
     // Add Crate Type modal
     if state.type_modal_open {
         let mut open = true;
-        egui::Window::new("Add / Update Crate or Bardana Type")
+        egui::Window::new("Add / Update Crate or Box Type")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)

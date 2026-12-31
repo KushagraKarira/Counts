@@ -36,7 +36,7 @@ pub struct CommodityDayRow {
     pub lot_count: usize,
 }
 
-/// Consolidated End-of-Day Purchase, Sale, Commission, Cash & Bardana summary (`admin` & `root`).
+/// Consolidated End-of-Day Purchase, Sale, Commission, Cash & Crates summary (`admin` & `root`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DayPurchaseSaleSummary {
     // Purchases (Inward)
@@ -333,7 +333,7 @@ mod tests {
             seller_party_id: None,
             seller_name: Some("Ramesh Patil".into()),
             buyer_party_id: None,
-            buyer_name: Some("Kisan Mart".into()),
+            buyer_name: Some("Fresh Mart".into()),
             gross_amount: Decimal::from(28000),
             total_charges: Decimal::from(1960),
             net_amount: Decimal::from(26320),

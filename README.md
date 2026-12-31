@@ -4,17 +4,20 @@ Native cross-platform mandi wholesale accounting application made by **Kushagra 
 
 ## Features & Modules
 
-- **Cashbook / Daybook (`F1`):** Daily receipts (*jama* `F2`), payments (*bhugtan* `F3`), advances/udhaar (`F4`), contra transfers, cash/UPI/bank breakdown, quick **+ Party**, void-with-reason audit trail, thermal slip preview, and A4/A5 PDF export.
-- **Party Khata & Ledgers (`F5`):** Unified farmers (*kisan*), buyers (*kharedar*), suppliers, traders, staff, and bank accounts with opening balances (`Dr`/`Cr`), credit-limit alerts, date-range presets (including Indian FY Apr–Mar), running statements, soft archive/restore, and multi-page A4/A5 PDF statements.
-- **Billing & Auctions (`F6`):** Unified **Commission Agency (*Arhtiya / Patti*)**, **Direct Purchase**, and **Direct Sale** entry with lot/weight/tare/net calculations, fruit quick-picks, configurable charge presets (*arhat* %, mandi tax %, *hamali*, *tulai*, freight), atomic double-entry posting to Party Khata, thermal *parchi* slips, and A4/A5 PDF bills.
-- **Crates / Box / Bardana (`F7`):** Track returnable plastic crates, wooden fruit boxes, cartons, and gunny bags per party (opening, issued, returned, lost/damaged), deposit valuation, one-click **Return** prefill, custom crate types, and multi-page A4/A5 PDF outstanding reports.
-- **MIS Dashboard (`F8`, `admin` & `root` only):** Full tracking of all batches/lots, crate/bardana movements, receivables/payables, voided bills, and user/workstation audit trail across date presets (including Indian FY), with multi-page A4/A5 PDF batch export.
-- **Reports & Day Summary (`F10`, `admin` & `root` only):** All purchases (Direct Purchases + Patti seller commitments) and sales (Direct Sales + Patti buyer bills) for the day, commodity-wise breakdown, agency & direct spreads, cashbook mode recap, crate/bardana totals, 58/80mm thermal **Z-Report**, and multi-page A4/A5 PDF export.
+- **Receipts (`F1`):** View previous receipts across date presets (`Today`, `7 Days`, `This Month`, `This FY`, `All Time`) and add new receipts with party name (or quick **+ Party**), **Bank / Cash** selector, date, narration, notes, reference #, and amount. Includes thermal slip preview, A5 PDF export, and void-with-reason audit trail.
+- **Payments (`F2`):** View previous payments & advances across date presets and add new entries with party name (or quick **+ Party**), **Bank / Cash** selector, date, narration, note, reference #, amount, and optional **Payment / Advance** toggle. Includes thermal slip preview, A5 PDF export, and void-with-reason audit trail.
+- **Purchase (`F3`):** View previous purchase bills and create either a **Single Purchase** (one vendor, multiple fruits, optional charges), a **Bulk Purchase** (spreadsheet grid for multiple fruits and multiple vendors, auto-grouped by vendor into balanced bills on post), or a **Commission Bill**. Includes thermal slip preview, A4/A5 PDF export, and void.
+- **Sale (`F4`):** View previous sale bills and create either a **Single Sale** (one customer, multiple fruits, optional charges), a **Bulk Sale** (spreadsheet grid for multiple fruits and multiple customers, auto-grouped by customer into balanced bills on post), or a **Commission Bill**. Includes thermal slip preview, A4/A5 PDF export, and void.
+- **Journal (`F5`):** View previous manual journal vouchers with expandable Dr/Cr line breakdowns and manually enter balanced multi-line journal entries (`Account`, optional `Party`, `Memo`, `Debit`, `Credit`, `Narration`, `Notes`). Posts only when `Total Dr == Total Cr`.
+- **Ledger (`F6`):** Unified farmers, buyers, vendors, traders, staff, and bank accounts with opening balances (`Dr`/`Cr`), credit-limit alerts, date-range presets (including Indian FY Apr–Mar), **All Entries / Purchase & Sale Only** filter, **Detailed View** toggle (expands items, charges & notes), **Export PDF** (A4/A5), **Print** (system printer or viewer fallback), and **WhatsApp** (saves PDF and opens chat with summary).
+- **Crates & Boxes (`F7`):** Track returnable plastic crates, wooden fruit boxes, cartons, and gunny bags per party (opening, issued, returned, lost/damaged), deposit valuation, one-click **Return** prefill, custom crate types, and multi-page A4/A5 PDF outstanding reports.
+- **MIS Dashboard (`F8`, `admin` & `root` only):** Full tracking of all batches/lots, crate & box movements, receivables/payables, voided bills, and user/workstation audit trail across date presets (including Indian FY), with multi-page A4/A5 PDF batch export.
 - **Staff & Roles (`F9`, `admin` & `root` only):** Role-based access control using Argon2id password hashing and a first-run **Create Root Account** setup (no hardcoded default passwords).
   - `emp`: read-only access (view & print/export PDFs only).
-  - `accountant`: read & write access across Cashbook, Billing, Party Khata, and Crates.
+  - `accountant`: read & write access across Receipts, Payments, Purchase, Sale, Journal, Ledger, and Crates & Boxes.
   - `admin`: read & write + **MIS Dashboard (`F8`)** + **Reports & Day Summary (`F10`)** + manage `emp` and `accountant` accounts only.
-  - `root`: unrestricted control — manages all staff roles, **database pointer** (host/port/db/switch/disconnect), firm parameters (`arhat %`, `mandi tax %`), workstation settings, and updates.
+  - `root`: unrestricted control — manages all staff roles, **database pointer** (host/port/db/switch/disconnect), firm parameters (default commission %, market fee %), workstation settings, and updates.
+- **Reports & Day Summary (`F10`, `admin` & `root` only):** All purchases (Direct + Commission Seller) and sales (Direct + Commission Buyer) for the day, commodity-wise breakdown, commission & direct spreads, cash reconciliation, crate totals, 58/80mm thermal **Z-Report**, and multi-page A4/A5 PDF export.
 - **Auto-Updates:** Checks [GitHub Releases](https://github.com/KushagraKarira/Counts/releases) (`KushagraKarira/Counts`) in the background, verifies `.sha256` checksums, safely replaces the running executable, and prompts to restart. Toggle or trigger manually under **Settings & Updates** (`root` installs updates).
 - **UI & Theme:** Bundled **Inter** font family (Regular, Medium, SemiBold, Bold with native `₹` glyph), responsive aligned layouts, and **Auto (Follow OS) / Light / Dark** appearance syncing live with GNOME Linux and Windows 11.
 - **Exact Accounting:** All monetary math uses `rust_decimal` and PostgreSQL `NUMERIC(14,2)` with strict balanced double-entry postings (`debit = credit`) and an immutable `audit_log` table.
@@ -25,10 +28,11 @@ Native cross-platform mandi wholesale accounting application made by **Kushagra 
 Counts/
 ├── migrations/
 │   ├── 001_initial_schema.sql   # PostgreSQL schema (firms, FY, users, parties, COA, vouchers, trades, audit_log)
-│   ├── 002_crates_bardana.sql   # Crate/box/bardana types and movement ledger
-│   └── 003_staff_roles_mis.sql  # RBAC role CHECK (emp/accountant/admin/root), last_login_at, MIS index
+│   ├── 002_crates_bardana.sql   # Crate/box types and movement ledger
+│   ├── 003_staff_roles_mis.sql  # RBAC role CHECK (emp/accountant/admin/root), last_login_at, MIS index
+│   └── 004_voucher_notes.sql    # Adds vouchers.notes and updates default seeded account/crate names to English
 └── crates/
-    ├── counts-core/             # Exact INR math/formatting, ledger, trade, crate, RBAC/MIS & day summary rules
+    ├── counts-core/             # Exact INR math/formatting, ledger, trade, manual journal, crate, RBAC/MIS & day summary rules
     ├── counts-db/               # Cross-platform AppConfig, Argon2id auth, sqlx PostgreSQL & Preview stores
     ├── counts-print/            # ESC/POS 58/80mm thermal slips & Z-Report + pure-Rust A4/A5 PDF 1.4 generator
     └── counts-app/              # Native eframe/egui desktop UI + GitHub Releases auto-updater
@@ -63,7 +67,7 @@ Download the latest archive from **[GitHub Releases](https://github.com/Kushagra
 ```ini
 [Desktop Entry]
 Name=Counts
-Comment=JJ Fruits Mandi Wholesale Accounting
+Comment=JJ Fruits Wholesale Accounting
 Exec=/home/YOUR_USER/.local/share/counts/counts
 Terminal=false
 Type=Application
@@ -82,7 +86,7 @@ Replace `YOUR_USER` with your Linux username (`echo $USER`).
 
 ### Option B: Try Preview Mode (No Database Needed)
 
-Launch Counts and click **Open Preview Mode** on the startup screen. It loads sample **JJ Fruits** data in memory (Cashbook entries, Party Khata balances with a credit-limit alert, an auction *Patti*, and a direct sale) so you can test the UI, thermal slip previews, and PDF exports immediately. **Changes in Preview Mode are not saved.**
+Launch Counts and click **Open Preview Mode** on the startup screen. It loads sample **JJ Fruits** data in memory (Receipts, Payments, Ledger balances with a credit-limit alert, a Commission Bill, and a direct sale) so you can test the UI, thermal slip previews, PDF exports, printing, and WhatsApp sharing immediately. **Changes in Preview Mode are not saved.**
 
 ---
 
@@ -177,12 +181,12 @@ pg_restore -U counts_user -h 127.0.0.1 -d counts_mandi --clean --if-exists count
 1. When connecting to a fresh PostgreSQL database with no users, create your **`root`** account on the **First-Run Setup** screen *(no default password is used; passwords are stored as Argon2id hashes)*.
    - In **Preview Mode**, use the **Quick Role Switcher (`PREVIEW ONLY`)** to test `root`, `admin`, `accountant`, and `emp`.
 2. Open **Settings & Updates** *(as `root`)*:
-   - Fill in **Firm & Mandi Parameters** (address, city, phone, APMC license, GSTIN, default `arhat %`, default `mandi tax %`) and click **Save Firm Profile**.
-   - Set **Counter / PC Label**, **Thermal Paper** (`58 mm` or `80 mm`), **Dark mode**, and **Auto-check on startup**, then click **Save Workstation Settings**.
+   - Fill in **Firm & Default Parameters** (address, city, phone, license no., GSTIN, default commission %, default market fee %) and click **Save Firm Profile**.
+   - Set **Counter / PC Label**, **Thermal Paper** (`58 mm` or `80 mm`), **Appearance** (`Auto`, `Light`, or `Dark`), and **Auto-check on startup**, then click **Save Workstation Settings**.
 3. Open **Staff & Roles (`F9`)** to create accounts for your team (`emp`, `accountant`, `admin`, or additional `root` users).
-4. Open **Party Khata (`F5`) → + New Party**:
-   - Add regular farmers (*kisan*), buyers (*kharedar*), suppliers, traders, and staff with their opening `Dr`/`Cr` balances and optional credit limits.
-5. Start recording daily **Cashbook (`F1`)** entries and **Billing & Auctions (`F6`)** bills/pattis.
+4. Open **Ledger (`F6`) → + New Party**:
+   - Add regular farmers, buyers, vendors, traders, and staff with their opening `Dr`/`Cr` balances and optional credit limits.
+5. Start recording daily **Receipts (`F1`)**, **Payments (`F2`)**, **Purchase (`F3`)**, **Sale (`F4`)**, and **Journal (`F5`)** entries.
 6. For thermal slips, click **Slip → Save ESC/POS (`.bin`)** to save raw printer bytes (or export **A4/A5 PDF**).
 
 ---
@@ -215,17 +219,16 @@ Release binaries are written to `target/release/counts` (Linux) and `target/rele
 
 | Key | Action |
 | --- | --- |
-| `F1` | Switch to Cashbook / Daybook |
-| `F2` | New Receipt (*Jama*) *(in Cashbook, write roles only)* |
-| `F3` | New Payment (*Bhugtan*) *(in Cashbook, write roles only)* |
-| `F4` | New Advance / Udhaar *(in Cashbook, write roles only)* |
-| `F5` | Switch to Party Khata & Ledgers |
-| `F6` | Switch to Billing & Auctions |
-| `F7` | Switch to Crates / Box / Bardana |
+| `F1` | Switch to Receipts |
+| `F2` | Switch to Payments |
+| `F3` | Switch to Purchase (Single / Bulk / Commission Bill) |
+| `F4` | Switch to Sale (Single / Bulk / Commission Bill) |
+| `F5` | Switch to Journal (Manual Dr/Cr) |
+| `F6` | Switch to Ledger (Filter, Detail, PDF, Print, WhatsApp) |
+| `F7` | Switch to Crates & Boxes |
 | `F8` | Switch to MIS Dashboard *(`admin` & `root` only)* |
 | `F9` | Switch to Staff & Roles *(`admin` & `root` only)* |
 | `F10` | Switch to Reports & Day Summary *(`admin` & `root` only)* |
-| `Enter` | Post entry from Amount or Note field *(in Cashbook)* |
 
 ---
 

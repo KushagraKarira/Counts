@@ -139,9 +139,9 @@ pub fn show(
         );
         kpi_card(
             &mut cols[1],
-            "Patti Gross",
+            "Commission Gross",
             &format_inr(s.commission_gross),
-            &format!("Charges/Arhat: {}", format_inr(s.total_charges_arhat)),
+            &format!("Charges: {}", format_inr(s.total_charges_arhat)),
             p.inflow,
             p,
         );
@@ -182,7 +182,7 @@ pub fn show(
             ),
             (
                 MisSubTab::Crates,
-                format!("Crate / Bardana Log ({})", snap.crate_movements.len()),
+                format!("Crates & Boxes Log ({})", snap.crate_movements.len()),
             ),
             (
                 MisSubTab::AuditTrail,

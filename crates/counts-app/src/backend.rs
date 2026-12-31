@@ -170,6 +170,41 @@ impl DataBackend {
         }
     }
 
+    pub fn load_vouchers_range(
+        &self,
+        types: &[counts_core::VoucherType],
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Result<Vec<Voucher>, DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.load_vouchers_range(types, from_date, to_date))
+            }
+            Self::Preview(mem) => Ok(mem.load_vouchers_range(types, from_date, to_date)),
+        }
+    }
+
+    pub fn post_manual_journal(
+        &mut self,
+        req: counts_core::ManualJournalRequest,
+    ) -> Result<Voucher, DbError> {
+        match self {
+            Self::Postgres { store, rt } => rt.block_on(store.post_manual_journal(req)),
+            Self::Preview(mem) => mem.post_manual_journal(req),
+        }
+    }
+
+    pub fn load_trades_range(
+        &self,
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Result<Vec<Trade>, DbError> {
+        match self {
+            Self::Postgres { store, rt } => rt.block_on(store.load_trades_range(from_date, to_date)),
+            Self::Preview(mem) => Ok(mem.load_trades_range(from_date, to_date)),
+        }
+    }
+
     pub fn load_daybook(&self, date: NaiveDate) -> Result<DaybookSnapshot, DbError> {
         match self {
             Self::Postgres { store, rt } => rt.block_on(store.load_daybook(date)),
@@ -259,13 +294,6 @@ impl DataBackend {
                 rt.block_on(store.set_party_active(party_id, active, actor, workstation))
             }
             Self::Preview(mem) => mem.set_party_active_as(party_id, active, actor, workstation),
-        }
-    }
-
-    pub fn load_trades(&self, date: NaiveDate) -> Result<Vec<Trade>, DbError> {
-        match self {
-            Self::Postgres { store, rt } => rt.block_on(store.load_trades(date)),
-            Self::Preview(mem) => Ok(mem.load_trades(date)),
         }
     }
 

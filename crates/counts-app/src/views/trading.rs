@@ -1,0 +1,1576 @@
+use crate::theme::Palette;
+use chrono::{Datelike, Duration, Local, NaiveDate};
+use counts_core::{
+    ChargeSide, Firm, NewTradeRequest, Party, Trade, TradeCharge, TradeLine, TradeMode,
+    TradeStatus, compute_trade_totals, format_inr, format_inr_plain, parse_amount,
+};
+use counts_print::{PageSize, ThermalWidth, render_trade_text};
+use eframe::egui::{self, RichText};
+use egui_extras::{Column, TableBuilder};
+use rust_decimal::Decimal;
+use std::str::FromStr;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TradeSection {
+    Purchase,
+    Sale,
+}
+
+impl TradeSection {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Purchase => "Purchase",
+            Self::Sale => "Sale",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Self::Purchase => {
+                "Single & bulk purchase entries for multiple fruits and vendors, plus commission bills"
+            }
+            Self::Sale => {
+                "Single & bulk sale entries to multiple customers and fruits, plus commission bills"
+            }
+        }
+    }
+
+    pub fn party_label(self) -> &'static str {
+        match self {
+            Self::Purchase => "Vendor",
+            Self::Sale => "Customer",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryMode {
+    Single,
+    Bulk,
+    Commission,
+}
+
+pub enum TradeViewAction {
+    None,
+    ChangeDateRange { from: NaiveDate, to: NaiveDate },
+    Refresh,
+    PostTrade(NewTradeRequest),
+    PostBulkTrades(Vec<NewTradeRequest>),
+    VoidTrade { trade_id: Uuid, reason: String },
+    SaveThermalEscpos(Trade),
+    SaveTradePdf(Trade, PageSize),
+}
+
+#[derive(Clone)]
+pub struct DraftLine {
+    pub commodity: String,
+    pub lot_no: String,
+    pub bags: String,
+    pub gross_wt: String,
+    pub tare_wt: String,
+    pub rate: String,
+}
+
+impl Default for DraftLine {
+    fn default() -> Self {
+        Self {
+            commodity: String::new(),
+            lot_no: String::new(),
+            bags: "1".into(),
+            gross_wt: String::new(),
+            tare_wt: String::new(),
+            rate: String::new(),
+        }
+    }
+}
+
+impl DraftLine {
+    pub fn to_trade_line(&self) -> TradeLine {
+        let bags = self.bags.trim().parse::<i32>().unwrap_or(0);
+        let gross = parse_dec(&self.gross_wt);
+        let tare = parse_dec(&self.tare_wt);
+        let rate = parse_dec(&self.rate);
+        let lot = if self.lot_no.trim().is_empty() {
+            None
+        } else {
+            Some(self.lot_no.trim().to_string())
+        };
+        TradeLine::compute(
+            self.commodity.trim().to_string(),
+            lot,
+            bags,
+            gross,
+            tare,
+            Decimal::ZERO,
+            rate,
+        )
+    }
+}
+
+#[derive(Clone)]
+pub struct BulkDraftRow {
+    pub party_id: Option<Uuid>,
+    pub commodity: String,
+    pub lot_no: String,
+    pub bags: String,
+    pub gross_wt: String,
+    pub tare_wt: String,
+    pub rate: String,
+    pub notes: String,
+}
+
+impl Default for BulkDraftRow {
+    fn default() -> Self {
+        Self {
+            party_id: None,
+            commodity: String::new(),
+            lot_no: String::new(),
+            bags: "1".into(),
+            gross_wt: String::new(),
+            tare_wt: String::new(),
+            rate: String::new(),
+            notes: String::new(),
+        }
+    }
+}
+
+impl BulkDraftRow {
+    pub fn to_trade_line(&self) -> TradeLine {
+        let bags = self.bags.trim().parse::<i32>().unwrap_or(0);
+        let gross = parse_dec(&self.gross_wt);
+        let tare = parse_dec(&self.tare_wt);
+        let rate = parse_dec(&self.rate);
+        let lot = if self.lot_no.trim().is_empty() {
+            None
+        } else {
+            Some(self.lot_no.trim().to_string())
+        };
+        TradeLine::compute(
+            self.commodity.trim().to_string(),
+            lot,
+            bags,
+            gross,
+            tare,
+            Decimal::ZERO,
+            rate,
+        )
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.party_id.is_none()
+            && self.commodity.trim().is_empty()
+            && self.gross_wt.trim().is_empty()
+            && self.rate.trim().is_empty()
+    }
+}
+
+#[derive(Clone)]
+pub struct DraftCharge {
+    pub label: String,
+    pub side: ChargeSide,
+    pub amount: String,
+}
+
+pub struct TradeSectionState {
+    pub section: TradeSection,
+    pub from_date: NaiveDate,
+    pub to_date: NaiveDate,
+    pub from_text: String,
+    pub to_text: String,
+    pub date_error: Option<String>,
+    pub search: String,
+    pub show_voided: bool,
+
+    // Entry panel
+    pub entry_open: bool,
+    pub entry_mode: EntryMode,
+    pub entry_date_text: String,
+    pub seller_party_id: Option<Uuid>,
+    pub buyer_party_id: Option<Uuid>,
+    pub lines: Vec<DraftLine>,
+    pub charges: Vec<DraftCharge>,
+    pub notes: String,
+
+    // Bulk grid
+    pub bulk_rows: Vec<BulkDraftRow>,
+    pub bulk_notes: String,
+
+    pub form_error: Option<String>,
+    pub preview_trade: Option<Trade>,
+    pub void_target: Option<Trade>,
+    pub void_reason: String,
+}
+
+impl TradeSectionState {
+    pub fn new(section: TradeSection, today: NaiveDate) -> Self {
+        let from = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
+        Self {
+            section,
+            from_date: from,
+            to_date: today,
+            from_text: from.format("%Y-%m-%d").to_string(),
+            to_text: today.format("%Y-%m-%d").to_string(),
+            date_error: None,
+            search: String::new(),
+            show_voided: true,
+            entry_open: true,
+            entry_mode: EntryMode::Single,
+            entry_date_text: today.format("%Y-%m-%d").to_string(),
+            seller_party_id: None,
+            buyer_party_id: None,
+            lines: vec![DraftLine::default()],
+            charges: Vec::new(),
+            notes: String::new(),
+            bulk_rows: vec![
+                BulkDraftRow::default(),
+                BulkDraftRow::default(),
+                BulkDraftRow::default(),
+            ],
+            bulk_notes: String::new(),
+            form_error: None,
+            preview_trade: None,
+            void_target: None,
+            void_reason: String::new(),
+        }
+    }
+
+    pub fn set_dates(&mut self, from: NaiveDate, to: NaiveDate) {
+        self.from_date = from;
+        self.to_date = to;
+        self.from_text = from.format("%Y-%m-%d").to_string();
+        self.to_text = to.format("%Y-%m-%d").to_string();
+        self.date_error = None;
+    }
+
+    pub fn clear_single(&mut self) {
+        self.lines = vec![DraftLine::default()];
+        self.charges.clear();
+        self.notes.clear();
+        self.form_error = None;
+    }
+
+    pub fn clear_bulk(&mut self) {
+        self.bulk_rows = vec![
+            BulkDraftRow::default(),
+            BulkDraftRow::default(),
+            BulkDraftRow::default(),
+        ];
+        self.bulk_notes.clear();
+        self.form_error = None;
+    }
+}
+
+const FRUIT_PRESETS: [&str; 6] = [
+    "Alphonso Mango",
+    "Nashik Grapes",
+    "Shimla Apple",
+    "Banana",
+    "Pomegranate",
+    "Kinnow",
+];
+
+fn parse_dec(raw: &str) -> Decimal {
+    let cleaned = raw.trim().replace(',', "");
+    if cleaned.is_empty() {
+        return Decimal::ZERO;
+    }
+    Decimal::from_str(&cleaned).unwrap_or(Decimal::ZERO)
+}
+
+fn trade_matches_section(t: &Trade, section: TradeSection) -> bool {
+    match section {
+        TradeSection::Purchase => {
+            matches!(t.trade_mode, TradeMode::DirectPurchase | TradeMode::CommissionAgency)
+        }
+        TradeSection::Sale => {
+            matches!(t.trade_mode, TradeMode::DirectSale | TradeMode::CommissionAgency)
+        }
+    }
+}
+
+pub fn show(
+    ui: &mut egui::Ui,
+    firm: &Firm,
+    parties: &[Party],
+    trades: &[Trade],
+    state: &mut TradeSectionState,
+    operator_name: &str,
+    workstation: &str,
+    thermal_width: ThermalWidth,
+    can_write: bool,
+    p: Palette,
+) -> TradeViewAction {
+    if !can_write {
+        state.entry_open = false;
+        state.void_target = None;
+    }
+
+    let mut action = TradeViewAction::None;
+    let section_trades: Vec<&Trade> = trades
+        .iter()
+        .filter(|t| trade_matches_section(t, state.section))
+        .collect();
+
+    // Header
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(state.section.title()).size(22.0).strong());
+                if !can_write {
+                    ui.label(
+                        RichText::new("  •  Read-only (emp)")
+                            .size(12.0)
+                            .strong()
+                            .color(p.udhaar),
+                    );
+                }
+            });
+            ui.label(
+                RichText::new(state.section.subtitle())
+                    .size(12.0)
+                    .color(p.text_muted),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Refresh").clicked() {
+                action = TradeViewAction::Refresh;
+            }
+            if can_write {
+                let lbl = if state.entry_open {
+                    "Hide Form"
+                } else {
+                    match state.section {
+                        TradeSection::Purchase => "+ New Purchase",
+                        TradeSection::Sale => "+ New Sale",
+                    }
+                };
+                if ui
+                    .add(egui::Button::new(RichText::new(lbl).strong()).fill(p.accent))
+                    .clicked()
+                {
+                    state.entry_open = !state.entry_open;
+                }
+            }
+        });
+    });
+
+    ui.add_space(10.0);
+
+    // Date presets
+    let today = Local::now().date_naive();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Period:").size(12.0).color(p.text_muted));
+        if ui.small_button("Today").clicked() {
+            state.set_dates(today, today);
+            action = TradeViewAction::ChangeDateRange { from: today, to: today };
+        }
+        if ui.small_button("7 Days").clicked() {
+            let from = today - Duration::days(6);
+            state.set_dates(from, today);
+            action = TradeViewAction::ChangeDateRange { from, to: today };
+        }
+        if ui.small_button("This Month").clicked() {
+            let from = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
+            state.set_dates(from, today);
+            action = TradeViewAction::ChangeDateRange { from, to: today };
+        }
+        if ui.small_button("This FY").clicked() {
+            let yr = if today.month() >= 4 {
+                today.year()
+            } else {
+                today.year() - 1
+            };
+            let from = NaiveDate::from_ymd_opt(yr, 4, 1).unwrap_or(today);
+            state.set_dates(from, today);
+            action = TradeViewAction::ChangeDateRange { from, to: today };
+        }
+        if ui.small_button("All Time").clicked() {
+            let from = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap_or(today);
+            state.set_dates(from, today);
+            action = TradeViewAction::ChangeDateRange { from, to: today };
+        }
+        ui.separator();
+        ui.add(
+            egui::TextEdit::singleline(&mut state.from_text)
+                .desired_width(88.0)
+                .hint_text("YYYY-MM-DD"),
+        );
+        ui.label("to");
+        ui.add(
+            egui::TextEdit::singleline(&mut state.to_text)
+                .desired_width(88.0)
+                .hint_text("YYYY-MM-DD"),
+        );
+        if ui.small_button("Apply").clicked() {
+            match (
+                NaiveDate::parse_from_str(state.from_text.trim(), "%Y-%m-%d"),
+                NaiveDate::parse_from_str(state.to_text.trim(), "%Y-%m-%d"),
+            ) {
+                (Ok(f), Ok(t)) if f <= t => {
+                    state.from_date = f;
+                    state.to_date = t;
+                    state.date_error = None;
+                    action = TradeViewAction::ChangeDateRange { from: f, to: t };
+                }
+                _ => {
+                    state.date_error = Some("Use valid YYYY-MM-DD dates (From <= To).".into());
+                }
+            }
+        }
+    });
+    if let Some(ref err) = state.date_error {
+        ui.label(RichText::new(err).color(p.outflow).size(11.5));
+    }
+
+    ui.add_space(10.0);
+
+    // KPI Cards
+    let mut posted_count = 0usize;
+    let mut gross_total = Decimal::ZERO;
+    let mut net_total = Decimal::ZERO;
+    let mut total_pkgs = 0i64;
+    for t in &section_trades {
+        if t.status == TradeStatus::Voided {
+            continue;
+        }
+        posted_count += 1;
+        gross_total += t.gross_amount;
+        let totals = t.totals();
+        net_total += match state.section {
+            TradeSection::Purchase => totals.seller_net,
+            TradeSection::Sale => totals.buyer_net,
+        };
+        total_pkgs += t.lines.iter().map(|l| l.bags_or_crates as i64).sum::<i64>();
+    }
+    let accent_color = match state.section {
+        TradeSection::Purchase => p.outflow,
+        TradeSection::Sale => p.inflow,
+    };
+
+    ui.columns(4, |cols| {
+        kpi_card(
+            &mut cols[0],
+            &format!("{} Bills", state.section.title()),
+            &posted_count.to_string(),
+            &format!("{} incl. voided", section_trades.len()),
+            p.text_primary,
+            p,
+        );
+        kpi_card(
+            &mut cols[1],
+            "Gross Value",
+            &format_inr(gross_total),
+            "Before charges / commission",
+            p.accent,
+            p,
+        );
+        kpi_card(
+            &mut cols[2],
+            match state.section {
+                TradeSection::Purchase => "Net Payable",
+                TradeSection::Sale => "Net Receivable",
+            },
+            &format_inr(net_total),
+            "Posted total incl. charges",
+            accent_color,
+            p,
+        );
+        kpi_card(
+            &mut cols[3],
+            "Total Packages",
+            &total_pkgs.to_string(),
+            "Boxes / crates / bags",
+            p.text_primary,
+            p,
+        );
+    });
+
+    ui.add_space(10.0);
+
+    // Entry Card
+    if can_write && state.entry_open {
+        egui::Frame::new()
+            .fill(p.bg_card)
+            .stroke(egui::Stroke::new(1.0, p.border))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let single_lbl = match state.section {
+                        TradeSection::Purchase => "Single Purchase",
+                        TradeSection::Sale => "Single Sale",
+                    };
+                    let bulk_lbl = match state.section {
+                        TradeSection::Purchase => "Bulk Purchase (Multi-Vendor / Fruit)",
+                        TradeSection::Sale => "Bulk Sale (Multi-Customer / Fruit)",
+                    };
+                    ui.selectable_value(&mut state.entry_mode, EntryMode::Single, single_lbl);
+                    ui.selectable_value(&mut state.entry_mode, EntryMode::Bulk, bulk_lbl);
+                    ui.selectable_value(
+                        &mut state.entry_mode,
+                        EntryMode::Commission,
+                        "Commission Bill",
+                    );
+
+                    ui.separator();
+                    ui.label(RichText::new("Date:").size(11.5).color(p.text_muted));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.entry_date_text)
+                            .desired_width(100.0)
+                            .hint_text("YYYY-MM-DD"),
+                    );
+                });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                match state.entry_mode {
+                    EntryMode::Single | EntryMode::Commission => {
+                        if let Some(req) = show_single_form(
+                            ui,
+                            firm,
+                            parties,
+                            state,
+                            operator_name,
+                            workstation,
+                            p,
+                        ) {
+                            action = TradeViewAction::PostTrade(req);
+                        }
+                    }
+                    EntryMode::Bulk => {
+                        if let Some(reqs) = show_bulk_form(
+                            ui,
+                            parties,
+                            state,
+                            operator_name,
+                            workstation,
+                            p,
+                        ) {
+                            action = TradeViewAction::PostBulkTrades(reqs);
+                        }
+                    }
+                }
+
+                if let Some(ref err) = state.form_error {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(err).color(p.outflow).size(12.0));
+                }
+            });
+
+        ui.add_space(10.0);
+    }
+
+    // Filter bar for previous bills
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("Previous {} Bills", state.section.title()))
+                .size(14.5)
+                .strong(),
+        );
+        ui.add_space(12.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut state.search)
+                .desired_width(240.0)
+                .hint_text("Search bill #, party, fruit, notes..."),
+        );
+        ui.checkbox(&mut state.show_voided, "Show voided");
+    });
+
+    ui.add_space(6.0);
+
+    // Previous trades table
+    let q = state.search.trim().to_lowercase();
+    let rows: Vec<&Trade> = section_trades
+        .into_iter()
+        .filter(|t| state.show_voided || t.status == TradeStatus::Posted)
+        .filter(|t| {
+            if q.is_empty() {
+                return true;
+            }
+            t.display_number().to_lowercase().contains(&q)
+                || t.seller_name
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q)
+                || t.buyer_name
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q)
+                || t.notes
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q)
+                || t.lines
+                    .iter()
+                    .any(|l| l.commodity_name.to_lowercase().contains(&q))
+        })
+        .collect();
+
+    egui::Frame::new()
+        .fill(p.bg_card)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            if rows.is_empty() {
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "No {} bills recorded in this date range.",
+                            state.section.title().to_lowercase()
+                        ))
+                        .color(p.text_muted),
+                    );
+                });
+                ui.add_space(24.0);
+                return;
+            }
+
+            TableBuilder::new(ui)
+                .id_salt(("trades_table", state.section as u8))
+                .striped(true)
+                .resizable(true)
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .column(Column::initial(84.0).at_least(76.0)) // Date
+                .column(Column::initial(82.0).at_least(72.0)) // Bill #
+                .column(Column::initial(84.0).at_least(68.0)) // Type
+                .column(Column::initial(155.0).at_least(115.0)) // Party
+                .column(Column::remainder().at_least(150.0)) // Fruits & Notes
+                .column(Column::initial(104.0).at_least(86.0)) // Net Amount
+                .column(Column::initial(166.0).at_least(148.0)) // Actions
+                .header(24.0, |mut header| {
+                    for lbl in [
+                        "Date",
+                        "Bill No.",
+                        "Type",
+                        match state.section {
+                            TradeSection::Purchase => "Vendor / Pair",
+                            TradeSection::Sale => "Customer / Pair",
+                        },
+                        "Items / Notes",
+                        "Net (₹)",
+                        "Actions",
+                    ] {
+                        header.col(|ui| {
+                            ui.label(RichText::new(lbl).strong().size(11.5));
+                        });
+                    }
+                })
+                .body(|mut body| {
+                    for t in rows {
+                        let voided = t.status == TradeStatus::Voided;
+                        let totals = t.totals();
+                        let net = match state.section {
+                            TradeSection::Purchase => totals.seller_net,
+                            TradeSection::Sale => totals.buyer_net,
+                        };
+                        body.row(30.0, |mut r| {
+                            r.col(|ui| {
+                                let rt = RichText::new(t.trade_date.format("%d-%m-%Y").to_string())
+                                    .size(11.5);
+                                ui.label(if voided {
+                                    rt.color(p.text_muted).strikethrough()
+                                } else {
+                                    rt
+                                });
+                            });
+                            r.col(|ui| {
+                                let rt = RichText::new(t.display_number()).monospace().size(11.5);
+                                ui.label(if voided {
+                                    rt.color(p.text_muted).strikethrough()
+                                } else {
+                                    rt
+                                });
+                            });
+                            r.col(|ui| {
+                                ui.label(
+                                    RichText::new(t.trade_mode.short_label())
+                                        .size(11.5)
+                                        .color(if voided { p.text_muted } else { p.accent }),
+                                );
+                            });
+                            r.col(|ui| {
+                                let party_txt = match t.trade_mode {
+                                    TradeMode::CommissionAgency => format!(
+                                        "{} -> {}",
+                                        t.seller_name.as_deref().unwrap_or("-"),
+                                        t.buyer_name.as_deref().unwrap_or("-")
+                                    ),
+                                    TradeMode::DirectPurchase => {
+                                        t.seller_name.as_deref().unwrap_or("-").to_string()
+                                    }
+                                    TradeMode::DirectSale => {
+                                        t.buyer_name.as_deref().unwrap_or("-").to_string()
+                                    }
+                                };
+                                ui.label(
+                                    RichText::new(party_txt)
+                                        .size(11.5)
+                                        .color(if voided { p.text_muted } else { p.text_primary }),
+                                );
+                            });
+                            r.col(|ui| {
+                                let mut summary = t
+                                    .lines
+                                    .iter()
+                                    .map(|l| format!("{} ({})", l.commodity_name, l.bags_or_crates))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                if let Some(ref nt) =
+                                    t.notes.as_deref().filter(|s| !s.trim().is_empty())
+                                {
+                                    summary.push_str(&format!("  |  {nt}"));
+                                }
+                                if voided {
+                                    summary = format!("[VOIDED] {summary}");
+                                }
+                                ui.label(RichText::new(summary).size(11.5).color(p.text_muted));
+                            });
+                            r.col(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let rt = RichText::new(format_inr_plain(net))
+                                            .monospace()
+                                            .strong()
+                                            .color(if voided {
+                                                p.text_muted
+                                            } else {
+                                                accent_color
+                                            });
+                                        ui.label(if voided { rt.strikethrough() } else { rt });
+                                    },
+                                );
+                            });
+                            r.col(|ui| {
+                                ui.horizontal(|ui| {
+                                    if ui.small_button("Slip").clicked() {
+                                        state.preview_trade = Some(t.clone());
+                                    }
+                                    if ui.small_button("A5").clicked() {
+                                        action =
+                                            TradeViewAction::SaveTradePdf(t.clone(), PageSize::A5);
+                                    }
+                                    if ui.small_button("A4").clicked() {
+                                        action =
+                                            TradeViewAction::SaveTradePdf(t.clone(), PageSize::A4);
+                                    }
+                                    if can_write && !voided && ui.small_button("Void").clicked() {
+                                        state.void_target = Some(t.clone());
+                                        state.void_reason.clear();
+                                    }
+                                });
+                            });
+                        });
+                    }
+                });
+        });
+
+    // Thermal Slip Modal
+    if let Some(target) = state.preview_trade.clone() {
+        let mut open = true;
+        egui::Window::new(format!("Thermal Slip — {}", target.display_number()))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(440.0)
+            .show(ui.ctx(), |ui| {
+                let text = render_trade_text(firm, &target, thermal_width);
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut text.as_str())
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Save ESC/POS").clicked() {
+                        action = TradeViewAction::SaveThermalEscpos(target.clone());
+                    }
+                    if ui.button("A5 PDF").clicked() {
+                        action = TradeViewAction::SaveTradePdf(target.clone(), PageSize::A5);
+                    }
+                    if ui.button("A4 PDF").clicked() {
+                        action = TradeViewAction::SaveTradePdf(target.clone(), PageSize::A4);
+                    }
+                    if ui.button("Close").clicked() {
+                        state.preview_trade = None;
+                    }
+                });
+            });
+        if !open {
+            state.preview_trade = None;
+        }
+    }
+
+    // Void Modal
+    if let Some(target) = state.void_target.clone() {
+        let mut open = true;
+        egui::Window::new(format!("Void {}", target.display_number()))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                ui.label(format!(
+                    "Voiding {} reverses its linked ledger journal.",
+                    target.display_number()
+                ));
+                ui.add_space(6.0);
+                ui.label("Reason *");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.void_reason)
+                        .desired_width(300.0)
+                        .hint_text("e.g. Cancelled deal or wrong rate"),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new("Confirm Void").fill(p.outflow))
+                        .clicked()
+                    {
+                        let reason = state.void_reason.trim();
+                        if !reason.is_empty() {
+                            action = TradeViewAction::VoidTrade {
+                                trade_id: target.id,
+                                reason: reason.to_string(),
+                            };
+                            state.void_target = None;
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        state.void_target = None;
+                    }
+                });
+            });
+        if !open {
+            state.void_target = None;
+        }
+    }
+
+    action
+}
+
+fn show_single_form(
+    ui: &mut egui::Ui,
+    firm: &Firm,
+    parties: &[Party],
+    state: &mut TradeSectionState,
+    operator_name: &str,
+    workstation: &str,
+    p: Palette,
+) -> Option<NewTradeRequest> {
+    let trade_mode = match (state.section, state.entry_mode) {
+        (_, EntryMode::Commission) => TradeMode::CommissionAgency,
+        (TradeSection::Purchase, _) => TradeMode::DirectPurchase,
+        (TradeSection::Sale, _) => TradeMode::DirectSale,
+    };
+
+    // Party selectors
+    ui.horizontal_wrapped(|ui| {
+        if matches!(trade_mode, TradeMode::DirectPurchase | TradeMode::CommissionAgency) {
+            ui.label(RichText::new("Vendor / Seller *").size(12.0));
+            let lbl = state
+                .seller_party_id
+                .and_then(|id| parties.iter().find(|pt| pt.id == id))
+                .map(|pt| pt.name.as_str())
+                .unwrap_or("Select vendor...");
+            egui::ComboBox::from_id_salt(("single_seller", state.section as u8))
+                .width(210.0)
+                .selected_text(lbl)
+                .show_ui(ui, |ui| {
+                    for pt in parties.iter().filter(|pt| pt.is_active) {
+                        ui.selectable_value(
+                            &mut state.seller_party_id,
+                            Some(pt.id),
+                            format!("{} ({})", pt.name, pt.party_type.label()),
+                        );
+                    }
+                });
+        }
+        if matches!(trade_mode, TradeMode::DirectSale | TradeMode::CommissionAgency) {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Customer / Buyer *").size(12.0));
+            let lbl = state
+                .buyer_party_id
+                .and_then(|id| parties.iter().find(|pt| pt.id == id))
+                .map(|pt| pt.name.as_str())
+                .unwrap_or("Select customer...");
+            egui::ComboBox::from_id_salt(("single_buyer", state.section as u8))
+                .width(210.0)
+                .selected_text(lbl)
+                .show_ui(ui, |ui| {
+                    for pt in parties.iter().filter(|pt| pt.is_active) {
+                        ui.selectable_value(
+                            &mut state.buyer_party_id,
+                            Some(pt.id),
+                            format!("{} ({})", pt.name, pt.party_type.label()),
+                        );
+                    }
+                });
+        }
+    });
+
+    ui.add_space(8.0);
+
+    // Quick fruit preset chips
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Quick fruit:").size(11.0).color(p.text_muted));
+        for fruit in FRUIT_PRESETS {
+            if ui.small_button(fruit).clicked() {
+                if let Some(last) = state.lines.last_mut()
+                    && last.commodity.trim().is_empty()
+                {
+                    last.commodity = fruit.into();
+                } else {
+                    state.lines.push(DraftLine {
+                        commodity: fruit.into(),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    });
+
+    ui.add_space(6.0);
+
+    // Fruit line items grid
+    let mut remove_line = None;
+    egui::Grid::new(("single_trade_lines", state.section as u8))
+        .num_columns(9)
+        .spacing([6.0, 5.0])
+        .show(ui, |ui| {
+            for h in [
+                "Fruit / Commodity *",
+                "Lot",
+                "Qty",
+                "Gross (kg)",
+                "Tare (kg)",
+                "Net (kg)",
+                "Rate (₹)",
+                "Amount (₹)",
+                "",
+            ] {
+                ui.label(RichText::new(h).size(11.0).strong().color(p.text_muted));
+            }
+            ui.end_row();
+
+            let line_count = state.lines.len();
+            for (idx, line) in state.lines.iter_mut().enumerate() {
+                let computed = line.to_trade_line();
+                ui.add(
+                    egui::TextEdit::singleline(&mut line.commodity)
+                        .desired_width(155.0)
+                        .hint_text("e.g. Alphonso Mango"),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut line.lot_no)
+                        .desired_width(64.0)
+                        .hint_text("L-01"),
+                );
+                ui.add(egui::TextEdit::singleline(&mut line.bags).desired_width(48.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut line.gross_wt)
+                        .desired_width(72.0)
+                        .hint_text("0"),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut line.tare_wt)
+                        .desired_width(64.0)
+                        .hint_text("0"),
+                );
+                ui.label(
+                    RichText::new(format!("{}", computed.net_weight.normalize()))
+                        .monospace()
+                        .size(11.5)
+                        .color(p.text_muted),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut line.rate)
+                        .desired_width(76.0)
+                        .hint_text("0.00"),
+                );
+                ui.label(
+                    RichText::new(format_inr_plain(computed.amount))
+                        .monospace()
+                        .strong()
+                        .size(11.5),
+                );
+                if line_count > 1 && ui.small_button("X").clicked() {
+                    remove_line = Some(idx);
+                } else {
+                    ui.label("");
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(i) = remove_line {
+        state.lines.remove(i);
+    }
+
+    ui.horizontal(|ui| {
+        if ui.small_button("+ Add Fruit Line").clicked() {
+            state.lines.push(DraftLine::default());
+        }
+        if ui.small_button("+ Add Charge").clicked() {
+            let side = match trade_mode {
+                TradeMode::DirectPurchase | TradeMode::CommissionAgency => {
+                    ChargeSide::DeductFromSeller
+                }
+                TradeMode::DirectSale => ChargeSide::AddToBuyer,
+            };
+            state.charges.push(DraftCharge {
+                label: "Loading Charges".into(),
+                side,
+                amount: "0".into(),
+            });
+        }
+        let gross: Decimal = state.lines.iter().map(|l| l.to_trade_line().amount).sum();
+        if trade_mode == TradeMode::CommissionAgency
+            && ui.small_button("Auto Commission & Tax").clicked()
+            && gross > Decimal::ZERO
+        {
+            state.charges.clear();
+            if firm.default_arhat_pct > Decimal::ZERO {
+                let amt = (gross * firm.default_arhat_pct / Decimal::from(100)).round_dp(2);
+                state.charges.push(DraftCharge {
+                    label: format!("Commission ({}%)", firm.default_arhat_pct.normalize()),
+                    side: ChargeSide::DeductFromSeller,
+                    amount: format!("{amt:.2}"),
+                });
+            }
+            if firm.default_mandi_tax_pct > Decimal::ZERO {
+                let amt = (gross * firm.default_mandi_tax_pct / Decimal::from(100)).round_dp(2);
+                state.charges.push(DraftCharge {
+                    label: format!("Market Fee ({}%)", firm.default_mandi_tax_pct.normalize()),
+                    side: ChargeSide::AddToBuyer,
+                    amount: format!("{amt:.2}"),
+                });
+            }
+        }
+    });
+
+    // Optional charges list
+    let mut remove_charge = None;
+    for (idx, ch) in state.charges.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut ch.label).desired_width(170.0));
+            egui::ComboBox::from_id_salt(("charge_side", state.section as u8, idx))
+                .width(150.0)
+                .selected_text(charge_side_label(ch.side))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut ch.side,
+                        ChargeSide::DeductFromSeller,
+                        charge_side_label(ChargeSide::DeductFromSeller),
+                    );
+                    ui.selectable_value(
+                        &mut ch.side,
+                        ChargeSide::AddToBuyer,
+                        charge_side_label(ChargeSide::AddToBuyer),
+                    );
+                    ui.selectable_value(
+                        &mut ch.side,
+                        ChargeSide::FirmExpense,
+                        charge_side_label(ChargeSide::FirmExpense),
+                    );
+                });
+            ui.add(egui::TextEdit::singleline(&mut ch.amount).desired_width(90.0));
+            if ui.small_button("X").clicked() {
+                remove_charge = Some(idx);
+            }
+        });
+    }
+    if let Some(i) = remove_charge {
+        state.charges.remove(i);
+    }
+
+    ui.add_space(6.0);
+
+    let computed_lines: Vec<TradeLine> = state.lines.iter().map(DraftLine::to_trade_line).collect();
+    let computed_charges: Vec<TradeCharge> = state
+        .charges
+        .iter()
+        .filter_map(|c| {
+            let amt = parse_amount(&c.amount).ok().unwrap_or(Decimal::ZERO);
+            if amt > Decimal::ZERO && !c.label.trim().is_empty() {
+                Some(TradeCharge {
+                    label: c.label.trim().to_string(),
+                    side: c.side,
+                    amount: amt,
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    let totals = compute_trade_totals(trade_mode, &computed_lines, &computed_charges);
+    let mut posted: Option<NewTradeRequest> = None;
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Notes:").size(11.5).color(p.text_muted));
+        ui.add(
+            egui::TextEdit::singleline(&mut state.notes)
+                .desired_width(280.0)
+                .hint_text("Optional bill notes / vehicle no."),
+        );
+        ui.separator();
+        ui.label(
+            RichText::new(format!("Gross: {}", format_inr(totals.gross_amount)))
+                .monospace()
+                .size(12.0),
+        );
+        let net_txt = match trade_mode {
+            TradeMode::DirectPurchase => {
+                format!("Vendor Net: {}", format_inr(totals.seller_net))
+            }
+            TradeMode::DirectSale => {
+                format!("Customer Net: {}", format_inr(totals.buyer_net))
+            }
+            TradeMode::CommissionAgency => format!(
+                "Seller: {}  |  Buyer: {}",
+                format_inr(totals.seller_net),
+                format_inr(totals.buyer_net)
+            ),
+        };
+        ui.label(RichText::new(net_txt).monospace().strong().color(p.accent));
+
+        let post_lbl = match trade_mode {
+            TradeMode::DirectPurchase => "Post Purchase",
+            TradeMode::DirectSale => "Post Sale",
+            TradeMode::CommissionAgency => "Post Commission Bill",
+        };
+        if ui
+            .add(
+                egui::Button::new(RichText::new(post_lbl).strong())
+                    .fill(p.accent)
+                    .min_size(egui::vec2(130.0, 26.0)),
+            )
+            .clicked()
+        {
+            match validate_single_trade(
+                trade_mode,
+                state,
+                parties,
+                computed_lines,
+                computed_charges,
+                operator_name,
+                workstation,
+            ) {
+                Ok(req) => {
+                    state.form_error = None;
+                    posted = Some(req);
+                }
+                Err(err) => state.form_error = Some(err),
+            }
+        }
+        if ui.button("Clear").clicked() {
+            state.clear_single();
+        }
+    });
+
+    posted
+}
+
+fn show_bulk_form(
+    ui: &mut egui::Ui,
+    parties: &[Party],
+    state: &mut TradeSectionState,
+    operator_name: &str,
+    workstation: &str,
+    p: Palette,
+) -> Option<Vec<NewTradeRequest>> {
+    let party_col = state.section.party_label();
+    ui.label(
+        RichText::new(format!(
+            "Add multiple fruits and {party_col}s in one grid. Rows for the same {party_col} are grouped into one balanced bill automatically."
+        ))
+        .size(11.5)
+        .color(p.text_muted),
+    );
+    ui.add_space(6.0);
+
+    let mut remove_idx = None;
+    let mut dup_idx = None;
+    let mut grand_total = Decimal::ZERO;
+    let mut active_rows = 0usize;
+
+    egui::ScrollArea::horizontal().show(ui, |ui| {
+        egui::Grid::new(("bulk_trade_grid", state.section as u8))
+            .num_columns(11)
+            .spacing([5.0, 5.0])
+            .show(ui, |ui| {
+                for h in [
+                    "#",
+                    party_col,
+                    "Fruit / Commodity *",
+                    "Lot",
+                    "Qty",
+                    "Gross (kg)",
+                    "Tare (kg)",
+                    "Net",
+                    "Rate (₹)",
+                    "Amount (₹)",
+                    "",
+                ] {
+                    ui.label(RichText::new(h).size(11.0).strong().color(p.text_muted));
+                }
+                ui.end_row();
+
+                let row_count = state.bulk_rows.len();
+                for (idx, row) in state.bulk_rows.iter_mut().enumerate() {
+                    let computed = row.to_trade_line();
+                    if !row.is_empty() {
+                        active_rows += 1;
+                        grand_total += computed.amount;
+                    }
+                    ui.label(RichText::new(format!("{}", idx + 1)).size(11.0).color(p.text_muted));
+
+                    let sel_name = row
+                        .party_id
+                        .and_then(|id| parties.iter().find(|pt| pt.id == id))
+                        .map(|pt| pt.name.as_str())
+                        .unwrap_or("Select...");
+                    egui::ComboBox::from_id_salt(("bulk_party", state.section as u8, idx))
+                        .width(145.0)
+                        .selected_text(sel_name)
+                        .show_ui(ui, |ui| {
+                            for pt in parties.iter().filter(|pt| pt.is_active) {
+                                ui.selectable_value(&mut row.party_id, Some(pt.id), &pt.name);
+                            }
+                        });
+
+                    ui.add(
+                        egui::TextEdit::singleline(&mut row.commodity)
+                            .desired_width(135.0)
+                            .hint_text("Fruit name"),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut row.lot_no)
+                            .desired_width(52.0)
+                            .hint_text("Lot"),
+                    );
+                    ui.add(egui::TextEdit::singleline(&mut row.bags).desired_width(42.0));
+                    ui.add(egui::TextEdit::singleline(&mut row.gross_wt).desired_width(60.0));
+                    ui.add(egui::TextEdit::singleline(&mut row.tare_wt).desired_width(54.0));
+                    ui.label(
+                        RichText::new(format!("{}", computed.net_weight.normalize()))
+                            .monospace()
+                            .size(11.0)
+                            .color(p.text_muted),
+                    );
+                    ui.add(egui::TextEdit::singleline(&mut row.rate).desired_width(64.0));
+                    ui.label(
+                        RichText::new(format_inr_plain(computed.amount))
+                            .monospace()
+                            .strong()
+                            .size(11.0),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Dup").clicked() {
+                            dup_idx = Some(idx);
+                        }
+                        if row_count > 1 && ui.small_button("X").clicked() {
+                            remove_idx = Some(idx);
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+    });
+
+    if let Some(i) = dup_idx {
+        let cloned = state.bulk_rows[i].clone();
+        state.bulk_rows.insert(i + 1, cloned);
+    } else if let Some(i) = remove_idx {
+        state.bulk_rows.remove(i);
+    }
+
+    let mut posted: Option<Vec<NewTradeRequest>> = None;
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.small_button("+ Add Row").clicked() {
+            state.bulk_rows.push(BulkDraftRow::default());
+        }
+        if ui.small_button("+ 5 Rows").clicked() {
+            for _ in 0..5 {
+                state.bulk_rows.push(BulkDraftRow::default());
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("Batch Notes:").size(11.5).color(p.text_muted));
+        ui.add(
+            egui::TextEdit::singleline(&mut state.bulk_notes)
+                .desired_width(220.0)
+                .hint_text("Applied to posted bills"),
+        );
+        ui.separator();
+        ui.label(
+            RichText::new(format!(
+                "{active_rows} row(s)  •  Total: {}",
+                format_inr(grand_total)
+            ))
+            .monospace()
+            .strong()
+            .color(p.accent),
+        );
+
+        let btn_lbl = match state.section {
+            TradeSection::Purchase => "Post Bulk Purchases",
+            TradeSection::Sale => "Post Bulk Sales",
+        };
+        if ui
+            .add(
+                egui::Button::new(RichText::new(btn_lbl).strong())
+                    .fill(p.accent)
+                    .min_size(egui::vec2(145.0, 26.0)),
+            )
+            .clicked()
+        {
+            match build_bulk_requests(state, parties, operator_name, workstation) {
+                Ok(reqs) => {
+                    state.form_error = None;
+                    posted = Some(reqs);
+                }
+                Err(err) => state.form_error = Some(err),
+            }
+        }
+        if ui.button("Clear Grid").clicked() {
+            state.clear_bulk();
+        }
+    });
+
+    posted
+}
+
+fn validate_single_trade(
+    trade_mode: TradeMode,
+    state: &TradeSectionState,
+    parties: &[Party],
+    lines: Vec<TradeLine>,
+    charges: Vec<TradeCharge>,
+    operator_name: &str,
+    workstation: &str,
+) -> Result<NewTradeRequest, String> {
+    let trade_date = NaiveDate::parse_from_str(state.entry_date_text.trim(), "%Y-%m-%d")
+        .map_err(|_| "Enter a valid date in YYYY-MM-DD format.".to_string())?;
+
+    let valid_lines: Vec<TradeLine> = lines
+        .into_iter()
+        .filter(|l| !l.commodity_name.trim().is_empty() && l.amount > Decimal::ZERO)
+        .collect();
+    if valid_lines.is_empty() {
+        return Err("Add at least one fruit line with commodity name, weight/qty, and rate.".into());
+    }
+
+    let seller_name = state
+        .seller_party_id
+        .and_then(|id| parties.iter().find(|pt| pt.id == id))
+        .map(|pt| pt.name.clone());
+    let buyer_name = state
+        .buyer_party_id
+        .and_then(|id| parties.iter().find(|pt| pt.id == id))
+        .map(|pt| pt.name.clone());
+
+    match trade_mode {
+        TradeMode::DirectPurchase => {
+            if state.seller_party_id.is_none() {
+                return Err("Select a Vendor for Direct Purchase.".into());
+            }
+        }
+        TradeMode::DirectSale => {
+            if state.buyer_party_id.is_none() {
+                return Err("Select a Customer for Direct Sale.".into());
+            }
+        }
+        TradeMode::CommissionAgency => {
+            if state.seller_party_id.is_none() || state.buyer_party_id.is_none() {
+                return Err("Select both Vendor and Customer for a Commission Bill.".into());
+            }
+        }
+    }
+
+    let notes = {
+        let t = state.notes.trim();
+        if t.is_empty() { None } else { Some(t.to_string()) }
+    };
+
+    Ok(NewTradeRequest {
+        trade_date,
+        trade_mode,
+        seller_party_id: if trade_mode == TradeMode::DirectSale {
+            None
+        } else {
+            state.seller_party_id
+        },
+        seller_name: if trade_mode == TradeMode::DirectSale {
+            None
+        } else {
+            seller_name
+        },
+        buyer_party_id: if trade_mode == TradeMode::DirectPurchase {
+            None
+        } else {
+            state.buyer_party_id
+        },
+        buyer_name: if trade_mode == TradeMode::DirectPurchase {
+            None
+        } else {
+            buyer_name
+        },
+        lines: valid_lines,
+        charges,
+        notes,
+        created_by: operator_name.to_string(),
+        workstation: Some(workstation.to_string()),
+    })
+}
+
+fn build_bulk_requests(
+    state: &TradeSectionState,
+    parties: &[Party],
+    operator_name: &str,
+    workstation: &str,
+) -> Result<Vec<NewTradeRequest>, String> {
+    let trade_date = NaiveDate::parse_from_str(state.entry_date_text.trim(), "%Y-%m-%d")
+        .map_err(|_| "Enter a valid date in YYYY-MM-DD format.".to_string())?;
+
+    // Group non-empty rows by party_id while preserving insertion order.
+    let mut order: Vec<Uuid> = Vec::new();
+    let mut grouped: std::collections::HashMap<Uuid, Vec<(TradeLine, String)>> =
+        std::collections::HashMap::new();
+
+    for (idx, row) in state.bulk_rows.iter().enumerate() {
+        if row.is_empty() {
+            continue;
+        }
+        let party_id = row.party_id.ok_or_else(|| {
+            format!(
+                "Row {}: select a {}.",
+                idx + 1,
+                state.section.party_label()
+            )
+        })?;
+        let line = row.to_trade_line();
+        if line.commodity_name.trim().is_empty() {
+            return Err(format!("Row {}: enter a fruit / commodity name.", idx + 1));
+        }
+        if line.amount <= Decimal::ZERO {
+            return Err(format!(
+                "Row {}: amount must be greater than zero (check qty/weight and rate).",
+                idx + 1
+            ));
+        }
+        if !grouped.contains_key(&party_id) {
+            order.push(party_id);
+        }
+        grouped
+            .entry(party_id)
+            .or_default()
+            .push((line, row.notes.trim().to_string()));
+    }
+
+    if order.is_empty() {
+        return Err("Enter at least one valid row in the bulk grid.".into());
+    }
+
+    let trade_mode = match state.section {
+        TradeSection::Purchase => TradeMode::DirectPurchase,
+        TradeSection::Sale => TradeMode::DirectSale,
+    };
+
+    let mut reqs = Vec::with_capacity(order.len());
+    for party_id in order {
+        let party_name = parties
+            .iter()
+            .find(|pt| pt.id == party_id)
+            .map(|pt| pt.name.clone());
+        let items = grouped.remove(&party_id).unwrap_or_default();
+        let mut lines = Vec::with_capacity(items.len());
+        let mut notes_parts = Vec::new();
+        if !state.bulk_notes.trim().is_empty() {
+            notes_parts.push(state.bulk_notes.trim().to_string());
+        }
+        for (line, row_note) in items {
+            if !row_note.is_empty() && !notes_parts.contains(&row_note) {
+                notes_parts.push(row_note);
+            }
+            lines.push(line);
+        }
+        let notes = if notes_parts.is_empty() {
+            None
+        } else {
+            Some(notes_parts.join(" | "))
+        };
+        reqs.push(NewTradeRequest {
+            trade_date,
+            trade_mode,
+            seller_party_id: if trade_mode == TradeMode::DirectPurchase {
+                Some(party_id)
+            } else {
+                None
+            },
+            seller_name: if trade_mode == TradeMode::DirectPurchase {
+                party_name.clone()
+            } else {
+                None
+            },
+            buyer_party_id: if trade_mode == TradeMode::DirectSale {
+                Some(party_id)
+            } else {
+                None
+            },
+            buyer_name: if trade_mode == TradeMode::DirectSale {
+                party_name
+            } else {
+                None
+            },
+            lines,
+            charges: Vec::new(),
+            notes,
+            created_by: operator_name.to_string(),
+            workstation: Some(workstation.to_string()),
+        });
+    }
+
+    Ok(reqs)
+}
+
+fn charge_side_label(side: ChargeSide) -> &'static str {
+    match side {
+        ChargeSide::DeductFromSeller => "Deduct from Vendor",
+        ChargeSide::AddToBuyer => "Add to Customer",
+        ChargeSide::FirmExpense => "Firm Expense",
+    }
+}
+
+fn kpi_card(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &str,
+    sub: &str,
+    color: egui::Color32,
+    p: Palette,
+) {
+    egui::Frame::new()
+        .fill(p.bg_card)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.set_min_height(66.0);
+            ui.label(RichText::new(label).size(11.5).color(p.text_muted));
+            ui.label(RichText::new(value).size(19.0).strong().color(color));
+            ui.label(RichText::new(sub).size(11.0).color(p.text_muted));
+        });
+}

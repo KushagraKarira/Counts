@@ -202,7 +202,7 @@ pub fn render_voucher_escpos(firm: &Firm, voucher: &Voucher, width: ThermalWidth
     out
 }
 
-/// Renders an ASCII-safe thermal parchi / patti / invoice preview for 58mm or 80mm printers.
+/// Renders an ASCII-safe thermal slip / commission bill / invoice preview for 58mm or 80mm printers.
 pub fn render_trade_text(firm: &Firm, trade: &Trade, width: ThermalWidth) -> String {
     let cols = width.columns();
     let sep = "-".repeat(cols);
@@ -324,7 +324,7 @@ pub fn render_trade_text(firm: &Firm, trade: &Trade, width: ThermalWidth) -> Str
     lines.join("\n")
 }
 
-/// Renders raw ESC/POS bytes for a mandi patti / invoice / purchase bill.
+/// Renders raw ESC/POS bytes for a commission bill / invoice / purchase bill.
 pub fn render_trade_escpos(firm: &Firm, trade: &Trade, width: ThermalWidth) -> Vec<u8> {
     let text = render_trade_text(firm, trade, width);
     let mut out = Vec::with_capacity(text.len() + 32);
@@ -365,7 +365,7 @@ pub fn render_day_summary_text(
         cols,
     ));
     lines.push(two_col(
-        &format!("Patti Seller ({})", s.patti_count),
+        &format!("Comm. Seller ({})", s.patti_count),
         &format!("Rs. {}", format_inr_plain(s.patti_seller_net)),
         cols,
     ));
@@ -383,7 +383,7 @@ pub fn render_day_summary_text(
         cols,
     ));
     lines.push(two_col(
-        &format!("Patti Buyer ({})", s.patti_count),
+        &format!("Comm. Buyer ({})", s.patti_count),
         &format!("Rs. {}", format_inr_plain(s.patti_buyer_net)),
         cols,
     ));
@@ -395,7 +395,7 @@ pub fn render_day_summary_text(
     lines.push(sep.clone());
 
     lines.push(two_col(
-        "Patti Spread/Chg",
+        "Comm. Spread/Chg",
         &format!("Rs. {}", format_inr_plain(s.patti_commission_spread)),
         cols,
     ));
@@ -406,7 +406,7 @@ pub fn render_day_summary_text(
     ));
     lines.push(sep.clone());
 
-    lines.push("CASHBOOK RECAP".to_string());
+    lines.push("CASH RECAP".to_string());
     lines.push(two_col(
         "Opening",
         &format!("Rs. {}", format_inr_plain(s.opening_balance)),
@@ -423,7 +423,7 @@ pub fn render_day_summary_text(
         cols,
     ));
     lines.push(two_col(
-        "Udhaar (-)",
+        "Advances (-)",
         &format!("Rs. {}", format_inr_plain(s.total_advances)),
         cols,
     ));
@@ -495,7 +495,7 @@ pub fn render_day_summary_escpos(
     push_line(
         &mut out,
         &two_col(
-            "Patti Spread",
+            "Comm. Spread",
             &format!("Rs. {}", format_inr_plain(s.patti_commission_spread)),
             cols,
         ),
@@ -634,6 +634,7 @@ mod tests {
             amount: Decimal::from(12500),
             reference_no: Some("PT-10".into()),
             narration: "Onion payment".into(),
+            notes: String::new(),
             status: VoucherStatus::Posted,
             void_reason: None,
             created_by: "Owner".into(),

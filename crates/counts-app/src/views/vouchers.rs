@@ -1,0 +1,1031 @@
+use crate::theme::Palette;
+use chrono::{Datelike, Duration, Local, NaiveDate};
+use counts_core::{
+    Account, AccountSubtype, Firm, NewVoucherRequest, Party, PartyType, PaymentMode, Voucher,
+    VoucherStatus, VoucherType, format_inr, format_inr_plain, parse_amount,
+};
+use counts_db::NewPartyRequest;
+use counts_print::{PageSize, ThermalWidth, render_voucher_text};
+use eframe::egui::{self, RichText};
+use egui_extras::{Column, TableBuilder};
+use rust_decimal::Decimal;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoucherSection {
+    Receipts,
+    Payments,
+}
+
+impl VoucherSection {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Receipts => "Receipts",
+            Self::Payments => "Payments",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Self::Receipts => {
+                "View previous receipts and record incoming cash, bank or UPI collections"
+            }
+            Self::Payments => {
+                "View previous payments & advances and record outgoing cash, bank or UPI payouts"
+            }
+        }
+    }
+
+    pub fn voucher_types(self) -> &'static [VoucherType] {
+        match self {
+            Self::Receipts => &[VoucherType::Receipt],
+            Self::Payments => &[VoucherType::Payment, VoucherType::AdvanceUdhaar],
+        }
+    }
+}
+
+pub enum VoucherViewAction {
+    None,
+    ChangeDateRange { from: NaiveDate, to: NaiveDate },
+    Refresh,
+    PostVoucher(NewVoucherRequest),
+    CreateParty(NewPartyRequest),
+    VoidVoucher { voucher_id: Uuid, reason: String },
+    SaveThermalEscpos(Voucher),
+    SaveVoucherPdf(Voucher, PageSize),
+}
+
+pub struct VoucherSectionState {
+    pub section: VoucherSection,
+    pub from_date: NaiveDate,
+    pub to_date: NaiveDate,
+    pub from_text: String,
+    pub to_text: String,
+    pub date_error: Option<String>,
+    pub search: String,
+    pub show_voided: bool,
+
+    // Add New form
+    pub entry_open: bool,
+    pub entry_date_text: String,
+    pub is_advance: bool,
+    pub party_id: Option<Uuid>,
+    pub bank_cash_account_id: Option<Uuid>,
+    pub amount_text: String,
+    pub reference_no: String,
+    pub narration: String,
+    pub notes: String,
+    pub form_error: Option<String>,
+
+    // Quick add party modal
+    pub add_party_open: bool,
+    pub new_party_name: String,
+    pub new_party_type: PartyType,
+    pub new_party_city: String,
+    pub new_party_phone: String,
+
+    // Slip preview & Void modals
+    pub preview_voucher: Option<Voucher>,
+    pub void_target: Option<Voucher>,
+    pub void_reason: String,
+}
+
+impl VoucherSectionState {
+    pub fn new(section: VoucherSection, today: NaiveDate) -> Self {
+        let from = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
+        Self {
+            section,
+            from_date: from,
+            to_date: today,
+            from_text: from.format("%Y-%m-%d").to_string(),
+            to_text: today.format("%Y-%m-%d").to_string(),
+            date_error: None,
+            search: String::new(),
+            show_voided: true,
+            entry_open: true,
+            entry_date_text: today.format("%Y-%m-%d").to_string(),
+            is_advance: false,
+            party_id: None,
+            bank_cash_account_id: None,
+            amount_text: String::new(),
+            reference_no: String::new(),
+            narration: String::new(),
+            notes: String::new(),
+            form_error: None,
+            add_party_open: false,
+            new_party_name: String::new(),
+            new_party_type: match section {
+                VoucherSection::Receipts => PartyType::Buyer,
+                VoucherSection::Payments => PartyType::Farmer,
+            },
+            new_party_city: String::new(),
+            new_party_phone: String::new(),
+            preview_voucher: None,
+            void_target: None,
+            void_reason: String::new(),
+        }
+    }
+
+    pub fn set_dates(&mut self, from: NaiveDate, to: NaiveDate) {
+        self.from_date = from;
+        self.to_date = to;
+        self.from_text = from.format("%Y-%m-%d").to_string();
+        self.to_text = to.format("%Y-%m-%d").to_string();
+        self.date_error = None;
+    }
+
+    pub fn clear_entry(&mut self) {
+        self.amount_text.clear();
+        self.reference_no.clear();
+        self.narration.clear();
+        self.notes.clear();
+        self.form_error = None;
+    }
+}
+
+fn find_cash_bank_accounts(accounts: &[Account]) -> Vec<&Account> {
+    accounts
+        .iter()
+        .filter(|a| {
+            matches!(
+                a.subtype,
+                AccountSubtype::Cash | AccountSubtype::Bank | AccountSubtype::Upi
+            )
+        })
+        .collect()
+}
+
+fn payment_mode_for_account(acc: &Account) -> PaymentMode {
+    match acc.subtype {
+        AccountSubtype::Cash => PaymentMode::Cash,
+        AccountSubtype::Upi => PaymentMode::Upi,
+        AccountSubtype::Bank => PaymentMode::BankTransfer,
+        _ => PaymentMode::Cash,
+    }
+}
+
+fn find_account_id(accounts: &[Account], subtype: AccountSubtype) -> Option<Uuid> {
+    accounts.iter().find(|a| a.subtype == subtype).map(|a| a.id)
+}
+
+pub fn show(
+    ui: &mut egui::Ui,
+    firm: &Firm,
+    accounts: &[Account],
+    parties: &[Party],
+    vouchers: &[Voucher],
+    state: &mut VoucherSectionState,
+    operator_name: &str,
+    workstation: &str,
+    thermal_width: ThermalWidth,
+    can_write: bool,
+    p: Palette,
+) -> VoucherViewAction {
+    if !can_write {
+        state.entry_open = false;
+        state.add_party_open = false;
+        state.void_target = None;
+    }
+
+    let mut action = VoucherViewAction::None;
+    let cash_bank_accs = find_cash_bank_accounts(accounts);
+    if state.bank_cash_account_id.is_none() {
+        state.bank_cash_account_id = cash_bank_accs.first().map(|a| a.id);
+    }
+    let accent_color = match state.section {
+        VoucherSection::Receipts => p.inflow,
+        VoucherSection::Payments => p.outflow,
+    };
+
+    // Header
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(state.section.title()).size(22.0).strong());
+                if !can_write {
+                    ui.label(
+                        RichText::new("  •  Read-only (emp)")
+                            .size(12.0)
+                            .strong()
+                            .color(p.udhaar),
+                    );
+                }
+            });
+            ui.label(
+                RichText::new(state.section.subtitle())
+                    .size(12.0)
+                    .color(p.text_muted),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Refresh").clicked() {
+                action = VoucherViewAction::Refresh;
+            }
+            if can_write {
+                let lbl = if state.entry_open {
+                    "Hide Form"
+                } else {
+                    match state.section {
+                        VoucherSection::Receipts => "+ Add Receipt",
+                        VoucherSection::Payments => "+ Add Payment",
+                    }
+                };
+                if ui
+                    .add(egui::Button::new(RichText::new(lbl).strong()).fill(p.accent))
+                    .clicked()
+                {
+                    state.entry_open = !state.entry_open;
+                }
+            }
+        });
+    });
+
+    ui.add_space(10.0);
+
+    // Date range presets & search
+    let today = Local::now().date_naive();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Period:").size(12.0).color(p.text_muted));
+        if ui.small_button("Today").clicked() {
+            state.set_dates(today, today);
+            action = VoucherViewAction::ChangeDateRange { from: today, to: today };
+        }
+        if ui.small_button("7 Days").clicked() {
+            let from = today - Duration::days(6);
+            state.set_dates(from, today);
+            action = VoucherViewAction::ChangeDateRange { from, to: today };
+        }
+        if ui.small_button("This Month").clicked() {
+            let from = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
+            state.set_dates(from, today);
+            action = VoucherViewAction::ChangeDateRange { from, to: today };
+        }
+        if ui.small_button("This FY").clicked() {
+            let yr = if today.month() >= 4 {
+                today.year()
+            } else {
+                today.year() - 1
+            };
+            let from = NaiveDate::from_ymd_opt(yr, 4, 1).unwrap_or(today);
+            state.set_dates(from, today);
+            action = VoucherViewAction::ChangeDateRange { from, to: today };
+        }
+        if ui.small_button("All Time").clicked() {
+            let from = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap_or(today);
+            state.set_dates(from, today);
+            action = VoucherViewAction::ChangeDateRange { from, to: today };
+        }
+        ui.separator();
+        ui.add(
+            egui::TextEdit::singleline(&mut state.from_text)
+                .desired_width(88.0)
+                .hint_text("YYYY-MM-DD"),
+        );
+        ui.label("to");
+        ui.add(
+            egui::TextEdit::singleline(&mut state.to_text)
+                .desired_width(88.0)
+                .hint_text("YYYY-MM-DD"),
+        );
+        if ui.small_button("Apply").clicked() {
+            match (
+                NaiveDate::parse_from_str(state.from_text.trim(), "%Y-%m-%d"),
+                NaiveDate::parse_from_str(state.to_text.trim(), "%Y-%m-%d"),
+            ) {
+                (Ok(f), Ok(t)) if f <= t => {
+                    state.from_date = f;
+                    state.to_date = t;
+                    state.date_error = None;
+                    action = VoucherViewAction::ChangeDateRange { from: f, to: t };
+                }
+                _ => {
+                    state.date_error = Some("Use valid YYYY-MM-DD dates (From <= To).".into());
+                }
+            }
+        }
+    });
+    if let Some(ref err) = state.date_error {
+        ui.label(RichText::new(err).color(p.outflow).size(11.5));
+    }
+
+    ui.add_space(10.0);
+
+    // KPI Summary
+    let mut total = Decimal::ZERO;
+    let mut cash_total = Decimal::ZERO;
+    let mut bank_upi_total = Decimal::ZERO;
+    let mut posted_count = 0usize;
+    for v in vouchers {
+        if v.status == VoucherStatus::Voided {
+            continue;
+        }
+        posted_count += 1;
+        total += v.amount;
+        if v.payment_mode == PaymentMode::Cash {
+            cash_total += v.amount;
+        } else {
+            bank_upi_total += v.amount;
+        }
+    }
+
+    ui.columns(4, |cols| {
+        kpi_card(
+            &mut cols[0],
+            &format!("Total {}", state.section.title()),
+            &format_inr(total),
+            "Posted in selected period",
+            accent_color,
+            p,
+        );
+        kpi_card(
+            &mut cols[1],
+            "Cash",
+            &format_inr(cash_total),
+            "Cash in Hand",
+            p.text_primary,
+            p,
+        );
+        kpi_card(
+            &mut cols[2],
+            "Bank / UPI",
+            &format_inr(bank_upi_total),
+            "Bank transfer, UPI & cheque",
+            p.accent,
+            p,
+        );
+        kpi_card(
+            &mut cols[3],
+            "Posted Entries",
+            &posted_count.to_string(),
+            &format!("{} total shown", vouchers.len()),
+            p.text_primary,
+            p,
+        );
+    });
+
+    ui.add_space(10.0);
+
+    // Add New Voucher Card
+    if can_write && state.entry_open {
+        egui::Frame::new()
+            .fill(p.bg_card)
+            .stroke(egui::Stroke::new(1.0, p.border))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let heading = match state.section {
+                        VoucherSection::Receipts => "Add New Receipt",
+                        VoucherSection::Payments => "Add New Payment / Advance",
+                    };
+                    ui.label(RichText::new(heading).size(15.0).strong());
+                    if state.section == VoucherSection::Payments {
+                        ui.separator();
+                        ui.selectable_value(&mut state.is_advance, false, "Payment");
+                        ui.selectable_value(&mut state.is_advance, true, "Advance");
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let shortcut = match state.section {
+                            VoucherSection::Receipts => "F1 Receipts",
+                            VoucherSection::Payments => "F2 Payments",
+                        };
+                        ui.label(
+                            RichText::new(shortcut)
+                                .size(11.5)
+                                .color(p.text_muted),
+                        );
+                    });
+                });
+                ui.add_space(8.0);
+
+                // Row 1: Party, Bank/Cash, Date, Amount
+                ui.horizontal_wrapped(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Party Name *").size(11.5).color(p.text_muted));
+                        ui.horizontal(|ui| {
+                            let selected_label = state
+                                .party_id
+                                .and_then(|id| parties.iter().find(|pt| pt.id == id))
+                                .map(|pt| pt.name.as_str())
+                                .unwrap_or("Select party...");
+                            egui::ComboBox::from_id_salt(("voucher_party", state.section as u8))
+                                .width(220.0)
+                                .selected_text(selected_label)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut state.party_id,
+                                        None,
+                                        "-- Walk-in / General --",
+                                    );
+                                    for pt in parties.iter().filter(|pt| pt.is_active) {
+                                        let lbl = format!("{} ({})", pt.name, pt.party_type.label());
+                                        ui.selectable_value(&mut state.party_id, Some(pt.id), lbl);
+                                    }
+                                });
+                            if ui.small_button("+ Party").clicked() {
+                                state.new_party_name.clear();
+                                state.new_party_city.clear();
+                                state.new_party_phone.clear();
+                                state.add_party_open = true;
+                            }
+                        });
+                    });
+
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Bank / Cash *").size(11.5).color(p.text_muted));
+                        let sel_acc_name = state
+                            .bank_cash_account_id
+                            .and_then(|id| cash_bank_accs.iter().find(|a| a.id == id))
+                            .map(|a| a.name.as_str())
+                            .unwrap_or("Select account...");
+                        egui::ComboBox::from_id_salt(("voucher_acc", state.section as u8))
+                            .width(190.0)
+                            .selected_text(sel_acc_name)
+                            .show_ui(ui, |ui| {
+                                for acc in &cash_bank_accs {
+                                    ui.selectable_value(
+                                        &mut state.bank_cash_account_id,
+                                        Some(acc.id),
+                                        format!("{} ({})", acc.name, acc.code),
+                                    );
+                                }
+                            });
+                    });
+
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Date *").size(11.5).color(p.text_muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.entry_date_text)
+                                .desired_width(110.0)
+                                .hint_text("YYYY-MM-DD"),
+                        );
+                    });
+
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Amount (₹) *").size(11.5).color(p.text_muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.amount_text)
+                                .desired_width(130.0)
+                                .hint_text("0.00"),
+                        );
+                    });
+
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Reference #").size(11.5).color(p.text_muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.reference_no)
+                                .desired_width(120.0)
+                                .hint_text("UTR / Cheque / Slip"),
+                        );
+                    });
+                });
+
+                ui.add_space(8.0);
+
+                // Row 2: Narration, Notes, Save button
+                ui.horizontal_wrapped(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Narration").size(11.5).color(p.text_muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.narration)
+                                .desired_width(290.0)
+                                .hint_text("e.g. Settlement against invoice / balance"),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Notes").size(11.5).color(p.text_muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.notes)
+                                .desired_width(290.0)
+                                .hint_text("Optional internal notes or remarks"),
+                        );
+                    });
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.add_space(16.0);
+                        ui.horizontal(|ui| {
+                            let save_label = match (state.section, state.is_advance) {
+                                (VoucherSection::Receipts, _) => "Save Receipt",
+                                (VoucherSection::Payments, false) => "Save Payment",
+                                (VoucherSection::Payments, true) => "Save Advance",
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(save_label).strong())
+                                        .fill(accent_color)
+                                        .min_size(egui::vec2(120.0, 28.0)),
+                                )
+                                .clicked()
+                            {
+                                match build_voucher_request(
+                                    state,
+                                    accounts,
+                                    parties,
+                                    &cash_bank_accs,
+                                    operator_name,
+                                    workstation,
+                                ) {
+                                    Ok(req) => {
+                                        state.form_error = None;
+                                        action = VoucherViewAction::PostVoucher(req);
+                                    }
+                                    Err(err) => state.form_error = Some(err),
+                                }
+                            }
+                            if ui.button("Clear").clicked() {
+                                state.clear_entry();
+                            }
+                        });
+                    });
+                });
+
+                if let Some(ref err) = state.form_error {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(err).color(p.outflow).size(12.0));
+                }
+            });
+
+        ui.add_space(10.0);
+    }
+
+    // Filter bar for previous entries table
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("Previous {}", state.section.title()))
+                .size(14.5)
+                .strong(),
+        );
+        ui.add_space(12.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut state.search)
+                .desired_width(240.0)
+                .hint_text("Search party, narration, notes, ref..."),
+        );
+        ui.checkbox(&mut state.show_voided, "Show voided");
+    });
+
+    ui.add_space(6.0);
+
+    // Table of previous vouchers
+    let q = state.search.trim().to_lowercase();
+    let rows: Vec<&Voucher> = vouchers
+        .iter()
+        .filter(|v| state.show_voided || v.status == VoucherStatus::Posted)
+        .filter(|v| {
+            if q.is_empty() {
+                return true;
+            }
+            v.display_number().to_lowercase().contains(&q)
+                || v.party_name_snap
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q)
+                || v.narration.to_lowercase().contains(&q)
+                || v.notes.to_lowercase().contains(&q)
+                || v.reference_no
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q)
+        })
+        .collect();
+
+    egui::Frame::new()
+        .fill(p.bg_card)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            if rows.is_empty() {
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "No {} found in this date range.",
+                            state.section.title().to_lowercase()
+                        ))
+                        .color(p.text_muted),
+                    );
+                });
+                ui.add_space(24.0);
+                return;
+            }
+
+            TableBuilder::new(ui)
+                .id_salt(("vouchers_table", state.section as u8))
+                .striped(true)
+                .resizable(true)
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .column(Column::initial(84.0).at_least(76.0)) // Date
+                .column(Column::initial(82.0).at_least(72.0)) // Voucher #
+                .column(Column::initial(74.0).at_least(62.0)) // Type
+                .column(Column::initial(145.0).at_least(110.0)) // Party
+                .column(Column::initial(90.0).at_least(74.0)) // Bank/Cash
+                .column(Column::remainder().at_least(160.0)) // Narration & Notes
+                .column(Column::initial(104.0).at_least(86.0)) // Amount
+                .column(Column::initial(138.0).at_least(124.0)) // Actions
+                .header(24.0, |mut header| {
+                    for lbl in [
+                        "Date",
+                        "No.",
+                        "Type",
+                        "Party",
+                        "Mode",
+                        "Narration / Notes",
+                        "Amount (₹)",
+                        "Actions",
+                    ] {
+                        header.col(|ui| {
+                            ui.label(RichText::new(lbl).strong().size(11.5));
+                        });
+                    }
+                })
+                .body(|mut body| {
+                    for v in rows {
+                        let voided = v.status == VoucherStatus::Voided;
+                        body.row(30.0, |mut r| {
+                            r.col(|ui| {
+                                let rt =
+                                    RichText::new(v.voucher_date.format("%d-%m-%Y").to_string())
+                                        .size(11.5);
+                                ui.label(if voided {
+                                    rt.color(p.text_muted).strikethrough()
+                                } else {
+                                    rt
+                                });
+                            });
+                            r.col(|ui| {
+                                let rt = RichText::new(v.display_number()).monospace().size(11.5);
+                                ui.label(if voided {
+                                    rt.color(p.text_muted).strikethrough()
+                                } else {
+                                    rt
+                                });
+                            });
+                            r.col(|ui| {
+                                let col = if voided {
+                                    p.text_muted
+                                } else if v.voucher_type == VoucherType::AdvanceUdhaar {
+                                    p.udhaar
+                                } else {
+                                    accent_color
+                                };
+                                ui.label(
+                                    RichText::new(v.voucher_type.short_label())
+                                        .size(11.5)
+                                        .strong()
+                                        .color(col),
+                                );
+                            });
+                            r.col(|ui| {
+                                let name = v.party_name_snap.as_deref().unwrap_or("General / Walk-in");
+                                let rt = RichText::new(name).size(11.5);
+                                ui.label(if voided {
+                                    rt.color(p.text_muted)
+                                } else {
+                                    rt
+                                });
+                            });
+                            r.col(|ui| {
+                                ui.label(
+                                    RichText::new(v.payment_mode.label())
+                                        .size(11.5)
+                                        .color(p.text_muted),
+                                );
+                            });
+                            r.col(|ui| {
+                                let mut text = v.narration.clone();
+                                if let Some(ref rf) =
+                                    v.reference_no.as_deref().filter(|s| !s.is_empty())
+                                {
+                                    if !text.is_empty() {
+                                        text.push_str("  •  ");
+                                    }
+                                    text.push_str(&format!("Ref: {rf}"));
+                                }
+                                if !v.notes.trim().is_empty() {
+                                    if !text.is_empty() {
+                                        text.push_str("  |  ");
+                                    }
+                                    text.push_str(&format!("Note: {}", v.notes.trim()));
+                                }
+                                if voided {
+                                    text = format!("[VOIDED] {text}");
+                                }
+                                ui.label(RichText::new(text).size(11.5).color(p.text_muted));
+                            });
+                            r.col(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let col = if voided {
+                                            p.text_muted
+                                        } else if v.voucher_type == VoucherType::AdvanceUdhaar {
+                                            p.udhaar
+                                        } else {
+                                            accent_color
+                                        };
+                                        let rt = RichText::new(format_inr_plain(v.amount))
+                                            .monospace()
+                                            .strong()
+                                            .color(col);
+                                        ui.label(if voided { rt.strikethrough() } else { rt });
+                                    },
+                                );
+                            });
+                            r.col(|ui| {
+                                ui.horizontal(|ui| {
+                                    if ui.small_button("Slip").clicked() {
+                                        state.preview_voucher = Some(v.clone());
+                                    }
+                                    if ui.small_button("PDF").clicked() {
+                                        action = VoucherViewAction::SaveVoucherPdf(
+                                            v.clone(),
+                                            PageSize::A5,
+                                        );
+                                    }
+                                    if can_write && !voided && ui.small_button("Void").clicked() {
+                                        state.void_target = Some(v.clone());
+                                        state.void_reason.clear();
+                                    }
+                                });
+                            });
+                        });
+                    }
+                });
+        });
+
+    // Quick add party modal
+    if state.add_party_open {
+        let mut open = true;
+        egui::Window::new("Quick Add Party")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                egui::Grid::new("voucher_quick_party_grid")
+                    .num_columns(2)
+                    .spacing([10.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Party Name *");
+                        ui.text_edit_singleline(&mut state.new_party_name);
+                        ui.end_row();
+
+                        ui.label("Type");
+                        egui::ComboBox::from_id_salt("quick_party_type")
+                            .selected_text(state.new_party_type.label())
+                            .show_ui(ui, |ui| {
+                                for pt in [
+                                    PartyType::Farmer,
+                                    PartyType::Buyer,
+                                    PartyType::Trader,
+                                    PartyType::Staff,
+                                    PartyType::Other,
+                                ] {
+                                    ui.selectable_value(&mut state.new_party_type, pt, pt.label());
+                                }
+                            });
+                        ui.end_row();
+
+                        ui.label("City / Village");
+                        ui.text_edit_singleline(&mut state.new_party_city);
+                        ui.end_row();
+
+                        ui.label("Phone");
+                        ui.text_edit_singleline(&mut state.new_party_phone);
+                        ui.end_row();
+                    });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new("Save Party").fill(p.accent))
+                        .clicked()
+                        && !state.new_party_name.trim().is_empty()
+                    {
+                        let city = state.new_party_city.trim();
+                        let phone = state.new_party_phone.trim();
+                        action = VoucherViewAction::CreateParty(NewPartyRequest {
+                            name: state.new_party_name.trim().to_string(),
+                            party_type: state.new_party_type,
+                            village_or_city: if city.is_empty() {
+                                None
+                            } else {
+                                Some(city.to_string())
+                            },
+                            phone: if phone.is_empty() {
+                                None
+                            } else {
+                                Some(phone.to_string())
+                            },
+                            gstin: None,
+                        });
+                        state.add_party_open = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        state.add_party_open = false;
+                    }
+                });
+            });
+        if !open {
+            state.add_party_open = false;
+        }
+    }
+
+    // Thermal slip preview modal
+    if let Some(target) = state.preview_voucher.clone() {
+        let mut open = true;
+        egui::Window::new(format!("Thermal Slip — {}", target.display_number()))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(420.0)
+            .show(ui.ctx(), |ui| {
+                let text = render_voucher_text(firm, &target, thermal_width);
+                egui::ScrollArea::vertical()
+                    .max_height(380.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut text.as_str())
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Save ESC/POS").clicked() {
+                        action = VoucherViewAction::SaveThermalEscpos(target.clone());
+                    }
+                    if ui.button("A5 PDF").clicked() {
+                        action = VoucherViewAction::SaveVoucherPdf(target.clone(), PageSize::A5);
+                    }
+                    if ui.button("Close").clicked() {
+                        state.preview_voucher = None;
+                    }
+                });
+            });
+        if !open {
+            state.preview_voucher = None;
+        }
+    }
+
+    // Void modal
+    if let Some(target) = state.void_target.clone() {
+        let mut open = true;
+        egui::Window::new(format!("Void {}", target.display_number()))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                ui.label(format!(
+                    "Voiding {} ({}) reverses its ledger entries.",
+                    target.display_number(),
+                    format_inr(target.amount)
+                ));
+                ui.add_space(6.0);
+                ui.label("Reason *");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.void_reason)
+                        .desired_width(300.0)
+                        .hint_text("e.g. Wrong amount or duplicate entry"),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new("Confirm Void").fill(p.outflow))
+                        .clicked()
+                    {
+                        let reason = state.void_reason.trim();
+                        if !reason.is_empty() {
+                            action = VoucherViewAction::VoidVoucher {
+                                voucher_id: target.id,
+                                reason: reason.to_string(),
+                            };
+                            state.void_target = None;
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        state.void_target = None;
+                    }
+                });
+            });
+        if !open {
+            state.void_target = None;
+        }
+    }
+
+    action
+}
+
+fn build_voucher_request(
+    state: &VoucherSectionState,
+    accounts: &[Account],
+    parties: &[Party],
+    cash_bank_accs: &[&Account],
+    operator_name: &str,
+    workstation: &str,
+) -> Result<NewVoucherRequest, String> {
+    let date = NaiveDate::parse_from_str(state.entry_date_text.trim(), "%Y-%m-%d")
+        .map_err(|_| "Enter a valid date in YYYY-MM-DD format.".to_string())?;
+    let amount = parse_amount(&state.amount_text)
+        .map_err(|e| format!("Invalid amount: {e}"))?;
+    if amount <= Decimal::ZERO {
+        return Err("Amount must be greater than zero.".into());
+    }
+
+    let bank_cash_id = state
+        .bank_cash_account_id
+        .ok_or_else(|| "Select a Bank / Cash account.".to_string())?;
+    let bank_cash_acc = cash_bank_accs
+        .iter()
+        .find(|a| a.id == bank_cash_id)
+        .ok_or_else(|| "Selected Bank / Cash account is not available.".to_string())?;
+
+    let voucher_type = match state.section {
+        VoucherSection::Receipts => VoucherType::Receipt,
+        VoucherSection::Payments => {
+            if state.is_advance {
+                VoucherType::AdvanceUdhaar
+            } else {
+                VoucherType::Payment
+            }
+        }
+    };
+
+    let counter_subtype = match voucher_type {
+        VoucherType::Receipt => AccountSubtype::Receivable,
+        VoucherType::Payment => AccountSubtype::Payable,
+        VoucherType::AdvanceUdhaar => AccountSubtype::AdvanceUdhaar,
+        _ => AccountSubtype::Receivable,
+    };
+    let counter_account_id = find_account_id(accounts, counter_subtype)
+        .ok_or_else(|| "Counterpart account is missing in the chart of accounts.".to_string())?;
+
+    let party_name = state
+        .party_id
+        .and_then(|id| parties.iter().find(|pt| pt.id == id))
+        .map(|pt| pt.name.clone());
+
+    let reference_no = {
+        let trimmed = state.reference_no.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    };
+
+    let narration = if state.narration.trim().is_empty() {
+        format!(
+            "{} — {}",
+            voucher_type.label(),
+            party_name.as_deref().unwrap_or("General")
+        )
+    } else {
+        state.narration.trim().to_string()
+    };
+
+    Ok(NewVoucherRequest {
+        voucher_date: date,
+        voucher_type,
+        payment_mode: payment_mode_for_account(bank_cash_acc),
+        party_id: state.party_id,
+        party_name,
+        cash_or_bank_account_id: bank_cash_id,
+        counter_account_id,
+        amount,
+        reference_no,
+        narration,
+        notes: state.notes.trim().to_string(),
+        created_by: operator_name.to_string(),
+        workstation: Some(workstation.to_string()),
+    })
+}
+
+fn kpi_card(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &str,
+    sub: &str,
+    color: egui::Color32,
+    p: Palette,
+) {
+    egui::Frame::new()
+        .fill(p.bg_card)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.set_min_height(66.0);
+            ui.label(RichText::new(label).size(11.5).color(p.text_muted));
+            ui.label(RichText::new(value).size(19.0).strong().color(color));
+            ui.label(RichText::new(sub).size(11.0).color(p.text_muted));
+        });
+}

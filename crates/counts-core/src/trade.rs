@@ -17,7 +17,7 @@ pub enum TradeMode {
 impl TradeMode {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::CommissionAgency => "Commission Agency (Patti)",
+            Self::CommissionAgency => "Commission Bill",
             Self::DirectPurchase => "Direct Purchase",
             Self::DirectSale => "Direct Sale",
         }
@@ -25,7 +25,7 @@ impl TradeMode {
 
     pub fn short_label(&self) -> &'static str {
         match self {
-            Self::CommissionAgency => "Patti",
+            Self::CommissionAgency => "Commission",
             Self::DirectPurchase => "Purchase",
             Self::DirectSale => "Sale",
         }
@@ -481,6 +481,7 @@ pub fn build_trade_voucher(
         amount: voucher_amount,
         reference_no: Some(bill_number.to_string()),
         narration: memo,
+        notes: req.notes.clone().unwrap_or_default(),
         status: VoucherStatus::Posted,
         void_reason: None,
         created_by: req.created_by.clone(),

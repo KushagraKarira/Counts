@@ -208,7 +208,7 @@ pub fn render_daybook_pdf(
                 ("Opening Bal.", format!("Rs. {}", format_inr_plain(summary.opening_balance))),
                 ("Receipts (+)", format!("Rs. {}", format_inr_plain(summary.total_receipts))),
                 (
-                    "Payments/Udhaar (-)",
+                    "Payments/Adv. (-)",
                     format!(
                         "Rs. {}",
                         format_inr_plain(summary.total_payments + summary.total_advances)
@@ -316,26 +316,36 @@ pub fn render_daybook_pdf(
     build_pdf(pages)
 }
 
-/// Renders a multi-page Party Khata Statement PDF (supports A4 or A5).
+/// Renders a multi-page Ledger Statement PDF (supports A4 or A5).
+/// Supports filtering to Purchase & Sale bills only and expanding line-item details & notes.
 pub fn render_party_statement_pdf(
     firm: &Firm,
     statement: &PartyStatement,
+    only_purchase_sale: bool,
+    detailed: bool,
     size: PageSize,
 ) -> Vec<u8> {
+    let view_stmt = statement.filtered(only_purchase_sale);
     let (w, h) = size.dims_pt();
     let margin = if size == PageSize::A4 { 36.0 } else { 24.0 };
     let usable = w - 2.0 * margin;
     let row_h = 18.0;
+    let detail_h = 12.5;
     let mut pages = Vec::new();
     let mut idx = 0usize;
     let mut page_num = 1usize;
 
-    let party = &statement.party;
+    let party = &view_stmt.party;
     let date_range = format!(
         "{} to {}",
-        statement.from_date.format("%d-%m-%Y"),
-        statement.to_date.format("%d-%m-%Y")
+        view_stmt.from_date.format("%d-%m-%Y"),
+        view_stmt.to_date.format("%d-%m-%Y")
     );
+    let title = if only_purchase_sale {
+        "PURCHASE & SALE LEDGER"
+    } else {
+        "LEDGER STATEMENT"
+    };
 
     loop {
         let mut c = Canvas::new(w, h);
@@ -343,9 +353,14 @@ pub fn render_party_statement_pdf(
 
         // Header
         c.text_bold(margin, y - 12.0, 14.0, &firm.name);
-        c.text_right_bold(w - margin, y - 12.0, 10.5, "PARTY KHATA STATEMENT");
+        c.text_right_bold(w - margin, y - 12.0, 10.5, title);
         y -= 24.0;
-        c.text(margin, y - 6.0, 8.5, &format!("Period: {date_range}"));
+        let sub = if detailed {
+            format!("Period: {date_range}  |  Detailed View")
+        } else {
+            format!("Period: {date_range}  |  Summary View")
+        };
+        c.text(margin, y - 6.0, 8.5, &sub);
         if let Some(m) = firm.mandi_name.as_deref().filter(|s| !s.is_empty()) {
             c.text_right(w - margin, y - 6.0, 8.5, m);
         }
@@ -393,22 +408,22 @@ pub fn render_party_statement_pdf(
                     "Opening Bal.",
                     format!(
                         "Rs. {}",
-                        format_balance_plain(statement.opening_balance, statement.opening_side)
+                        format_balance_plain(view_stmt.opening_balance, view_stmt.opening_side)
                     ),
                 ),
                 (
                     "Total Debit (Dr)",
-                    format!("Rs. {}", format_inr_plain(statement.total_debit)),
+                    format!("Rs. {}", format_inr_plain(view_stmt.total_debit)),
                 ),
                 (
                     "Total Credit (Cr)",
-                    format!("Rs. {}", format_inr_plain(statement.total_credit)),
+                    format!("Rs. {}", format_inr_plain(view_stmt.total_credit)),
                 ),
                 (
                     "Closing Bal.",
                     format!(
                         "Rs. {}",
-                        format_balance_plain(statement.closing_balance, statement.closing_side)
+                        format_balance_plain(view_stmt.closing_balance, view_stmt.closing_side)
                     ),
                 ),
             ];
@@ -434,23 +449,70 @@ pub fn render_party_statement_pdf(
         let col_bal = w - margin - 4.0;
 
         c.text_bold(col_date, y - 12.0, 7.8, "Date");
-        c.text_bold(col_no, y - 12.0, 7.8, "Voucher");
+        c.text_bold(col_no, y - 12.0, 7.8, "Ref No");
         c.text_bold(col_part, y - 12.0, 7.8, "Particulars / Mode");
         c.text_right_bold(col_dr, y - 12.0, 7.8, "Debit (Rs)");
         c.text_right_bold(col_cr, y - 12.0, 7.8, "Credit (Rs)");
         c.text_right_bold(col_bal, y - 12.0, 7.8, "Balance");
         y -= row_h;
 
-        while idx < statement.rows.len() && y - row_h > margin + 28.0 {
-            let row = &statement.rows[idx];
+        while idx < view_stmt.rows.len() {
+            let row = &view_stmt.rows[idx];
+            let mut extra_lines: Vec<String> = Vec::new();
+            if detailed {
+                if let Some(ref td) = row.trade_details {
+                    for line in &td.lines {
+                        let wt = if line.net_weight > rust_decimal::Decimal::ZERO {
+                            format!("{} kg", line.net_weight.normalize())
+                        } else {
+                            "-".into()
+                        };
+                        let lot = line
+                            .lot_no
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .map(|l| format!(" [{l}]"))
+                            .unwrap_or_default();
+                        extra_lines.push(format!(
+                            "  - {}{lot}: {} pkg | {wt} @ Rs. {} = Rs. {}",
+                            line.commodity_name,
+                            line.bags_or_crates,
+                            format_inr_plain(line.rate),
+                            format_inr_plain(line.amount),
+                        ));
+                    }
+                    if !td.charges.is_empty() {
+                        let ch_txt = td
+                            .charges
+                            .iter()
+                            .map(|ch| format!("{}: Rs. {}", ch.label, format_inr_plain(ch.amount)))
+                            .collect::<Vec<_>>()
+                            .join("  |  ");
+                        extra_lines.push(format!("  Charges: {ch_txt}"));
+                    }
+                }
+                if !row.notes.trim().is_empty() {
+                    extra_lines.push(format!("  Note: {}", row.notes.trim()));
+                }
+            }
+
+            let block_h = row_h + extra_lines.len() as f32 * detail_h;
+            if y - block_h < margin + 28.0 && y < h - margin - 120.0 {
+                break;
+            }
             idx += 1;
 
-            c.rect(margin, y - row_h, usable, row_h, 0.3);
-            let mut desc = format!(
-                "{} ({})",
-                row.voucher_type.short_label(),
-                row.payment_mode.label()
-            );
+            c.filled_rect(margin, y - block_h, usable, block_h, 1.0);
+            c.rect(margin, y - block_h, usable, block_h, 0.3);
+            let mut desc = if let Some(ref td) = row.trade_details {
+                td.trade_mode.label().to_string()
+            } else {
+                format!(
+                    "{} ({})",
+                    row.voucher_type.short_label(),
+                    row.payment_mode.label()
+                )
+            };
             if !row.narration.trim().is_empty() {
                 desc.push_str(&format!(" - {}", row.narration.trim()));
             }
@@ -477,10 +539,17 @@ pub fn render_party_statement_pdf(
                 7.4,
                 &format_balance_plain(row.running_balance, row.running_side),
             );
-            y -= row_h;
+
+            let mut dy = y - row_h;
+            for dl in &extra_lines {
+                let max_dl = if size == PageSize::A4 { 82 } else { 52 };
+                c.text(col_part, dy - 8.5, 6.7, &truncate(dl, max_dl));
+                dy -= detail_h;
+            }
+            y -= block_h;
         }
 
-        if statement.rows.is_empty() && page_num == 1 {
+        if view_stmt.rows.is_empty() && page_num == 1 {
             c.text(
                 margin + 10.0,
                 y - 16.0,
@@ -502,12 +571,12 @@ pub fn render_party_statement_pdf(
             7.5,
             &format!(
                 "Closing: Rs. {}",
-                format_balance_plain(statement.closing_balance, statement.closing_side)
+                format_balance_plain(view_stmt.closing_balance, view_stmt.closing_side)
             ),
         );
 
         pages.push(c.finish());
-        if idx >= statement.rows.len() {
+        if idx >= view_stmt.rows.len() {
             break;
         }
         page_num += 1;
@@ -706,7 +775,7 @@ pub fn render_crate_balance_pdf(
             w - margin,
             y - 12.0,
             10.0,
-            &format!("CRATE / BARDANA REPORT  |  {}", as_of.format("%d-%m-%Y")),
+            &format!("CRATE & BOX REPORT  |  {}", as_of.format("%d-%m-%Y")),
         );
         y -= 24.0;
         if let Some(m) = firm.mandi_name.as_deref().filter(|s| !s.is_empty()) {
@@ -773,7 +842,7 @@ pub fn render_crate_balance_pdf(
                 margin + 10.0,
                 y - 16.0,
                 9.0,
-                "No pending crate or bardana balances recorded.",
+                "No pending crate or box balances recorded.",
             );
         }
 
@@ -866,7 +935,7 @@ pub fn render_mis_batches_pdf(
                     format!("{} kg", summary.total_net_weight.normalize()),
                 ),
                 (
-                    "Patti Gross / Arhat",
+                    "Commission / Charges",
                     format!(
                         "Rs. {} / {}",
                         format_inr_plain(summary.commission_gross),
@@ -1007,8 +1076,8 @@ pub fn render_day_summary_pdf(
     }
 
     let mut items: Vec<Item<'_>> = Vec::new();
-    items.push(Item::Section("ALL PURCHASES (INWARD — DIRECT PURCHASES + PATTI SELLER)"));
-    items.push(Item::TradeHeader("Seller / Farmer"));
+    items.push(Item::Section("ALL PURCHASES (INWARD — DIRECT + COMMISSION SELLER)"));
+    items.push(Item::TradeHeader("Seller / Vendor"));
     if report.purchases.is_empty() {
         items.push(Item::Empty("No purchases recorded for this date."));
     } else {
@@ -1017,8 +1086,8 @@ pub fn render_day_summary_pdf(
         }
     }
 
-    items.push(Item::Section("ALL SALES (OUTWARD — DIRECT SALES + PATTI BUYER)"));
-    items.push(Item::TradeHeader("Buyer / Party"));
+    items.push(Item::Section("ALL SALES (OUTWARD — DIRECT + COMMISSION BUYER)"));
+    items.push(Item::TradeHeader("Buyer / Customer"));
     if report.sales.is_empty() {
         items.push(Item::Empty("No sales recorded for this date."));
     } else {
@@ -1082,7 +1151,7 @@ pub fn render_day_summary_pdf(
                     format!("Rs. {}", format_inr_plain(s.total_sale_value)),
                 ),
                 (
-                    "Patti Spread / Charges",
+                    "Commission Spread",
                     format!("Rs. {}", format_inr_plain(s.patti_commission_spread)),
                 ),
                 (
@@ -1227,7 +1296,7 @@ pub fn render_day_summary_pdf(
                         y - 13.0,
                         7.5,
                         &format!(
-                            "Cashbook Recap:  Opening Rs. {}  |  Receipts +Rs. {}  |  Payments -Rs. {}  |  Udhaar -Rs. {}  |  Closing Rs. {}",
+                            "Cash Recap:  Opening Rs. {}  |  Receipts +Rs. {}  |  Payments -Rs. {}  |  Advances -Rs. {}  |  Closing Rs. {}",
                             format_inr_plain(s.opening_balance),
                             format_inr_plain(s.total_receipts),
                             format_inr_plain(s.total_payments),
@@ -1240,7 +1309,7 @@ pub fn render_day_summary_pdf(
                         y - 26.0,
                         7.2,
                         &format!(
-                            "Net by Mode: Cash Rs. {}  |  UPI Rs. {}  |  Bank Rs. {}   •   Direct Spread: Rs. {}   •   Patti Spread: Rs. {}",
+                            "Net by Mode: Cash Rs. {}  |  UPI Rs. {}  |  Bank Rs. {}   •   Direct Spread: Rs. {}   •   Comm. Spread: Rs. {}",
                             format_inr_plain(s.cash_net),
                             format_inr_plain(s.upi_net),
                             format_inr_plain(s.bank_net),
@@ -1480,7 +1549,8 @@ mod tests {
             party_name_snap: Some("Ramesh Patil".into()),
             amount: Decimal::from(31200),
             reference_no: Some("NEFT123".into()),
-            narration: "Kisan patti payout".into(),
+            narration: "Farmer commission payout".into(),
+            notes: String::new(),
             status: VoucherStatus::Posted,
             void_reason: None,
             created_by: "Owner".into(),
@@ -1507,7 +1577,10 @@ mod tests {
 
     #[test]
     fn renders_party_statement_pdf() {
-        use counts_core::{BalanceSide, Party, PartyType, RawPartyEntry, build_party_statement};
+        use counts_core::{
+            BalanceSide, Party, PartyType, RawPartyEntry, TradeCharge, TradeLedgerDetail,
+            TradeLine, build_party_statement,
+        };
         let firm = Firm {
             id: Uuid::new_v4(),
             name: "JJ Fruits".into(),
@@ -1526,7 +1599,7 @@ mod tests {
             id: Uuid::new_v4(),
             firm_id: firm.id,
             code: None,
-            name: "Kisan Fresh Mart".into(),
+            name: "Fresh Mart".into(),
             party_type: PartyType::Buyer,
             village_or_city: Some("Pune".into()),
             phone: Some("98220 22202".into()),
@@ -1544,23 +1617,68 @@ mod tests {
             d,
             d,
             Decimal::from(50000),
-            vec![RawPartyEntry {
-                voucher_id: Uuid::new_v4(),
-                date: d,
-                voucher_no: "RC-00001".into(),
-                voucher_type: VoucherType::Receipt,
-                payment_mode: PaymentMode::Cash,
-                reference_no: None,
-                narration: "Partial recovery".into(),
-                debit: Decimal::ZERO,
-                credit: Decimal::from(20000),
-                status: VoucherStatus::Posted,
-            }],
+            vec![
+                RawPartyEntry {
+                    voucher_id: Uuid::new_v4(),
+                    date: d,
+                    voucher_no: "RC-00001".into(),
+                    voucher_type: VoucherType::Receipt,
+                    payment_mode: PaymentMode::Cash,
+                    reference_no: None,
+                    narration: "Partial recovery".into(),
+                    notes: "Paid at counter".into(),
+                    trade_details: None,
+                    debit: Decimal::ZERO,
+                    credit: Decimal::from(20000),
+                    status: VoucherStatus::Posted,
+                },
+                RawPartyEntry {
+                    voucher_id: Uuid::new_v4(),
+                    date: d,
+                    voucher_no: "SL-00001".into(),
+                    voucher_type: VoucherType::Journal,
+                    payment_mode: PaymentMode::BankTransfer,
+                    reference_no: Some("SL-00001".into()),
+                    narration: "Direct Sale SL-00001".into(),
+                    notes: "Morning dispatch".into(),
+                    trade_details: Some(TradeLedgerDetail {
+                        trade_mode: TradeMode::DirectSale,
+                        bill_no: "SL-00001".into(),
+                        lines: vec![TradeLine::compute(
+                            "Alphonso Mango".into(),
+                            Some("L-01".into()),
+                            20,
+                            Decimal::from(210),
+                            Decimal::from(10),
+                            Decimal::ZERO,
+                            Decimal::from(140),
+                        )],
+                        charges: vec![TradeCharge {
+                            label: "Loading Charges".into(),
+                            side: ChargeSide::AddToBuyer,
+                            amount: Decimal::from(200),
+                        }],
+                        notes: Some("Morning dispatch".into()),
+                    }),
+                    debit: Decimal::from(28000),
+                    credit: Decimal::ZERO,
+                    status: VoucherStatus::Posted,
+                },
+            ],
         );
-        let bytes = render_party_statement_pdf(&firm, &stmt, PageSize::A4);
+        let bytes = render_party_statement_pdf(&firm, &stmt, false, false, PageSize::A4);
         assert!(bytes.starts_with(b"%PDF-1.4"));
         assert!(bytes.ends_with(b"%%EOF\n"));
-        assert!(String::from_utf8_lossy(&bytes).contains("PARTY KHATA STATEMENT"));
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("LEDGER STATEMENT"));
+
+        let detailed = render_party_statement_pdf(&firm, &stmt, true, true, PageSize::A4);
+        assert!(detailed.starts_with(b"%PDF-1.4"));
+        assert!(detailed.ends_with(b"%%EOF\n"));
+        let detailed_text = String::from_utf8_lossy(&detailed);
+        assert!(detailed_text.contains("PURCHASE & SALE LEDGER"));
+        assert!(detailed_text.contains("Alphonso Mango"));
+        assert!(!detailed_text.contains("RC-00001"));
     }
 
     #[test]
@@ -1584,13 +1702,13 @@ mod tests {
             id: Uuid::new_v4(),
             firm_id: firm.id,
             bill_no: 1,
-            bill_prefix: "PT".into(),
+            bill_prefix: "CB".into(),
             trade_date: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
             trade_mode: TradeMode::CommissionAgency,
             seller_party_id: Some(Uuid::new_v4()),
             seller_name: Some("Ramesh Patil".into()),
             buyer_party_id: Some(Uuid::new_v4()),
-            buyer_name: Some("Kisan Fresh Mart".into()),
+            buyer_name: Some("Fresh Mart".into()),
             gross_amount: Decimal::from(28000),
             total_charges: Decimal::from(1960),
             net_amount: Decimal::from(26320),
@@ -1609,7 +1727,7 @@ mod tests {
             )],
             charges: vec![
                 TradeCharge {
-                    label: "Arhat (6%)".into(),
+                    label: "Commission (6%)".into(),
                     side: ChargeSide::DeductFromSeller,
                     amount: Decimal::from(1680),
                 },
@@ -1623,7 +1741,7 @@ mod tests {
         let pdf_bytes = render_trade_pdf(&firm, &trade, PageSize::A5);
         assert!(pdf_bytes.starts_with(b"%PDF-1.4"));
         assert!(pdf_bytes.ends_with(b"%%EOF\n"));
-        assert!(String::from_utf8_lossy(&pdf_bytes).contains("PT-00001"));
+        assert!(String::from_utf8_lossy(&pdf_bytes).contains("CB-00001"));
 
         let slip = crate::thermal::render_trade_text(&firm, &trade, crate::ThermalWidth::Mm80);
         assert!(slip.contains("Alphonso Mango"));
@@ -1649,7 +1767,7 @@ mod tests {
         };
         let bal = PartyCrateBalance {
             party_id: Uuid::new_v4(),
-            party_name: "Kisan Fresh Mart".into(),
+            party_name: "Fresh Mart".into(),
             party_type: PartyType::Buyer,
             crate_type_id: Uuid::new_v4(),
             crate_type_name: "Plastic Crate (20 kg)".into(),
@@ -1676,7 +1794,7 @@ mod tests {
         );
         assert!(bytes.starts_with(b"%PDF-1.4"));
         assert!(bytes.ends_with(b"%%EOF\n"));
-        assert!(String::from_utf8_lossy(&bytes).contains("CRATE / BARDANA REPORT"));
+        assert!(String::from_utf8_lossy(&bytes).contains("CRATE & BOX REPORT"));
     }
 
     #[test]
@@ -1698,14 +1816,14 @@ mod tests {
         };
         let batch = BatchRecord {
             trade_id: Uuid::new_v4(),
-            bill_no: "PT-00001".into(),
+            bill_no: "CB-00001".into(),
             trade_date: d,
             trade_mode: TradeMode::CommissionAgency,
             status: TradeStatus::Posted,
             lot_no: Some("L-01".into()),
             commodity_name: "Alphonso Mango".into(),
             seller_name: Some("Ramesh Patil".into()),
-            buyer_name: Some("Kisan Fresh Mart".into()),
+            buyer_name: Some("Fresh Mart".into()),
             bags_or_crates: 20,
             gross_weight: Decimal::from(210),
             tare_weight: Decimal::from(10),
@@ -1756,7 +1874,7 @@ mod tests {
             },
             purchases: vec![DayTradeRow {
                 trade_id: Uuid::new_v4(),
-                bill_no: "PT-00001".into(),
+                bill_no: "CB-00001".into(),
                 trade_mode: TradeMode::CommissionAgency,
                 party_name: "Ramesh Patil".into(),
                 items_summary: "Alphonso Mango (20)".into(),
@@ -1769,9 +1887,9 @@ mod tests {
             }],
             sales: vec![DayTradeRow {
                 trade_id: Uuid::new_v4(),
-                bill_no: "PT-00001".into(),
+                bill_no: "CB-00001".into(),
                 trade_mode: TradeMode::CommissionAgency,
-                party_name: "Kisan Fresh Mart".into(),
+                party_name: "Fresh Mart".into(),
                 items_summary: "Alphonso Mango (20)".into(),
                 total_pkgs: 20,
                 total_weight: Decimal::from(200),

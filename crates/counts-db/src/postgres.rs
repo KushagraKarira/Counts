@@ -7,10 +7,11 @@ use chrono::{NaiveDate, Utc};
 use counts_core::{
     Account, AccountSubtype, AccountType, AuditLogEntry, BalanceSide, BatchRecord,
     CashbookSummary, ChargeSide, CrateMovement, CrateMovementStatus, CrateMovementType, CrateType,
-    Firm, MisSummary, NewCrateMovementRequest, NewTradeRequest, NewVoucherRequest, Party,
-    PartyBalanceSummary, PartyStatement, PartyType, PaymentMode, RawPartyEntry, Trade,
-    TradeAccounts, TradeCharge, TradeLine, TradeMode, TradeStatus, UserAccount, UserRole, Voucher,
-    VoucherEntry, VoucherStatus, VoucherType, build_balanced_entries, build_party_statement,
+    Firm, ManualJournalRequest, MisSummary, NewCrateMovementRequest, NewTradeRequest,
+    NewVoucherRequest, Party, PartyBalanceSummary, PartyStatement, PartyType, PaymentMode,
+    RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLedgerDetail, TradeLine, TradeMode,
+    TradeStatus, UserAccount, UserRole, Voucher, VoucherEntry, VoucherStatus, VoucherType,
+    build_balanced_entries, build_manual_journal_entries, build_party_statement,
     build_trade_voucher, compute_party_crate_balances, signed_amount, summarize_crates,
 };
 use std::collections::HashMap;
@@ -241,7 +242,7 @@ impl PostgresStore {
 
         let rows = sqlx::query(
             r#"SELECT v.id, v.voucher_date, v.voucher_prefix, v.voucher_no, v.voucher_type,
-                      v.payment_mode, v.reference_no, v.narration, v.status,
+                      v.payment_mode, v.reference_no, v.narration, v.notes, v.status,
                       ve.debit, ve.credit
                FROM voucher_entries ve
                INNER JOIN vouchers v ON v.id = ve.voucher_id
@@ -258,25 +259,27 @@ impl PostgresStore {
         .fetch_all(&self.pool)
         .await?;
 
-        let raw_entries = rows
-            .into_iter()
-            .map(|r| {
-                let prefix: String = r.get("voucher_prefix");
-                let num: i64 = r.get("voucher_no");
-                RawPartyEntry {
-                    voucher_id: r.get("id"),
-                    date: r.get("voucher_date"),
-                    voucher_no: format!("{prefix}-{num:05}"),
-                    voucher_type: VoucherType::from_db(r.get::<String, _>("voucher_type").as_str()),
-                    payment_mode: PaymentMode::from_db(r.get::<String, _>("payment_mode").as_str()),
-                    reference_no: r.get("reference_no"),
-                    narration: r.get("narration"),
-                    debit: r.get("debit"),
-                    credit: r.get("credit"),
-                    status: VoucherStatus::from_db(r.get::<String, _>("status").as_str()),
-                }
-            })
-            .collect();
+        let mut raw_entries = Vec::with_capacity(rows.len());
+        for r in rows {
+            let vid: Uuid = r.get("id");
+            let prefix: String = r.get("voucher_prefix");
+            let num: i64 = r.get("voucher_no");
+            let trade_details = self.fetch_trade_detail_by_voucher(vid).await?;
+            raw_entries.push(RawPartyEntry {
+                voucher_id: vid,
+                date: r.get("voucher_date"),
+                voucher_no: format!("{prefix}-{num:05}"),
+                voucher_type: VoucherType::from_db(r.get::<String, _>("voucher_type").as_str()),
+                payment_mode: PaymentMode::from_db(r.get::<String, _>("payment_mode").as_str()),
+                reference_no: r.get("reference_no"),
+                narration: r.get("narration"),
+                notes: r.get("notes"),
+                trade_details,
+                debit: r.get("debit"),
+                credit: r.get("credit"),
+                status: VoucherStatus::from_db(r.get::<String, _>("status").as_str()),
+            });
+        }
 
         Ok(build_party_statement(
             party,
@@ -285,6 +288,71 @@ impl PostgresStore {
             base_opening + prior_net,
             raw_entries,
         ))
+    }
+
+    async fn fetch_trade_detail_by_voucher(
+        &self,
+        voucher_id: Uuid,
+    ) -> Result<Option<TradeLedgerDetail>, DbError> {
+        let Some(tr) = sqlx::query(
+            r#"SELECT id, bill_prefix, bill_no, trade_mode, notes
+               FROM trades WHERE firm_id = $1 AND voucher_id = $2 LIMIT 1"#,
+        )
+        .bind(self.firm_id)
+        .bind(voucher_id)
+        .fetch_optional(&self.pool)
+        .await?
+        else {
+            return Ok(None);
+        };
+        let trade_id: Uuid = tr.get("id");
+        let bill_prefix: String = tr.get("bill_prefix");
+        let bill_no: i64 = tr.get("bill_no");
+
+        let line_rows = sqlx::query(
+            r#"SELECT commodity_name, lot_no, bags_or_crates, gross_weight, tare_weight,
+                      net_weight, rate, amount
+               FROM trade_lines WHERE trade_id = $1 ORDER BY line_no"#,
+        )
+        .bind(trade_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let lines = line_rows
+            .into_iter()
+            .map(|lr| TradeLine {
+                commodity_name: lr.get("commodity_name"),
+                lot_no: lr.get("lot_no"),
+                bags_or_crates: lr.get("bags_or_crates"),
+                gross_weight: lr.get("gross_weight"),
+                tare_weight: lr.get("tare_weight"),
+                net_weight: lr.get("net_weight"),
+                rate: lr.get("rate"),
+                amount: lr.get("amount"),
+            })
+            .collect();
+
+        let charge_rows = sqlx::query(
+            r#"SELECT label, side, amount FROM trade_charges WHERE trade_id = $1 ORDER BY id"#,
+        )
+        .bind(trade_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let charges = charge_rows
+            .into_iter()
+            .map(|cr| TradeCharge {
+                label: cr.get("label"),
+                side: ChargeSide::from_db(cr.get::<String, _>("side").as_str()),
+                amount: cr.get("amount"),
+            })
+            .collect();
+
+        Ok(Some(TradeLedgerDetail {
+            trade_mode: TradeMode::from_db(tr.get::<String, _>("trade_mode").as_str()),
+            bill_no: format!("{bill_prefix}-{bill_no:05}"),
+            lines,
+            charges,
+            notes: tr.get("notes"),
+        }))
     }
 
     pub async fn create_party(&self, req: NewPartyRequest) -> Result<Party, DbError> {
@@ -469,11 +537,11 @@ impl PostgresStore {
             r#"INSERT INTO vouchers (
                    id, firm_id, voucher_no, voucher_prefix, voucher_date, voucher_type,
                    payment_mode, party_id, party_name_snap, amount, reference_no,
-                   narration, status, created_by, workstation, created_at
+                   narration, notes, status, created_by, workstation, created_at
                ) VALUES (
                    $1, $2, $3, $4, $5, $6,
                    $7, $8, $9, $10, $11,
-                   $12, 'posted', $13, $14, $15
+                   $12, $13, 'posted', $14, $15, $16
                )"#,
         )
         .bind(voucher_id)
@@ -488,6 +556,7 @@ impl PostgresStore {
         .bind(req.amount)
         .bind(req.reference_no.as_deref())
         .bind(req.narration.trim())
+        .bind(req.notes.trim())
         .bind(&req.created_by)
         .bind(req.workstation.as_deref())
         .bind(now)
@@ -542,6 +611,110 @@ impl PostgresStore {
             amount: req.amount,
             reference_no: req.reference_no,
             narration: req.narration.trim().to_string(),
+            notes: req.notes.trim().to_string(),
+            status: VoucherStatus::Posted,
+            void_reason: None,
+            created_by: req.created_by,
+            workstation: req.workstation,
+            created_at: now,
+            entries,
+        })
+    }
+
+    pub async fn post_manual_journal(&self, req: ManualJournalRequest) -> Result<Voucher, DbError> {
+        let voucher_id = Uuid::new_v4();
+        let (entries, amount) = build_manual_journal_entries(voucher_id, &req)?;
+        let prefix = VoucherType::Journal.prefix();
+
+        let mut tx = self.pool.begin().await?;
+        let next_no: i64 = sqlx::query_scalar(
+            r#"SELECT COALESCE(MAX(voucher_no), 0) + 1
+               FROM vouchers
+               WHERE firm_id = $1 AND voucher_prefix = $2"#,
+        )
+        .bind(self.firm_id)
+        .bind(prefix)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let now = Utc::now();
+        let first_party = entries.iter().find_map(|e| e.party_id);
+        sqlx::query(
+            r#"INSERT INTO vouchers (
+                   id, firm_id, voucher_no, voucher_prefix, voucher_date, voucher_type,
+                   payment_mode, party_id, party_name_snap, amount, reference_no,
+                   narration, notes, status, created_by, workstation, created_at
+               ) VALUES (
+                   $1, $2, $3, $4, $5, 'journal',
+                   'mixed', $6, NULL, $7, $8,
+                   $9, $10, 'posted', $11, $12, $13
+               )"#,
+        )
+        .bind(voucher_id)
+        .bind(self.firm_id)
+        .bind(next_no)
+        .bind(prefix)
+        .bind(req.voucher_date)
+        .bind(first_party)
+        .bind(amount)
+        .bind(req.reference_no.as_deref())
+        .bind(req.narration.trim())
+        .bind(req.notes.trim())
+        .bind(&req.created_by)
+        .bind(req.workstation.as_deref())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+
+        for entry in &entries {
+            sqlx::query(
+                r#"INSERT INTO voucher_entries (id, voucher_id, line_no, account_id, party_id, debit, credit, memo)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"#,
+            )
+            .bind(entry.id)
+            .bind(voucher_id)
+            .bind(entry.line_no)
+            .bind(entry.account_id)
+            .bind(entry.party_id)
+            .bind(entry.debit)
+            .bind(entry.credit)
+            .bind(entry.memo.as_deref())
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query(
+            r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
+               VALUES ($1, 'journal', $2, 'create', $3, $4, $5)"#,
+        )
+        .bind(self.firm_id)
+        .bind(voucher_id)
+        .bind(&req.created_by)
+        .bind(req.workstation.as_deref())
+        .bind(serde_json::json!({
+            "voucher_no": format!("{prefix}-{next_no:05}"),
+            "amount": amount.to_string(),
+            "lines": entries.len(),
+        }))
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+
+        Ok(Voucher {
+            id: voucher_id,
+            firm_id: self.firm_id,
+            voucher_no: next_no,
+            voucher_prefix: prefix.to_string(),
+            voucher_date: req.voucher_date,
+            voucher_type: VoucherType::Journal,
+            payment_mode: PaymentMode::Mixed,
+            party_id: first_party,
+            party_name_snap: None,
+            amount,
+            reference_no: req.reference_no,
+            narration: req.narration.trim().to_string(),
+            notes: req.notes.trim().to_string(),
             status: VoucherStatus::Posted,
             void_reason: None,
             created_by: req.created_by,
@@ -621,16 +794,41 @@ impl PostgresStore {
     }
 
     async fn fetch_vouchers_for_date(&self, date: NaiveDate) -> Result<Vec<Voucher>, DbError> {
+        self.load_vouchers_range(
+            &[
+                VoucherType::Receipt,
+                VoucherType::Payment,
+                VoucherType::AdvanceUdhaar,
+                VoucherType::Contra,
+            ],
+            date,
+            date,
+        )
+        .await
+    }
+
+    pub async fn load_vouchers_range(
+        &self,
+        types: &[VoucherType],
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Result<Vec<Voucher>, DbError> {
+        let type_strs: Vec<String> = types.iter().map(|t| t.as_str().to_string()).collect();
         let rows = sqlx::query(
             r#"SELECT id, firm_id, voucher_no, voucher_prefix, voucher_date, voucher_type,
                       payment_mode, party_id, party_name_snap, amount, reference_no,
-                      narration, status, void_reason, created_by, workstation, created_at
+                      narration, notes, status, void_reason, created_by, workstation, created_at
                FROM vouchers
-               WHERE firm_id = $1 AND voucher_date = $2 AND voucher_type != 'journal'
-               ORDER BY created_at DESC, voucher_no DESC"#,
+               WHERE firm_id = $1
+                 AND voucher_date >= $2
+                 AND voucher_date <= $3
+                 AND voucher_type = ANY($4)
+               ORDER BY voucher_date DESC, created_at DESC, voucher_no DESC"#,
         )
         .bind(self.firm_id)
-        .bind(date)
+        .bind(from_date)
+        .bind(to_date)
+        .bind(&type_strs)
         .fetch_all(&self.pool)
         .await?;
 
@@ -672,6 +870,7 @@ impl PostgresStore {
                 amount: r.get("amount"),
                 reference_no: r.get("reference_no"),
                 narration: r.get("narration"),
+                notes: r.get("notes"),
                 status: VoucherStatus::from_db(r.get::<String, _>("status").as_str()),
                 void_reason: r.get("void_reason"),
                 created_by: r.get("created_by"),
@@ -685,6 +884,14 @@ impl PostgresStore {
     }
 
     pub async fn load_trades(&self, date: NaiveDate) -> Result<Vec<Trade>, DbError> {
+        self.load_trades_range(date, date).await
+    }
+
+    pub async fn load_trades_range(
+        &self,
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Result<Vec<Trade>, DbError> {
         let rows = sqlx::query(
             r#"SELECT t.id, t.firm_id, t.bill_no, t.bill_prefix, t.trade_date, t.trade_mode,
                       t.seller_party_id, sp.name AS seller_name,
@@ -694,11 +901,12 @@ impl PostgresStore {
                FROM trades t
                LEFT JOIN parties sp ON sp.id = t.seller_party_id
                LEFT JOIN parties bp ON bp.id = t.buyer_party_id
-               WHERE t.firm_id = $1 AND t.trade_date = $2
-               ORDER BY t.created_at DESC, t.bill_no DESC"#,
+               WHERE t.firm_id = $1 AND t.trade_date >= $2 AND t.trade_date <= $3
+               ORDER BY t.trade_date DESC, t.created_at DESC, t.bill_no DESC"#,
         )
         .bind(self.firm_id)
-        .bind(date)
+        .bind(from_date)
+        .bind(to_date)
         .fetch_all(&self.pool)
         .await?;
 
@@ -1811,17 +2019,17 @@ async fn ensure_default_firm_and_accounts(pool: &PgPool) -> Result<Uuid, DbError
     };
 
     let defaults = [
-        ("1001", "Cash in Hand (Galla)", "asset", "cash"),
+        ("1001", "Cash in Hand", "asset", "cash"),
         ("1002", "Primary Bank A/c", "asset", "bank"),
         ("1003", "UPI / QR Settlement", "asset", "upi"),
-        ("1100", "Buyer Receivables (Kharedar)", "asset", "receivable"),
-        ("1200", "Farmer / Staff Advances (Udhaar)", "asset", "advance_udhaar"),
-        ("2100", "Farmer / Supplier Payables (Kisan)", "liability", "payable"),
-        ("4001", "Commission Income (Arhat)", "income", "commission_income"),
+        ("1100", "Buyer Receivables", "asset", "receivable"),
+        ("1200", "Farmer / Staff Advances", "asset", "advance_udhaar"),
+        ("2100", "Farmer / Supplier Payables", "liability", "payable"),
+        ("4001", "Commission Income", "income", "commission_income"),
         ("4002", "Direct Trading Sales", "income", "trading_sales"),
         ("5001", "Direct Trading Purchases", "expense", "trading_purchase"),
         ("5002", "Mandi Fee / Cess", "expense", "mandi_fee"),
-        ("5003", "Hamali / Loading Charges", "expense", "hamali_expense"),
+        ("5003", "Loading Charges", "expense", "hamali_expense"),
     ];
 
     for (code, name, acc_type, subtype) in defaults {
@@ -1844,7 +2052,7 @@ async fn ensure_default_firm_and_accounts(pool: &PgPool) -> Result<Uuid, DbError
         ("MGBOX", "Mango Wooden Box", Decimal::from(80)),
         ("GRCRT", "Grape Carton", Decimal::from(40)),
         ("APCRT", "Apple Carton", Decimal::from(60)),
-        ("GUNNY", "Gunny Bag (Bardana)", Decimal::from(50)),
+        ("GUNNY", "Gunny Bag", Decimal::from(50)),
     ];
 
     for (code, name, rate) in default_crates {

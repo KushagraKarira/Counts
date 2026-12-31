@@ -66,7 +66,7 @@ pub fn show(
                 ui.set_width(ui.available_width());
                 ui.label(
                     RichText::new(
-                        "Locked — only `root` can change the database pointer, software settings, default tax/arhat parameters, or install updates.",
+                        "Locked — only `root` can change the database pointer, software settings, default tax/commission parameters, or install updates.",
                     )
                     .color(p.warning_fg)
                     .size(12.0),
@@ -79,7 +79,7 @@ pub fn show(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.columns(2, |cols| {
-                // Firm profile & mandi parameters
+                // Firm profile & default parameters
                 egui::Frame::new()
                     .fill(p.bg_card)
                     .stroke(egui::Stroke::new(1.0, p.border))
@@ -89,7 +89,7 @@ pub fn show(
                         ui.set_width(ui.available_width());
                         ui.set_min_height(330.0);
                         ui.label(crate::theme::semibold_text(
-                            "Firm & Mandi Parameters",
+                            "Firm & Default Parameters",
                             15.0,
                             p.text_primary,
                         ));
@@ -108,18 +108,18 @@ pub fn show(
                                     );
                                     ui.end_row();
 
-                                    opt_row(ui, "Mandi / Yard", &mut firm.mandi_name, input_w);
+                                    opt_row(ui, "Market / Yard", &mut firm.mandi_name, input_w);
                                     opt_row(ui, "Address", &mut firm.address, input_w);
                                     opt_row(ui, "City", &mut firm.city, input_w);
                                     opt_row(ui, "Phone", &mut firm.phone, input_w);
-                                    opt_row(ui, "APMC License", &mut firm.license_no, input_w);
+                                    opt_row(ui, "License No.", &mut firm.license_no, input_w);
                                     opt_row(ui, "GSTIN", &mut firm.gstin, input_w);
 
-                                    ui.label("Default Arhat (%)");
+                                    ui.label("Default Commission (%)");
                                     dec_input(ui, &mut firm.default_arhat_pct, 110.0);
                                     ui.end_row();
 
-                                    ui.label("Default Mandi Tax (%)");
+                                    ui.label("Default Market Fee (%)");
                                     dec_input(ui, &mut firm.default_mandi_tax_pct, 110.0);
                                     ui.end_row();
                                 });

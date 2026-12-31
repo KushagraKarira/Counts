@@ -89,6 +89,17 @@ impl PartyBalanceSummary {
     }
 }
 
+use crate::trade::{TradeCharge, TradeLine, TradeMode};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TradeLedgerDetail {
+    pub trade_mode: TradeMode,
+    pub bill_no: String,
+    pub lines: Vec<TradeLine>,
+    pub charges: Vec<TradeCharge>,
+    pub notes: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawPartyEntry {
     pub voucher_id: Uuid,
@@ -98,6 +109,9 @@ pub struct RawPartyEntry {
     pub payment_mode: PaymentMode,
     pub reference_no: Option<String>,
     pub narration: String,
+    #[serde(default)]
+    pub notes: String,
+    pub trade_details: Option<TradeLedgerDetail>,
     pub debit: Decimal,
     pub credit: Decimal,
     pub status: VoucherStatus,
@@ -112,11 +126,20 @@ pub struct PartyLedgerRow {
     pub payment_mode: PaymentMode,
     pub reference_no: Option<String>,
     pub narration: String,
+    #[serde(default)]
+    pub notes: String,
+    pub trade_details: Option<TradeLedgerDetail>,
     pub debit: Decimal,
     pub credit: Decimal,
     pub running_balance: Decimal,
     pub running_side: BalanceSide,
     pub status: VoucherStatus,
+}
+
+impl PartyLedgerRow {
+    pub fn is_purchase_or_sale(&self) -> bool {
+        self.trade_details.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,6 +154,75 @@ pub struct PartyStatement {
     pub closing_balance: Decimal,
     pub closing_side: BalanceSide,
     pub rows: Vec<PartyLedgerRow>,
+}
+
+impl PartyStatement {
+    /// Returns a view of the statement optionally restricted to Purchase/Sale trade entries only.
+    pub fn filtered(&self, only_purchase_sale: bool) -> Self {
+        if !only_purchase_sale {
+            return self.clone();
+        }
+        let rows: Vec<PartyLedgerRow> = self
+            .rows
+            .iter()
+            .filter(|r| r.is_purchase_or_sale())
+            .cloned()
+            .collect();
+        let total_debit: Decimal = rows
+            .iter()
+            .filter(|r| r.status == VoucherStatus::Posted)
+            .map(|r| r.debit)
+            .sum();
+        let total_credit: Decimal = rows
+            .iter()
+            .filter(|r| r.status == VoucherStatus::Posted)
+            .map(|r| r.credit)
+            .sum();
+        Self {
+            party: self.party.clone(),
+            from_date: self.from_date,
+            to_date: self.to_date,
+            opening_balance: self.opening_balance,
+            opening_side: self.opening_side,
+            total_debit: total_debit.round_dp(2),
+            total_credit: total_credit.round_dp(2),
+            closing_balance: self.closing_balance,
+            closing_side: self.closing_side,
+            rows,
+        }
+    }
+}
+
+/// Builds a `https://wa.me/...` URL normalized for Indian 10-digit phone numbers.
+pub fn whatsapp_ledger_url(phone: &str, message: &str) -> String {
+    let digits: String = phone.chars().filter(|c| c.is_ascii_digit()).collect();
+    let normalized = if digits.len() == 10 {
+        format!("91{digits}")
+    } else if digits.len() == 11 && digits.starts_with('0') {
+        format!("91{}", &digits[1..])
+    } else {
+        digits
+    };
+    let encoded = percent_encode_query(message);
+    if normalized.is_empty() {
+        format!("https://wa.me/?text={encoded}")
+    } else {
+        format!("https://wa.me/{normalized}?text={encoded}")
+    }
+}
+
+fn percent_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 /// Builds a running-balance statement from a carry-forward opening signed balance and period entries.
@@ -163,6 +255,8 @@ pub fn build_party_statement(
             payment_mode: entry.payment_mode,
             reference_no: entry.reference_no,
             narration: entry.narration,
+            notes: entry.notes,
+            trade_details: entry.trade_details,
             debit: entry.debit.round_dp(2),
             credit: entry.credit.round_dp(2),
             running_balance,
@@ -242,6 +336,8 @@ mod tests {
                 payment_mode: PaymentMode::Cash,
                 reference_no: None,
                 narration: "Paid farmer".into(),
+                notes: String::new(),
+                trade_details: None,
                 debit: Decimal::from(4000),
                 credit: Decimal::ZERO,
                 status: VoucherStatus::Posted,
@@ -254,6 +350,8 @@ mod tests {
                 payment_mode: PaymentMode::Cash,
                 reference_no: None,
                 narration: "Mistake".into(),
+                notes: String::new(),
+                trade_details: None,
                 debit: Decimal::from(9999),
                 credit: Decimal::ZERO,
                 status: VoucherStatus::Voided,
@@ -266,6 +364,8 @@ mod tests {
                 payment_mode: PaymentMode::Upi,
                 reference_no: None,
                 narration: "Refund".into(),
+                notes: String::new(),
+                trade_details: None,
                 debit: Decimal::ZERO,
                 credit: Decimal::from(1500),
                 status: VoucherStatus::Posted,

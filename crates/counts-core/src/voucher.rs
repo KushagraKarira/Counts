@@ -17,10 +17,10 @@ pub enum VoucherType {
 impl VoucherType {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Receipt => "Receipt (Jama)",
-            Self::Payment => "Payment (Bhugtan)",
-            Self::AdvanceUdhaar => "Advance / Udhaar",
-            Self::Contra => "Contra (Cash ↔ Bank)",
+            Self::Receipt => "Receipt",
+            Self::Payment => "Payment",
+            Self::AdvanceUdhaar => "Advance",
+            Self::Contra => "Contra (Cash / Bank)",
             Self::Journal => "Journal",
         }
     }
@@ -29,7 +29,7 @@ impl VoucherType {
         match self {
             Self::Receipt => "Receipt",
             Self::Payment => "Payment",
-            Self::AdvanceUdhaar => "Udhaar",
+            Self::AdvanceUdhaar => "Advance",
             Self::Contra => "Contra",
             Self::Journal => "Journal",
         }
@@ -39,7 +39,7 @@ impl VoucherType {
         match self {
             Self::Receipt => "RC",
             Self::Payment => "PM",
-            Self::AdvanceUdhaar => "UD",
+            Self::AdvanceUdhaar => "AD",
             Self::Contra => "CT",
             Self::Journal => "JV",
         }
@@ -171,6 +171,8 @@ pub struct Voucher {
     pub amount: Decimal,
     pub reference_no: Option<String>,
     pub narration: String,
+    #[serde(default)]
+    pub notes: String,
     pub status: VoucherStatus,
     pub void_reason: Option<String>,
     pub created_by: String,
@@ -205,16 +207,108 @@ pub struct NewVoucherRequest {
     pub party_name: Option<String>,
     /// Primary cash/bank/UPI account on the firm side.
     pub cash_or_bank_account_id: Uuid,
-    /// Counterpart account (party receivable/payable, advance/udhaar, or destination bank for contra).
+    /// Counterpart account (party receivable/payable, advance, or destination bank for contra).
     pub counter_account_id: Uuid,
     pub amount: Decimal,
     pub reference_no: Option<String>,
     pub narration: String,
+    #[serde(default)]
+    pub notes: String,
     pub created_by: String,
     pub workstation: Option<String>,
 }
 
-/// Validates and builds balanced double-entry lines for a Cashbook/Daybook voucher.
+/// Single line inside a manually entered multi-line Journal voucher.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalLineRequest {
+    pub account_id: Uuid,
+    pub party_id: Option<Uuid>,
+    pub debit: Decimal,
+    pub credit: Decimal,
+    pub memo: Option<String>,
+}
+
+/// Request to post a manual balanced Journal voucher (`total debit == total credit`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManualJournalRequest {
+    pub voucher_date: NaiveDate,
+    pub narration: String,
+    #[serde(default)]
+    pub notes: String,
+    pub reference_no: Option<String>,
+    pub lines: Vec<JournalLineRequest>,
+    pub created_by: String,
+    pub workstation: Option<String>,
+}
+
+/// Validates and builds balanced double-entry lines for a manual Journal voucher.
+pub fn build_manual_journal_entries(
+    voucher_id: Uuid,
+    req: &ManualJournalRequest,
+) -> Result<(Vec<VoucherEntry>, Decimal), CoreError> {
+    if req.lines.len() < 2 {
+        return Err(CoreError::InvalidVoucher(
+            "Manual journal requires at least 2 lines (debit and credit).".into(),
+        ));
+    }
+
+    let mut total_dr = Decimal::ZERO;
+    let mut total_cr = Decimal::ZERO;
+    let mut entries = Vec::with_capacity(req.lines.len());
+
+    for (idx, line) in req.lines.iter().enumerate() {
+        let dr = line.debit.round_dp(2);
+        let cr = line.credit.round_dp(2);
+        if dr < Decimal::ZERO || cr < Decimal::ZERO {
+            return Err(CoreError::InvalidVoucher(
+                "Debit and credit amounts cannot be negative.".into(),
+            ));
+        }
+        if dr > Decimal::ZERO && cr > Decimal::ZERO {
+            return Err(CoreError::InvalidVoucher(
+                "Each journal line should have either Debit or Credit, not both.".into(),
+            ));
+        }
+        if dr.is_zero() && cr.is_zero() {
+            return Err(CoreError::InvalidVoucher(
+                "Remove empty journal lines (zero debit and credit).".into(),
+            ));
+        }
+        total_dr += dr;
+        total_cr += cr;
+        entries.push(VoucherEntry {
+            id: Uuid::new_v4(),
+            voucher_id,
+            line_no: (idx + 1) as i32,
+            account_id: line.account_id,
+            party_id: line.party_id,
+            debit: dr,
+            credit: cr,
+            memo: line.memo.as_ref().and_then(|s| {
+                let t = s.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            }),
+        });
+    }
+
+    if total_dr <= Decimal::ZERO {
+        return Err(CoreError::NonPositiveAmount);
+    }
+    if total_dr != total_cr {
+        return Err(CoreError::UnbalancedVoucher {
+            debit: total_dr,
+            credit: total_cr,
+        });
+    }
+
+    Ok((entries, total_dr.round_dp(2)))
+}
+
+/// Validates and builds balanced double-entry lines for a Receipt, Payment, Advance, or Contra voucher.
 pub fn build_balanced_entries(
     voucher_id: Uuid,
     req: &NewVoucherRequest,
@@ -321,9 +415,48 @@ mod tests {
             amount: Decimal::from(amount),
             reference_no: None,
             narration: "Test entry".into(),
+            notes: String::new(),
             created_by: "owner".into(),
             workstation: Some("counter-1".into()),
         }
+    }
+
+    #[test]
+    fn manual_journal_requires_balance() {
+        let vid = Uuid::new_v4();
+        let a1 = Uuid::new_v4();
+        let a2 = Uuid::new_v4();
+        let req = ManualJournalRequest {
+            voucher_date: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            narration: "Year-end adjustment".into(),
+            notes: "Verified".into(),
+            reference_no: None,
+            lines: vec![
+                JournalLineRequest {
+                    account_id: a1,
+                    party_id: None,
+                    debit: Decimal::from(2500),
+                    credit: Decimal::ZERO,
+                    memo: Some("Adjustment Dr".into()),
+                },
+                JournalLineRequest {
+                    account_id: a2,
+                    party_id: None,
+                    debit: Decimal::ZERO,
+                    credit: Decimal::from(2500),
+                    memo: Some("Adjustment Cr".into()),
+                },
+            ],
+            created_by: "admin".into(),
+            workstation: None,
+        };
+        let (entries, total) = build_manual_journal_entries(vid, &req).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(total, Decimal::from(2500));
+
+        let mut bad = req;
+        bad.lines[1].credit = Decimal::from(2000);
+        assert!(build_manual_journal_entries(vid, &bad).is_err());
     }
 
     #[test]

@@ -116,7 +116,7 @@ pub fn show(
             "Total Purchases (Inward)",
             &format_inr(s.total_purchase_value),
             &format!(
-                "Direct: {}  •  Patti: {}",
+                "Direct: {}  •  Comm.: {}",
                 format_inr_plain(s.direct_purchase_net),
                 format_inr_plain(s.patti_seller_net)
             ),
@@ -128,7 +128,7 @@ pub fn show(
             "Total Sales (Outward)",
             &format_inr(s.total_sale_value),
             &format!(
-                "Direct: {}  •  Patti: {}",
+                "Direct: {}  •  Comm.: {}",
                 format_inr_plain(s.direct_sale_net),
                 format_inr_plain(s.patti_buyer_net)
             ),
@@ -137,7 +137,7 @@ pub fn show(
         );
         kpi_card(
             &mut cols[2],
-            "Patti Spread / Charges",
+            "Commission Spread",
             &format_inr(s.patti_commission_spread),
             &format!("Direct Spread: {}", format_inr(s.direct_trade_spread)),
             p.accent,
@@ -189,7 +189,7 @@ pub fn show(
                 ReportsSubTab::ByCommodity,
                 format!("By Commodity ({})", rep.commodities.len()),
             ),
-            (ReportsSubTab::CashAndBardana, "Cash & Bardana Recap".into()),
+            (ReportsSubTab::CashAndBardana, "Cash & Crates Recap".into()),
         ] {
             let selected = state.active_sub_tab == tab;
             let txt = if selected {
@@ -222,8 +222,8 @@ pub fn show(
                 .show(ui, |ui| {
                     trade_section_card(
                         ui,
-                        "All Purchases (Inward — Direct Purchases + Patti Seller)",
-                        "Seller / Farmer",
+                        "All Purchases (Inward — Direct + Commission Seller)",
+                        "Vendor / Seller",
                         "purchases_day_grid",
                         &rep.purchases,
                         s.total_purchase_pkgs,
@@ -237,8 +237,8 @@ pub fn show(
                     ui.add_space(12.0);
                     trade_section_card(
                         ui,
-                        "All Sales (Outward — Direct Sales + Patti Buyer)",
-                        "Buyer / Party",
+                        "All Sales (Outward — Direct + Commission Buyer)",
+                        "Customer / Buyer",
                         "sales_day_grid",
                         &rep.sales,
                         s.total_sale_pkgs,
@@ -313,7 +313,7 @@ pub fn show(
                         ui.set_width(ui.available_width());
                         ui.set_min_height(260.0);
                         ui.label(crate::theme::semibold_text(
-                            "Cashbook Reconciliation",
+                            "Cash Reconciliation",
                             15.0,
                             p.text_primary,
                         ));
@@ -323,11 +323,11 @@ pub fn show(
                             .spacing([24.0, 8.0])
                             .show(ui, |ui| {
                                 recap_row(ui, "Opening Balance", format_inr(s.opening_balance), p.text_primary);
-                                recap_row(ui, "Receipts (+ Jama)", format_inr(s.total_receipts), p.inflow);
-                                recap_row(ui, "Payments (- Bhugtan)", format_inr(s.total_payments), p.outflow);
-                                recap_row(ui, "Advances (- Udhaar)", format_inr(s.total_advances), p.udhaar);
+                                recap_row(ui, "Receipts (+)", format_inr(s.total_receipts), p.inflow);
+                                recap_row(ui, "Payments (-)", format_inr(s.total_payments), p.outflow);
+                                recap_row(ui, "Advances (-)", format_inr(s.total_advances), p.udhaar);
                                 recap_row(ui, "Closing Balance", format_inr(s.closing_balance), p.accent);
-                                recap_row(ui, "Net Cash (Galla)", format_inr(s.cash_net), p.text_primary);
+                                recap_row(ui, "Net Cash in Hand", format_inr(s.cash_net), p.text_primary);
                                 recap_row(ui, "Net UPI / QR", format_inr(s.upi_net), p.text_primary);
                                 recap_row(ui, "Net Bank Transfer", format_inr(s.bank_net), p.text_primary);
                             });
@@ -365,11 +365,11 @@ pub fn show(
                                 );
                                 recap_row(
                                     ui,
-                                    "Auction Pattis",
+                                    "Commission Bills",
                                     format!("{} (Gross {})", s.patti_count, format_inr(s.patti_gross)),
                                     p.accent,
                                 );
-                                recap_row(ui, "Patti Spread / Charges", format_inr(s.patti_commission_spread), p.accent);
+                                recap_row(ui, "Commission Spread", format_inr(s.patti_commission_spread), p.accent);
                                 recap_row(ui, "Direct Trade Spread", format_inr(s.direct_trade_spread), p.text_primary);
                                 recap_row(ui, "Voided Bills", s.voided_trade_count.to_string(), if s.voided_trade_count > 0 { p.outflow } else { p.text_muted });
                                 recap_row(ui, "Crates Issued Today", format!("+{} pcs", s.crates_issued), p.outflow);

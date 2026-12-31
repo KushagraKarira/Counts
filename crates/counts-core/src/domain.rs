@@ -41,11 +41,11 @@ pub enum PartyType {
 impl PartyType {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Farmer => "Farmer (Kisan)",
-            Self::Buyer => "Buyer (Kharedar)",
+            Self::Farmer => "Farmer",
+            Self::Buyer => "Buyer",
             Self::Supplier => "Supplier",
             Self::Trader => "Trader",
-            Self::Staff => "Staff / Hamal",
+            Self::Staff => "Staff / Loader",
             Self::Bank => "Bank",
             Self::Other => "Other",
         }
