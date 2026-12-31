@@ -1,0 +1,13 @@
+pub mod pdf;
+pub mod thermal;
+
+pub use pdf::{PageSize, render_daybook_pdf, render_voucher_pdf};
+pub use thermal::{ThermalWidth, render_voucher_escpos, render_voucher_text};
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum PrintError {
+    #[error("Failed to write output file: {0}")]
+    Io(#[from] std::io::Error),
+}

@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/counts-core",
+    "crates/counts-db",
+    "crates/counts-print",
+    "crates/counts-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+repository = "https://github.com/KushagraKarira/Counts"
+homepage = "https://kushagrakarira.com"
+
+[workspace.dependencies]
+counts-core = { path = "crates/counts-core" }
+counts-db = { path = "crates/counts-db" }
+counts-print = { path = "crates/counts-print" }
+
+chrono = { version = "0.4", features = ["serde"] }
+directories = "6"
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
+egui = { version = "0.38", features = ["default_fonts"] }
+egui_extras = { version = "0.38" }
+flate2 = "1"
+reqwest = { version = "0.13", default-features = false, features = [
+    "blocking",
+    "json",
+    "native-tls",
+] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+rust_decimal = { version = "1", features = ["serde-with-str"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+sqlx = { version = "0.9", default-features = false, features = [
+    "runtime-tokio",
+    "tls-native-tls",
+    "postgres",
+    "macros",
+    "migrate",
+    "rust_decimal",
+    "chrono",
+    "uuid",
+    "json",
+] }
+tar = "0.4"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }

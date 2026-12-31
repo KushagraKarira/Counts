@@ -1,0 +1,108 @@
+use crate::DbError;
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+/// Local workstation configuration stored in the OS config directory
+/// (XDG config on GNOME Linux, `%APPDATA%` on Windows 11).
+/// Passwords are never persisted to disk by default unless the user opts in via env var `COUNTS_DATABASE_URL`.
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub username: String,
+    pub ssl_mode: String,
+    pub workstation_label: String,
+    pub operator_name: String,
+    pub dark_mode: bool,
+    pub thermal_width_mm: u16,
+    pub default_printer_target: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        let host_label = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| "counter-1".to_string());
+        Self {
+            host: "127.0.0.1".to_string(),
+            port: 5432,
+            database: "counts_mandi".to_string(),
+            username: "counts_user".to_string(),
+            ssl_mode: "prefer".to_string(),
+            workstation_label: host_label,
+            operator_name: "Owner".to_string(),
+            dark_mode: false,
+            thermal_width_mm: 80,
+            default_printer_target: String::new(),
+            auto_check_updates: true,
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn config_path() -> Option<PathBuf> {
+        ProjectDirs::from("in", "counts", "Counts").map(|d| d.config_dir().join("config.json"))
+    }
+
+    pub fn load() -> Self {
+        let Some(path) = Self::config_path() else {
+            return Self::default();
+        };
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<PathBuf, DbError> {
+        let path = Self::config_path()
+            .ok_or_else(|| DbError::Config("Could not determine OS config directory".into()))?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| DbError::Config(format!("Serialize config failed: {e}")))?;
+        fs::write(&path, json)?;
+        Ok(path)
+    }
+
+    pub fn postgres_url(&self, password: &str) -> String {
+        if let Ok(env_url) = std::env::var("COUNTS_DATABASE_URL")
+            && !env_url.trim().is_empty()
+            && password.is_empty()
+        {
+            return env_url;
+        }
+        let encoded_user = percent_encode(&self.username);
+        let encoded_pass = percent_encode(password);
+        let encoded_db = percent_encode(&self.database);
+        format!(
+            "postgres://{encoded_user}:{encoded_pass}@{}:{}/{encoded_db}?sslmode={}",
+            self.host.trim(),
+            self.port,
+            self.ssl_mode.trim()
+        )
+    }
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}

@@ -1,0 +1,308 @@
+use counts_core::{Firm, Voucher, amount_in_words_inr, format_inr_plain};
+
+/// Supported thermal receipt paper widths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThermalWidth {
+    Mm58,
+    Mm80,
+}
+
+impl ThermalWidth {
+    pub fn from_mm(mm: u16) -> Self {
+        if mm <= 60 { Self::Mm58 } else { Self::Mm80 }
+    }
+
+    pub fn columns(self) -> usize {
+        match self {
+            Self::Mm58 => 32,
+            Self::Mm80 => 48,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mm58 => "58mm Thermal (32 cols)",
+            Self::Mm80 => "80mm Thermal (48 cols)",
+        }
+    }
+}
+
+/// Renders an ASCII-safe plain-text thermal slip preview (matches ESC/POS column layout).
+pub fn render_voucher_text(firm: &Firm, voucher: &Voucher, width: ThermalWidth) -> String {
+    let cols = width.columns();
+    let sep = "-".repeat(cols);
+    let dsep = "=".repeat(cols);
+    let mut lines: Vec<String> = Vec::new();
+
+    lines.push(center(&firm.name, cols));
+    if let Some(m) = firm.mandi_name.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(center(m, cols));
+    }
+    if let Some(phone) = firm.phone.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(center(&format!("Ph: {phone}"), cols));
+    }
+    if let Some(lic) = firm.license_no.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(center(&format!("Lic: {lic}"), cols));
+    }
+
+    lines.push(dsep.clone());
+    lines.push(center(&voucher.voucher_type.label().to_uppercase(), cols));
+    lines.push(sep.clone());
+
+    lines.push(two_col(
+        &format!("No: {}", voucher.display_number()),
+        &format!("Dt: {}", voucher.voucher_date.format("%d-%m-%Y")),
+        cols,
+    ));
+    lines.push(two_col(
+        &format!("Mode: {}", voucher.payment_mode.label()),
+        &format!("By: {}", voucher.created_by),
+        cols,
+    ));
+
+    if let Some(ref party) = voucher.party_name_snap {
+        lines.push(sep.clone());
+        for l in wrap(&format!("Party: {party}"), cols) {
+            lines.push(l);
+        }
+    }
+
+    if let Some(ref r) = voucher.reference_no.as_deref().filter(|s| !s.is_empty()) {
+        for l in wrap(&format!("Ref: {r}"), cols) {
+            lines.push(l);
+        }
+    }
+
+    if !voucher.narration.trim().is_empty() {
+        for l in wrap(&format!("Note: {}", voucher.narration.trim()), cols) {
+            lines.push(l);
+        }
+    }
+
+    lines.push(dsep.clone());
+    lines.push(two_col(
+        "AMOUNT",
+        &format!("Rs. {}", format_inr_plain(voucher.amount)),
+        cols,
+    ));
+    lines.push(dsep);
+
+    for l in wrap(&amount_in_words_inr(voucher.amount), cols) {
+        lines.push(l);
+    }
+
+    lines.push(String::new());
+    lines.push(two_col("Receiver Sign", "Auth. Sign", cols));
+    lines.push(sep);
+    lines.push(center("Counts by Kushagra Karira", cols));
+    lines.push(center("kushagrakarira.com | JJ Fruits", cols));
+
+    lines.join("\n")
+}
+
+/// Renders raw ESC/POS bytes suitable for `/dev/usb/lp0`, TCP port 9100, or Windows raw spooler.
+pub fn render_voucher_escpos(firm: &Firm, voucher: &Voucher, width: ThermalWidth) -> Vec<u8> {
+    let cols = width.columns();
+    let sep = "-".repeat(cols);
+    let dsep = "=".repeat(cols);
+    let mut out: Vec<u8> = Vec::with_capacity(512);
+
+    // Initialize printer
+    out.extend_from_slice(&[0x1B, 0x40]);
+
+    // Header (centered, bold)
+    out.extend_from_slice(&[0x1B, 0x61, 0x01]); // align center
+    out.extend_from_slice(&[0x1B, 0x45, 0x01]); // bold on
+    push_line(&mut out, &firm.name);
+    out.extend_from_slice(&[0x1B, 0x45, 0x00]); // bold off
+
+    if let Some(m) = firm.mandi_name.as_deref().filter(|s| !s.is_empty()) {
+        push_line(&mut out, m);
+    }
+    if let Some(phone) = firm.phone.as_deref().filter(|s| !s.is_empty()) {
+        push_line(&mut out, &format!("Ph: {phone}"));
+    }
+
+    out.extend_from_slice(&[0x1B, 0x61, 0x00]); // align left
+    push_line(&mut out, &dsep);
+    out.extend_from_slice(&[0x1B, 0x61, 0x01]);
+    out.extend_from_slice(&[0x1B, 0x45, 0x01]);
+    push_line(&mut out, &voucher.voucher_type.label().to_uppercase());
+    out.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    out.extend_from_slice(&[0x1B, 0x61, 0x00]);
+    push_line(&mut out, &sep);
+
+    push_line(
+        &mut out,
+        &two_col(
+            &format!("No: {}", voucher.display_number()),
+            &format!("Dt: {}", voucher.voucher_date.format("%d-%m-%Y")),
+            cols,
+        ),
+    );
+    push_line(
+        &mut out,
+        &two_col(
+            &format!("Mode: {}", voucher.payment_mode.label()),
+            &format!("By: {}", voucher.created_by),
+            cols,
+        ),
+    );
+
+    if let Some(ref party) = voucher.party_name_snap {
+        for l in wrap(&format!("Party: {party}"), cols) {
+            push_line(&mut out, &l);
+        }
+    }
+    if let Some(ref r) = voucher.reference_no.as_deref().filter(|s| !s.is_empty()) {
+        for l in wrap(&format!("Ref: {r}"), cols) {
+            push_line(&mut out, &l);
+        }
+    }
+    if !voucher.narration.trim().is_empty() {
+        for l in wrap(&format!("Note: {}", voucher.narration.trim()), cols) {
+            push_line(&mut out, &l);
+        }
+    }
+
+    push_line(&mut out, &dsep);
+    // Bold + double-height total
+    out.extend_from_slice(&[0x1B, 0x45, 0x01]);
+    out.extend_from_slice(&[0x1D, 0x21, 0x01]);
+    push_line(
+        &mut out,
+        &two_col(
+            "AMOUNT",
+            &format!("Rs. {}", format_inr_plain(voucher.amount)),
+            cols,
+        ),
+    );
+    out.extend_from_slice(&[0x1D, 0x21, 0x00]);
+    out.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    push_line(&mut out, &dsep);
+
+    for l in wrap(&amount_in_words_inr(voucher.amount), cols) {
+        push_line(&mut out, &l);
+    }
+
+    push_line(&mut out, "");
+    push_line(&mut out, &two_col("Receiver Sign", "Auth. Sign", cols));
+    push_line(&mut out, &sep);
+    out.extend_from_slice(&[0x1B, 0x61, 0x01]);
+    push_line(&mut out, "Counts by Kushagra Karira");
+    push_line(&mut out, "kushagrakarira.com | JJ Fruits");
+    out.extend_from_slice(&[0x1B, 0x61, 0x00]);
+
+    // Feed 4 lines & partial cut (GS V 66 0)
+    out.extend_from_slice(b"\n\n\n\n");
+    out.extend_from_slice(&[0x1D, 0x56, 0x42, 0x00]);
+    out
+}
+
+fn push_line(out: &mut Vec<u8>, text: &str) {
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            out.push(ch as u8);
+        } else {
+            out.push(b'?');
+        }
+    }
+    out.push(b'\n');
+}
+
+fn center(text: &str, width: usize) -> String {
+    let trimmed = if text.len() > width {
+        &text[..width]
+    } else {
+        text
+    };
+    let pad = width.saturating_sub(trimmed.len()) / 2;
+    format!("{}{}", " ".repeat(pad), trimmed)
+}
+
+fn two_col(left: &str, right: &str, width: usize) -> String {
+    let space = width.saturating_sub(left.len() + right.len());
+    if space >= 1 {
+        format!("{left}{}{right}", " ".repeat(space))
+    } else {
+        format!("{left} {right}")
+    }
+}
+
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if current.is_empty() {
+            current.push_str(word);
+        } else if current.len() + 1 + word.len() <= width {
+            current.push(' ');
+            current.push_str(word);
+        } else {
+            lines.push(current);
+            current = word.to_string();
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+    use counts_core::{PaymentMode, VoucherStatus, VoucherType};
+    use rust_decimal::Decimal;
+    use uuid::Uuid;
+
+    #[test]
+    fn generates_thermal_text_and_escpos() {
+        let firm = Firm {
+            id: Uuid::new_v4(),
+            name: "Test Mandi Firm".into(),
+            legal_name: None,
+            mandi_name: Some("APMC Yard".into()),
+            address: None,
+            city: None,
+            state: None,
+            phone: Some("9999999999".into()),
+            gstin: None,
+            license_no: Some("LIC-01".into()),
+            default_arhat_pct: Decimal::from(6),
+            default_mandi_tax_pct: Decimal::from(1),
+        };
+        let voucher = Voucher {
+            id: Uuid::new_v4(),
+            firm_id: firm.id,
+            voucher_no: 42,
+            voucher_prefix: "RC".into(),
+            voucher_date: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            voucher_type: VoucherType::Receipt,
+            payment_mode: PaymentMode::Cash,
+            party_id: None,
+            party_name_snap: Some("Ramesh Patil".into()),
+            amount: Decimal::from(12500),
+            reference_no: Some("PT-10".into()),
+            narration: "Onion payment".into(),
+            status: VoucherStatus::Posted,
+            void_reason: None,
+            created_by: "Owner".into(),
+            workstation: Some("counter-1".into()),
+            created_at: chrono::Utc::now(),
+            entries: Vec::new(),
+        };
+
+        let txt = render_voucher_text(&firm, &voucher, ThermalWidth::Mm58);
+        assert!(txt.contains("RC-00042"));
+        assert!(txt.contains("Rs. 12,500.00"));
+
+        let bytes = render_voucher_escpos(&firm, &voucher, ThermalWidth::Mm80);
+        assert!(bytes.starts_with(&[0x1B, 0x40]));
+        assert!(bytes.ends_with(&[0x1D, 0x56, 0x42, 0x00]));
+    }
+}
