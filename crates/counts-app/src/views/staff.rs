@@ -89,7 +89,7 @@ pub fn show(
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .add(egui::Button::new(RichText::new("+ Add Staff User").strong()).fill(p.accent))
+                .add(crate::theme::primary_button("+ Add Staff User", p))
                 .clicked()
             {
                 state.add_open = !state.add_open;
@@ -176,7 +176,7 @@ pub fn show(
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new("Create User").fill(p.accent))
+                        .add(crate::theme::primary_button("Create User", p))
                         .clicked()
                     {
                         if state.new_username.trim().is_empty()
@@ -304,7 +304,7 @@ pub fn show(
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new("Save Changes").fill(p.accent))
+                        .add(crate::theme::primary_button("Save Changes", p))
                         .clicked()
                     {
                         action = StaffAction::UpdateUser {
@@ -339,7 +339,7 @@ pub fn show(
                     if ui
                         .add_enabled(
                             state.reset_password.len() >= 4,
-                            egui::Button::new("Set New Password").fill(p.accent),
+                            crate::theme::primary_button("Set New Password", p),
                         )
                         .clicked()
                     {

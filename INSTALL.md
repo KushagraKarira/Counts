@@ -46,13 +46,7 @@ Replace `YOUR_USER` with your Linux username (`echo $USER`).
 
 ---
 
-## 2. Try Preview Mode (No Database Needed)
-
-Launch Counts and click **Open Preview Mode** on the startup screen. It loads sample **JJ Fruits** data in memory (Receipts, Payments, Ledger balances with a credit-limit alert, a Commission Bill, a direct sale, crates, and default fruits) so you can test the UI, thermal slip previews, PDF exports, printing, and WhatsApp sharing immediately. **Changes in Preview Mode are not saved.**
-
----
-
-## 3. PostgreSQL Server Setup (Live Multi-PC Mode)
+## 2. PostgreSQL Server Setup (Live Multi-PC Mode)
 
 Install **PostgreSQL 14 or newer** on a dedicated **Raspberry Pi 3B+/4/5**, the main counter PC, or a local office server.
 
@@ -146,7 +140,7 @@ On the **server PC** only (skip if running everything on a single PC):
 
 ---
 
-## 4. Connect Counts on Counter PCs
+## 3. Connect Counts on Counter PCs
 
 On each counter PC:
 1. Launch Counts and fill in:
@@ -154,19 +148,20 @@ On each counter PC:
    - **Port:** `5432`
    - **Database:** `counts_mandi`
    - **Username:** `counts_user`
-   - **Password:** the password you created above *(never saved to disk)*
+   - **Password:** the password you created above
    - **Station / Counter:** a unique label like `counter-1`, `cash-desk`, or `auction-yard` (recorded in `audit_log`)
-2. Click **Connect to PostgreSQL**.
+2. Optionally check **Save password & auto-connect on startup** (file permissions are restricted to `0600` on Linux; you can clear it anytime in **Settings & Updates**).
+3. Click **Connect to PostgreSQL**.
 
-*(Optional environment variable)* Set `COUNTS_DATABASE_URL` instead of typing credentials at launch:
+*(Optional environment variable)* Set `COUNTS_DATABASE_URL` instead of typing credentials at launch — Counts connects automatically on startup:
 ```bash
 export COUNTS_DATABASE_URL="postgres://counts_user:YOUR_PASSWORD@192.168.1.31:5432/counts_mandi?sslmode=prefer"
 ```
-Non-secret workstation settings (host, port, database, username, station label, theme, thermal paper width, auto-update toggle) are saved to your OS config folder when you connect or save in **Settings & Updates**.
+Workstation settings (host, port, database, username, station label, auto-connect, theme, thermal paper width, auto-update toggle) are saved to your OS config folder when you connect or save in **Settings & Updates**.
 
 ---
 
-## 5. Backups & Restore
+## 4. Backups & Restore
 
 If you used [`scripts/setup-rpi-postgres.sh`](scripts/setup-rpi-postgres.sh), nightly backups are already scheduled to `/var/backups/counts/` (30-day retention).
 
@@ -183,13 +178,12 @@ sudo -u postgres pg_restore -d counts_mandi --clean --if-exists /var/backups/cou
 
 ---
 
-## 6. First-Run Checklist (JJ Fruits)
+## 5. First-Run Checklist (JJ Fruits)
 
 1. When connecting to a fresh PostgreSQL database with no users, create your **`root`** account on the **First-Run Setup** screen *(no default password is used; passwords are stored as Argon2id hashes)*.
-   - In **Preview Mode**, use the **Quick Role Switcher (`PREVIEW ONLY`)** to test `root`, `admin`, `accountant`, and `emp`.
 2. Open **Settings & Updates** *(as `root`)*:
    - Fill in **Firm & Default Parameters** (address, city, phone, license no., GSTIN, default commission %, default market fee %) and click **Save Firm Profile**.
-   - Set **Counter / PC Label**, **Thermal Paper** (`58 mm` or `80 mm`), **Appearance** (`Auto`, `Light`, or `Dark`), and **Auto-check on startup**, then click **Save Workstation Settings**.
+   - Set **Counter / PC Label**, **Thermal Paper** (`58 mm` or `80 mm`), **Appearance** (`Auto`, `Light`, or `Dark`), **Auto-connect on startup**, and **Auto-check on startup**, then click **Save Workstation Settings**.
 3. Open **Staff & Roles (`F9`)** to create accounts for your team (`emp`, `accountant`, `admin`, or additional `root` users).
 4. Open **Parties & Fruits (`F11`)** *(as `admin` or `root`)*:
    - Add or edit **Parties** (**Customer**, **Supplier**, **Transporter**, **Expenses**, etc.) with opening `Dr`/`Cr` balances and optional credit limits.
@@ -199,7 +193,7 @@ sudo -u postgres pg_restore -d counts_mandi --clean --if-exists /var/backups/cou
 
 ---
 
-## 7. Building from Source (Developers)
+## 6. Building from Source (Developers)
 
 ### Prerequisites
 
@@ -223,9 +217,9 @@ Release binaries are written to `target/release/counts` (Linux) and `target/rele
 
 ---
 
-## 8. Troubleshooting
+## 7. Troubleshooting
 
-- **`permission denied for schema public` or `permission denied to create extension "pgcrypto"`:** Re-run the `GRANT ALL ON SCHEMA public TO counts_user;` and `CREATE EXTENSION IF NOT EXISTS pgcrypto;` SQL statements as the `postgres` superuser (see Section 3B).
+- **`permission denied for schema public` or `permission denied to create extension "pgcrypto"`:** Re-run the `GRANT ALL ON SCHEMA public TO counts_user;` and `CREATE EXTENSION IF NOT EXISTS pgcrypto;` SQL statements as the `postgres` superuser (see Section 2B).
 - **Counter PC cannot reach server / Raspberry Pi:** Confirm PostgreSQL is listening on `*` (`listen_addresses = '*'`), `pg_hba.conf` allows your LAN subnet, firewall port `5432/tcp` is open on the server, and both devices are on the same network. On the Pi, check `sudo systemctl status postgresql` and `sudo ss -tlnp | grep 5432`.
 - **Raspberry Pi static IP:** Give your Pi a static DHCP reservation on your shop router so counter PCs always reach it at the same IP address.
 - **Auto-updater says "No write permission":** Move the Counts folder into a user-writable directory (`~/.local/share/counts` on Linux or `C:\Users\<Name>\Apps\Counts` on Windows) or download the latest release manually.

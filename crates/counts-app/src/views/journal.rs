@@ -154,7 +154,7 @@ pub fn show(
                     "+ New Journal"
                 };
                 if ui
-                    .add(egui::Button::new(RichText::new(lbl).strong()).fill(p.accent))
+                    .add(crate::theme::primary_button(lbl, p))
                     .clicked()
                 {
                     state.entry_open = !state.entry_open;
@@ -410,9 +410,9 @@ pub fn show(
                     ui.label(RichText::new(diff_txt).strong().color(diff_color).size(12.0));
 
                     ui.add_space(10.0);
-                    let post_btn = egui::Button::new(RichText::new("Post Journal").strong())
-                        .fill(if balanced { p.accent } else { p.bg_subtle })
-                        .min_size(egui::vec2(120.0, 26.0));
+                    let post_bg = if balanced { p.accent } else { p.bg_subtle };
+                    let post_btn = crate::theme::filled_button("Post Journal", post_bg)
+                        .min_size(egui::vec2(120.0, 28.0));
                     if ui.add_enabled(balanced, post_btn).clicked() {
                         match build_manual_journal_request(state, operator_name, workstation) {
                             Ok(req) => {
@@ -681,7 +681,7 @@ pub fn show(
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new("Confirm Void").fill(p.outflow))
+                        .add(crate::theme::filled_button("Confirm Void", p.outflow))
                         .clicked()
                     {
                         let reason = state.void_reason.trim();

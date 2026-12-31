@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod config;
+#[cfg(test)]
 pub mod memory;
 pub mod postgres;
 

@@ -190,7 +190,7 @@ pub fn show(
                 MastersTab::Fruits => "+ New Fruit",
             };
             if ui
-                .add(egui::Button::new(RichText::new(add_lbl).strong()).fill(p.accent))
+                .add(crate::theme::primary_button(add_lbl, p))
                 .clicked()
             {
                 match state.tab {
@@ -323,7 +323,7 @@ pub fn show(
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new(RichText::new("Save Party").strong()).fill(p.accent))
+                        .add(crate::theme::primary_button("Save Party", p))
                         .clicked()
                     {
                         match build_party_req(state) {
@@ -424,7 +424,7 @@ pub fn show(
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new(RichText::new("Save Fruit").strong()).fill(p.accent))
+                        .add(crate::theme::primary_button("Save Fruit", p))
                         .clicked()
                     {
                         match build_fruit_req(state) {

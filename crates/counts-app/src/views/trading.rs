@@ -338,7 +338,7 @@ pub fn show(
                     }
                 };
                 if ui
-                    .add(egui::Button::new(RichText::new(lbl).strong()).fill(p.accent))
+                    .add(crate::theme::primary_button(lbl, p))
                     .clicked()
                 {
                     state.entry_open = !state.entry_open;
@@ -828,7 +828,7 @@ pub fn show(
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new("Confirm Void").fill(p.outflow))
+                        .add(crate::theme::filled_button("Confirm Void", p.outflow))
                         .clicked()
                     {
                         let reason = state.void_reason.trim();
@@ -1163,9 +1163,8 @@ fn show_single_form(
         };
         if ui
             .add(
-                egui::Button::new(RichText::new(post_lbl).strong())
-                    .fill(p.accent)
-                    .min_size(egui::vec2(130.0, 26.0)),
+                crate::theme::primary_button(post_lbl, p)
+                    .min_size(egui::vec2(130.0, 28.0)),
             )
             .clicked()
         {
@@ -1342,9 +1341,8 @@ fn show_bulk_form(
         };
         if ui
             .add(
-                egui::Button::new(RichText::new(btn_lbl).strong())
-                    .fill(p.accent)
-                    .min_size(egui::vec2(145.0, 26.0)),
+                crate::theme::primary_button(btn_lbl, p)
+                    .min_size(egui::vec2(145.0, 28.0)),
             )
             .clicked()
         {

@@ -245,3 +245,28 @@ pub fn semibold_text(text: impl Into<String>, size: f32, color: Color32) -> Rich
         .font(FontId::new(size, FontFamily::Name(FONT_SEMIBOLD.into())))
         .color(color)
 }
+
+/// High-contrast foreground color on top of `bg` (dark ink on bright dark-mode accent, white on light-mode accent).
+pub fn contrast_fg(bg: Color32) -> Color32 {
+    let lum = 0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32;
+    if lum > 150.0 {
+        Color32::from_rgb(15, 23, 42)
+    } else {
+        Color32::WHITE
+    }
+}
+
+/// Filled action button with high-contrast text in both Light and Dark themes.
+pub fn filled_button(label: impl Into<String>, bg: Color32) -> egui::Button<'static> {
+    egui::Button::new(
+        RichText::new(label)
+            .font(FontId::new(12.5, FontFamily::Name(FONT_SEMIBOLD.into())))
+            .color(contrast_fg(bg)),
+    )
+    .fill(bg)
+}
+
+/// Primary filled action button with readable contrast in both Light and Dark modes.
+pub fn primary_button(label: impl Into<String>, p: Palette) -> egui::Button<'static> {
+    filled_button(label, p.accent)
+}

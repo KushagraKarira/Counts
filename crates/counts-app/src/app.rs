@@ -23,7 +23,7 @@ use counts_core::{
     Voucher, VoucherType, format_balance_inr, whatsapp_ledger_url,
 };
 use counts_db::config::AppConfig;
-use counts_db::{CrateSnapshot, DaybookSnapshot, MisSnapshot};
+use counts_db::{CrateSnapshot, DaybookSnapshot, DbError, MisSnapshot};
 use counts_print::{
     PageSize, ThermalWidth, render_crate_balance_pdf, render_day_summary_escpos,
     render_day_summary_pdf, render_mis_batches_pdf, render_party_statement_pdf,
@@ -32,6 +32,8 @@ use counts_print::{
 use eframe::egui::{self, RichText};
 use std::fs;
 use std::process::Command;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,10 +58,16 @@ struct Toast {
     expires_at: Instant,
 }
 
+struct PendingConnect {
+    rx: Receiver<Result<(DataBackend, bool), DbError>>,
+    save_on_success: bool,
+}
+
 pub struct CountsApp {
     config: AppConfig,
     backend: Option<DataBackend>,
     connect_state: ConnectState,
+    pending_connect: Option<PendingConnect>,
     current_user: Option<UserAccount>,
     needs_root_bootstrap: bool,
     login_state: LoginState,
@@ -67,7 +75,7 @@ pub struct CountsApp {
     selected_date: NaiveDate,
     snapshot: Option<DaybookSnapshot>,
 
-    // New clear sections
+    // Voucher & Trade sections
     receipts_state: VoucherSectionState,
     receipts: Vec<Voucher>,
     payments_state: VoucherSectionState,
@@ -111,10 +119,12 @@ impl CountsApp {
             updater.check_in_background(cc.egui_ctx.clone());
         }
 
-        Self {
+        let connect_state = ConnectState::from_config(&config);
+        let mut app = Self {
             config,
             backend: None,
-            connect_state: ConnectState::default(),
+            connect_state,
+            pending_connect: None,
             current_user: None,
             needs_root_bootstrap: false,
             login_state: LoginState::default(),
@@ -148,6 +158,73 @@ impl CountsApp {
             updater,
             update_banner_dismissed: false,
             toast: None,
+        };
+
+        // Automatically connect in the background if COUNTS_DATABASE_URL or saved credentials exist.
+        if let Some(url) = app.config.auto_connect_url() {
+            app.start_connect_async(url, false, cc.egui_ctx.clone());
+        }
+
+        app
+    }
+
+    fn start_connect_async(&mut self, url: String, save_on_success: bool, ctx: egui::Context) {
+        if self.pending_connect.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.connect_state.connecting = true;
+        self.connect_state.status_error = None;
+        self.pending_connect = Some(PendingConnect {
+            rx,
+            save_on_success,
+        });
+
+        thread::spawn(move || {
+            let result = DataBackend::connect_postgres(&url).and_then(|backend| {
+                let needs_bootstrap = !backend.has_any_users().unwrap_or(true);
+                Ok((backend, needs_bootstrap))
+            });
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_connect(&mut self) {
+        let Some(ref pending) = self.pending_connect else {
+            return;
+        };
+        let Ok(res) = pending.rx.try_recv() else {
+            return;
+        };
+        let save_on_success = pending.save_on_success;
+        self.pending_connect = None;
+        self.connect_state.connecting = false;
+
+        match res {
+            Ok((backend, needs_bootstrap)) => {
+                if save_on_success {
+                    if self.config.remember_db_password && !self.connect_state.password.is_empty() {
+                        self.config.saved_db_password = Some(self.connect_state.password.clone());
+                    } else if !self.config.remember_db_password {
+                        self.config.saved_db_password = None;
+                    }
+                    let _ = self.config.save();
+                }
+                self.needs_root_bootstrap = needs_bootstrap;
+                self.backend = Some(backend);
+                self.current_user = None;
+                self.login_state.clear_secrets();
+                self.connect_state.status_error = None;
+                if needs_bootstrap {
+                    self.notify("Connected — create the first `root` account.", false);
+                } else {
+                    self.notify("Connected to PostgreSQL — please sign in.", false);
+                }
+            }
+            Err(e) => {
+                self.connect_state.status_error = Some(format!("Connection failed: {e}"));
+            }
         }
     }
 
@@ -361,20 +438,18 @@ impl CountsApp {
         let ws = self.config.workstation_label.clone();
         match action {
             VoucherViewAction::None => {}
-            VoucherViewAction::ChangeDateRange { from, to } => {
-                match section {
-                    VoucherSection::Receipts => {
-                        self.receipts_state.from_date = from;
-                        self.receipts_state.to_date = to;
-                        self.refresh_receipts();
-                    }
-                    VoucherSection::Payments => {
-                        self.payments_state.from_date = from;
-                        self.payments_state.to_date = to;
-                        self.refresh_payments();
-                    }
+            VoucherViewAction::ChangeDateRange { from, to } => match section {
+                VoucherSection::Receipts => {
+                    self.receipts_state.from_date = from;
+                    self.receipts_state.to_date = to;
+                    self.refresh_receipts();
                 }
-            }
+                VoucherSection::Payments => {
+                    self.payments_state.from_date = from;
+                    self.payments_state.to_date = to;
+                    self.refresh_payments();
+                }
+            },
             VoucherViewAction::Refresh => {
                 self.refresh_snapshot();
                 self.notify(format!("{} refreshed", section.title()), false);
@@ -796,27 +871,6 @@ impl CountsApp {
                     None => {}
                 }
             }
-            LoginAction::PreviewLogin(role) => {
-                let ws = self.config.workstation_label.clone();
-                let res = self
-                    .backend
-                    .as_mut()
-                    .map(|b| b.authenticate_preview_role(role, Some(&ws)));
-                match res {
-                    Some(Ok(user)) => {
-                        self.login_state.clear_secrets();
-                        self.current_user = Some(user.clone());
-                        self.active_tab = NavTab::Receipts;
-                        self.refresh_snapshot();
-                        self.notify(
-                            format!("Preview login as {} ({})", user.username, user.role.as_str()),
-                            false,
-                        );
-                    }
-                    Some(Err(e)) => self.login_state.error = Some(e.to_string()),
-                    None => {}
-                }
-            }
         }
     }
 
@@ -1075,7 +1129,6 @@ impl CountsApp {
             Ok(list) => self.all_commodities = list,
             Err(e) => self.notify(format!("Failed to load fruits: {e}"), true),
         }
-        // Keep archived parties loaded too so Masters can restore them.
         if let Ok(list) = parties_res
             && (self.parties_state.include_archived || self.active_tab == NavTab::Masters)
         {
@@ -1200,7 +1253,11 @@ impl CountsApp {
         }
     }
 
-    fn ledger_pdf_filename(stmt: &PartyStatement, only_purchase_sale: bool, size: PageSize) -> String {
+    fn ledger_pdf_filename(
+        stmt: &PartyStatement,
+        only_purchase_sale: bool,
+        size: PageSize,
+    ) -> String {
         let safe_name: String = stmt
             .party
             .name
@@ -1265,11 +1322,7 @@ impl CountsApp {
                     match backend.set_party_active(party_id, active, &actor, Some(&ws)) {
                         Ok(()) => {
                             self.refresh_snapshot();
-                            let msg = if active {
-                                "Party restored"
-                            } else {
-                                "Party archived"
-                            };
+                            let msg = if active { "Party restored" } else { "Party archived" };
                             self.notify(msg, false);
                         }
                         Err(e) => self.notify(format!("Update failed: {e}"), true),
@@ -1368,7 +1421,9 @@ impl CountsApp {
                     stmt.from_date.format("%d-%m-%Y"),
                     stmt.to_date.format("%d-%m-%Y"),
                     format_balance_inr(stmt.closing_balance, stmt.closing_side),
-                    path.file_name().and_then(|n| n.to_str()).unwrap_or(&default_name),
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&default_name),
                 );
                 let phone = stmt.party.phone.as_deref().unwrap_or("");
                 let url = whatsapp_ledger_url(phone, &message);
@@ -1384,38 +1439,20 @@ impl CountsApp {
         }
     }
 
-    fn handle_connect(&mut self, action: ConnectAction) {
+    fn handle_connect(&mut self, action: ConnectAction, ctx: &egui::Context) {
         match action {
             ConnectAction::None => {}
             ConnectAction::ConnectPostgres { password } => {
                 let url = self.config.postgres_url(&password);
-                match DataBackend::connect_postgres(&url) {
-                    Ok(backend) => {
-                        let _ = self.config.save();
-                        self.needs_root_bootstrap = !backend.has_any_users().unwrap_or(true);
-                        self.backend = Some(backend);
-                        self.current_user = None;
-                        self.login_state.clear_secrets();
-                        self.connect_state.status_error = None;
-                        if self.needs_root_bootstrap {
-                            self.notify("Connected — create the first `root` account.", false);
-                        } else {
-                            self.notify("Connected to PostgreSQL — please sign in.", false);
-                        }
-                    }
-                    Err(e) => {
-                        self.connect_state.status_error =
-                            Some(format!("Connection failed: {e}"));
-                    }
-                }
+                self.connect_state.password = password;
+                self.start_connect_async(url, true, ctx.clone());
             }
-            ConnectAction::OpenPreview => {
-                let backend = DataBackend::preview(self.selected_date);
-                self.needs_root_bootstrap = false;
-                self.backend = Some(backend);
-                self.current_user = None;
-                self.login_state.clear_secrets();
-                self.notify("Preview Mode ready — select a role to explore.", false);
+            ConnectAction::ClearSavedPassword => {
+                self.config.saved_db_password = None;
+                self.config.remember_db_password = false;
+                self.connect_state.password.clear();
+                let _ = self.config.save();
+                self.notify("Saved DB password cleared.", false);
             }
         }
     }
@@ -1536,6 +1573,9 @@ impl eframe::App for CountsApp {
         let ctx = ui.ctx().clone();
         let p = Palette::for_context(&ctx, self.config.theme_mode);
 
+        // Poll background PostgreSQL connection attempt
+        self.poll_connect();
+
         // Poll background GitHub Releases updater
         if let Some(ev) = self.updater.poll() {
             match ev {
@@ -1565,20 +1605,16 @@ impl eframe::App for CountsApp {
             self.toast = None;
         }
 
-        // 1. Database connection screen
+        // 1. Database connection screen (shows spinner while auto-connecting)
         if self.backend.is_none() {
             egui::CentralPanel::default().show(ui, |ui| {
                 let action =
                     views::connect::show(ui, &mut self.config, &mut self.connect_state, p);
-                self.handle_connect(action);
+                self.handle_connect(action, &ctx);
             });
             return;
         }
 
-        let is_preview = self
-            .backend
-            .as_ref()
-            .is_some_and(DataBackend::is_preview);
         let backend_label = self
             .backend
             .as_ref()
@@ -1586,14 +1622,13 @@ impl eframe::App for CountsApp {
             .unwrap_or("Disconnected")
             .to_string();
 
-        // 2. Authentication / first-run root bootstrap / Preview role switcher
+        // 2. Authentication / first-run root bootstrap
         if self.current_user.is_none() {
             egui::CentralPanel::default().show(ui, |ui| {
                 let action = views::login::show(
                     ui,
                     &mut self.login_state,
                     self.needs_root_bootstrap,
-                    is_preview,
                     &backend_label,
                     p,
                 );
@@ -1626,7 +1661,7 @@ impl eframe::App for CountsApp {
         // Sidebar navigation
         egui::Panel::left("counts_nav")
             .resizable(false)
-            .exact_size(214.0)
+            .exact_size(220.0)
             .show(ui, |ui| {
                 ui.add_space(10.0);
                 ui.label(bold_text("Counts", 22.0, p.accent));
@@ -1725,12 +1760,11 @@ impl eframe::App for CountsApp {
                             .strong()
                             .color(role_color),
                     );
-                    let badge_color = if is_preview { p.udhaar } else { p.inflow };
                     ui.label(
                         RichText::new(&backend_label)
                             .size(10.5)
                             .strong()
-                            .color(badge_color),
+                            .color(p.inflow),
                     );
                 });
             });
@@ -1810,25 +1844,6 @@ impl eframe::App for CountsApp {
                     }
                     _ => {}
                 }
-            }
-
-            if is_preview {
-                egui::Frame::new()
-                    .fill(p.warning_bg)
-                    .corner_radius(egui::CornerRadius::same(6))
-                    .inner_margin(egui::Margin::symmetric(12, 6))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(
-                                    "Preview Mode — changes are kept in memory only. Use Sign Out to test another role.",
-                                )
-                                .color(p.warning_fg)
-                                .size(12.0),
-                            );
-                        });
-                    });
-                ui.add_space(8.0);
             }
 
             match self.active_tab {

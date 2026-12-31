@@ -189,7 +189,7 @@ pub fn show(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if can_manage_masters
                 && ui
-                    .add(egui::Button::new(RichText::new("+ New Party").strong()).fill(p.accent))
+                    .add(crate::theme::primary_button("+ New Party", p))
                     .clicked()
             {
                 state.open_new();
@@ -529,7 +529,7 @@ pub fn show(
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .add(egui::Button::new(RichText::new("WhatsApp").strong()).fill(p.inflow))
+                            .add(crate::theme::filled_button("WhatsApp", p.inflow))
                             .on_hover_text("Save PDF and open WhatsApp chat with party summary")
                             .clicked()
                         {
@@ -556,7 +556,7 @@ pub fn show(
                             };
                         }
                         if ui
-                            .add(egui::Button::new("Export PDF").fill(p.accent))
+                            .add(crate::theme::primary_button("Export PDF", p))
                             .clicked()
                         {
                             action = PartiesAction::ExportStatementPdf {
@@ -1172,7 +1172,7 @@ pub fn show(
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new("Save Party").fill(p.accent))
+                        .add(crate::theme::primary_button("Save Party", p))
                         .clicked()
                     {
                         if state.form_name.trim().is_empty() {

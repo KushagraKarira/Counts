@@ -145,7 +145,7 @@ pub fn show(
                 action = CratesAction::ExportBalancePdf(PageSize::A5);
             }
             if ui
-                .add(egui::Button::new("Export A4 PDF").fill(p.accent))
+                .add(crate::theme::primary_button("Export A4 PDF", p))
                 .clicked()
             {
                 action = CratesAction::ExportBalancePdf(PageSize::A4);
@@ -312,7 +312,7 @@ pub fn show(
                     );
 
                     if ui
-                        .add(egui::Button::new(RichText::new("Record").strong()).fill(p.accent))
+                        .add(crate::theme::primary_button("Record", p))
                         .clicked()
                     {
                         match (state.party_id, state.crate_type_id) {
@@ -746,7 +746,7 @@ pub fn show(
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new("Save Crate Type").fill(p.accent))
+                        .add(crate::theme::primary_button("Save Crate Type", p))
                         .clicked()
                     {
                         if state.new_type_code.trim().is_empty()
@@ -806,7 +806,7 @@ pub fn show(
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new("Confirm Void").fill(p.outflow))
+                        .add(crate::theme::filled_button("Confirm Void", p.outflow))
                         .clicked()
                         && !state.void_reason.trim().is_empty()
                     {

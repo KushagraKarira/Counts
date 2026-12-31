@@ -234,7 +234,7 @@ pub fn show(
                     }
                 };
                 if ui
-                    .add(egui::Button::new(RichText::new(lbl).strong()).fill(p.accent))
+                    .add(crate::theme::primary_button(lbl, p))
                     .clicked()
                 {
                     state.entry_open = !state.entry_open;
@@ -519,8 +519,7 @@ pub fn show(
                             };
                             if ui
                                 .add(
-                                    egui::Button::new(RichText::new(save_label).strong())
-                                        .fill(accent_color)
+                                    crate::theme::filled_button(save_label, accent_color)
                                         .min_size(egui::vec2(120.0, 28.0)),
                                 )
                                 .clicked()
@@ -802,7 +801,7 @@ pub fn show(
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new("Save Party").fill(p.accent))
+                        .add(crate::theme::primary_button("Save Party", p))
                         .clicked()
                         && !state.new_party_name.trim().is_empty()
                     {
@@ -895,7 +894,7 @@ pub fn show(
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new("Confirm Void").fill(p.outflow))
+                        .add(crate::theme::filled_button("Confirm Void", p.outflow))
                         .clicked()
                     {
                         let reason = state.void_reason.trim();

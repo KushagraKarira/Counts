@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "counts-app"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "counts-core",
@@ -813,7 +813,7 @@ dependencies = [
 
 [[package]]
 name = "counts-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "rust_decimal",
@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "counts-db"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "chrono",
@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "counts-print"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "counts-core",

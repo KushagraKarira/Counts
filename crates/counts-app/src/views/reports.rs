@@ -66,7 +66,7 @@ pub fn show(
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .add(egui::Button::new("Export A4 PDF").fill(p.accent))
+                .add(crate::theme::primary_button("Export A4 PDF", p))
                 .clicked()
             {
                 action = ReportsAction::ExportPdf(PageSize::A4);
@@ -406,7 +406,7 @@ pub fn show(
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui
-                    .add(egui::Button::new("Save ESC/POS (.bin)").fill(p.accent))
+                    .add(crate::theme::primary_button("Save ESC/POS (.bin)", p))
                     .clicked()
                 {
                     action = ReportsAction::SaveThermalEscpos;

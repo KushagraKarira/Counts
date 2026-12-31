@@ -62,7 +62,7 @@ Counts/
 │   └── 005_masters_fruits_parties.sql # Expands party_type (customer/supplier/transporter/expenses) & commodity rate/notes
 └── crates/
     ├── counts-core/                  # Exact INR math/formatting, ledger, trade, manual journal, crate, RBAC/MIS & day summary rules
-    ├── counts-db/                    # Cross-platform AppConfig, Argon2id auth, sqlx PostgreSQL & Preview stores
+    ├── counts-db/                    # Cross-platform AppConfig (auto-connect), Argon2id auth & sqlx PostgreSQL store
     ├── counts-print/                 # ESC/POS 58/80mm thermal slips & Z-Report + pure-Rust A4/A5 PDF 1.4 generator
     └── counts-app/                   # Native eframe/egui desktop UI + GitHub Releases auto-updater
 ```

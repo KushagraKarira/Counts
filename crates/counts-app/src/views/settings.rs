@@ -126,13 +126,7 @@ pub fn show(
 
                             ui.add_space(12.0);
                             if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Save Firm Profile")
-                                            .color(egui::Color32::WHITE),
-                                    )
-                                    .fill(p.accent),
-                                )
+                                .add(crate::theme::primary_button("Save Firm Profile", p))
                                 .clicked()
                             {
                                 action = SettingsAction::SaveFirm(firm.clone());
@@ -212,14 +206,27 @@ pub fn show(
                                     ui.end_row();
 
                                     ui.label("DB Pointer");
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{}:{}/{}",
-                                            config.host, config.port, config.database
-                                        ))
-                                        .size(11.5)
-                                        .color(p.text_muted),
-                                    );
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{}:{}/{}",
+                                                config.host, config.port, config.database
+                                            ))
+                                            .size(11.5)
+                                            .color(p.text_muted),
+                                        );
+                                        ui.checkbox(
+                                            &mut config.auto_connect,
+                                            "Auto-connect on startup",
+                                        );
+                                        if config.saved_db_password.is_some()
+                                            && ui.small_button("Clear saved DB password").clicked()
+                                        {
+                                            config.saved_db_password = None;
+                                            config.remember_db_password = false;
+                                            action = SettingsAction::SaveConfig;
+                                        }
+                                    });
                                     ui.end_row();
 
                                     ui.label("Updates");
@@ -233,13 +240,10 @@ pub fn show(
                             ui.add_space(16.0);
                             ui.horizontal_wrapped(|ui| {
                                 if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("Save Workstation Settings")
-                                                .color(egui::Color32::WHITE),
-                                        )
-                                        .fill(p.accent),
-                                    )
+                                    .add(crate::theme::primary_button(
+                                        "Save Workstation Settings",
+                                        p,
+                                    ))
                                     .clicked()
                                 {
                                     action = SettingsAction::SaveConfig;
@@ -320,8 +324,7 @@ pub fn show(
                             && info.asset_url.is_some()
                             && ui
                                 .add(
-                                    egui::Button::new(RichText::new("Download & Install").strong())
-                                        .fill(p.accent),
+                                    crate::theme::primary_button("Download & Install", p),
                                 )
                                 .clicked()
                         {
@@ -359,7 +362,7 @@ pub fn show(
                         );
                         if is_root
                             && ui
-                                .add(egui::Button::new("Restart Now").fill(p.inflow))
+                                .add(crate::theme::filled_button("Restart Now", p.inflow))
                                 .clicked()
                         {
                             action = SettingsAction::RestartApp;

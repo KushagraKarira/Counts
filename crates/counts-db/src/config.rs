@@ -42,6 +42,12 @@ pub struct AppConfig {
     pub ssl_mode: String,
     pub workstation_label: String,
     pub operator_name: String,
+    #[serde(default = "default_true")]
+    pub auto_connect: bool,
+    #[serde(default)]
+    pub remember_db_password: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_db_password: Option<String>,
     #[serde(default)]
     pub theme_mode: ThemeMode,
     /// Legacy boolean kept optional for backwards-compatible deserialization of older config files.
@@ -59,13 +65,16 @@ impl Default for AppConfig {
             .or_else(|_| std::env::var("HOSTNAME"))
             .unwrap_or_else(|_| "counter-1".to_string());
         Self {
-            host: "127.0.0.1".to_string(),
+            host: "192.168.1.31".to_string(),
             port: 5432,
             database: "counts_mandi".to_string(),
             username: "counts_user".to_string(),
             ssl_mode: "prefer".to_string(),
             workstation_label: host_label,
             operator_name: "Owner".to_string(),
+            auto_connect: true,
+            remember_db_password: false,
+            saved_db_password: None,
             theme_mode: ThemeMode::Auto,
             dark_mode: None,
             thermal_width_mm: 80,
@@ -118,7 +127,38 @@ impl AppConfig {
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| DbError::Config(format!("Serialize config failed: {e}")))?;
         fs::write(&path, json)?;
+        #[cfg(unix)]
+        if self.saved_db_password.is_some() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
         Ok(path)
+    }
+
+    pub fn has_env_database_url() -> bool {
+        std::env::var("COUNTS_DATABASE_URL")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+    }
+
+    /// Returns the PostgreSQL URL to auto-connect with on startup, if configured.
+    pub fn auto_connect_url(&self) -> Option<String> {
+        if !self.auto_connect {
+            return None;
+        }
+        if let Ok(env_url) = std::env::var("COUNTS_DATABASE_URL")
+            && !env_url.trim().is_empty()
+        {
+            return Some(env_url);
+        }
+        if self.remember_db_password
+            && let Some(ref pw) = self.saved_db_password
+            && !pw.is_empty()
+            && !self.host.trim().is_empty()
+        {
+            return Some(self.postgres_url(pw));
+        }
+        None
     }
 
     pub fn postgres_url(&self, password: &str) -> String {

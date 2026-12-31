@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version tag (e.g. v0.1.0)"
+        description: "Release version tag (e.g. v0.3.1)"
         required: true
         type: string
-        default: "v0.1.0"
+        default: "v0.3.1"
       publish_release:
         description: "Create a GitHub Release with attached executables"
         required: true
@@ -57,9 +57,31 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [[ ! "$INPUT_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]]; then
-            echo "Error: invalid version '$INPUT_VERSION'. Expected format like v0.1.0" >&2
+            echo "Error: invalid version '$INPUT_VERSION'. Expected format like v0.3.1" >&2
             exit 1
           fi
+
+      - name: Sync Cargo.toml version with release tag
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          SEMVER="${INPUT_VERSION#v}"
+          python3 -c '
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          p = pathlib.Path("Cargo.toml")
+          txt = p.read_text(encoding="utf-8")
+          new_txt, n = re.subn(
+              r"(?ms)(^\[workspace\.package\]\s.*?^version\s*=\s*\")[^\"]+(\")",
+              lambda m: m.group(1) + ver + m.group(2),
+              txt,
+              count=1,
+          )
+          assert n == 1, "Failed to update [workspace.package].version in Cargo.toml"
+          p.write_text(new_txt, encoding="utf-8")
+          ' "$SEMVER"
+          grep -n "^version = \"${SEMVER}\"" Cargo.toml
 
       - name: Install Linux GUI & TLS development packages
         if: runner.os == 'Linux'
