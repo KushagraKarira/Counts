@@ -29,9 +29,12 @@ impl BalanceSide {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PartyType {
+    Customer,
+    Supplier,
+    Transporter,
+    Expenses,
     Farmer,
     Buyer,
-    Supplier,
     Trader,
     Staff,
     Bank,
@@ -41,9 +44,12 @@ pub enum PartyType {
 impl PartyType {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Customer => "Customer",
+            Self::Supplier => "Supplier",
+            Self::Transporter => "Transporter",
+            Self::Expenses => "Expenses",
             Self::Farmer => "Farmer",
             Self::Buyer => "Buyer",
-            Self::Supplier => "Supplier",
             Self::Trader => "Trader",
             Self::Staff => "Staff / Loader",
             Self::Bank => "Bank",
@@ -53,9 +59,12 @@ impl PartyType {
 
     pub fn as_str(&self) -> &'static str {
         match self {
+            Self::Customer => "customer",
+            Self::Supplier => "supplier",
+            Self::Transporter => "transporter",
+            Self::Expenses => "expenses",
             Self::Farmer => "farmer",
             Self::Buyer => "buyer",
-            Self::Supplier => "supplier",
             Self::Trader => "trader",
             Self::Staff => "staff",
             Self::Bank => "bank",
@@ -65,9 +74,12 @@ impl PartyType {
 
     pub fn from_db(s: &str) -> Self {
         match s {
+            "customer" => Self::Customer,
+            "supplier" => Self::Supplier,
+            "transporter" => Self::Transporter,
+            "expenses" => Self::Expenses,
             "farmer" => Self::Farmer,
             "buyer" => Self::Buyer,
-            "supplier" => Self::Supplier,
             "trader" => Self::Trader,
             "staff" => Self::Staff,
             "bank" => Self::Bank,
@@ -75,15 +87,86 @@ impl PartyType {
         }
     }
 
-    pub const ALL: [PartyType; 7] = [
+    pub const ALL: [PartyType; 10] = [
+        Self::Customer,
+        Self::Supplier,
+        Self::Transporter,
+        Self::Expenses,
         Self::Farmer,
         Self::Buyer,
-        Self::Supplier,
         Self::Trader,
         Self::Staff,
         Self::Bank,
         Self::Other,
     ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommodityUnit {
+    Kg,
+    Quintal,
+    Bag,
+    Crate,
+    Box,
+    Piece,
+}
+
+impl CommodityUnit {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Kg => "kg",
+            Self::Quintal => "quintal",
+            Self::Bag => "bag",
+            Self::Crate => "crate",
+            Self::Box => "box",
+            Self::Piece => "piece",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Kg => "kg",
+            Self::Quintal => "Quintal",
+            Self::Bag => "Bag",
+            Self::Crate => "Crate",
+            Self::Box => "Box",
+            Self::Piece => "Piece",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "quintal" => Self::Quintal,
+            "bag" => Self::Bag,
+            "crate" => Self::Crate,
+            "box" => Self::Box,
+            "piece" => Self::Piece,
+            _ => Self::Kg,
+        }
+    }
+
+    pub const ALL: [CommodityUnit; 6] = [
+        Self::Kg,
+        Self::Crate,
+        Self::Box,
+        Self::Bag,
+        Self::Quintal,
+        Self::Piece,
+    ];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Commodity {
+    pub id: Uuid,
+    pub firm_id: Uuid,
+    pub name: String,
+    pub unit: CommodityUnit,
+    pub default_rate: Decimal,
+    pub hsn_code: Option<String>,
+    pub gst_rate_pct: Decimal,
+    pub notes: Option<String>,
+    pub is_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

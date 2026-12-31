@@ -261,15 +261,6 @@ impl TradeSectionState {
     }
 }
 
-const FRUIT_PRESETS: [&str; 6] = [
-    "Alphonso Mango",
-    "Nashik Grapes",
-    "Shimla Apple",
-    "Banana",
-    "Pomegranate",
-    "Kinnow",
-];
-
 fn parse_dec(raw: &str) -> Decimal {
     let cleaned = raw.trim().replace(',', "");
     if cleaned.is_empty() {
@@ -293,6 +284,7 @@ pub fn show(
     ui: &mut egui::Ui,
     firm: &Firm,
     parties: &[Party],
+    commodities: &[counts_core::Commodity],
     trades: &[Trade],
     state: &mut TradeSectionState,
     operator_name: &str,
@@ -532,6 +524,7 @@ pub fn show(
                             ui,
                             firm,
                             parties,
+                            commodities,
                             state,
                             operator_name,
                             workstation,
@@ -864,6 +857,7 @@ fn show_single_form(
     ui: &mut egui::Ui,
     firm: &Firm,
     parties: &[Party],
+    commodities: &[counts_core::Commodity],
     state: &mut TradeSectionState,
     operator_name: &str,
     workstation: &str,
@@ -922,18 +916,36 @@ fn show_single_form(
 
     ui.add_space(8.0);
 
-    // Quick fruit preset chips
+    // Quick fruit preset chips from managed Fruits catalog
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Quick fruit:").size(11.0).color(p.text_muted));
-        for fruit in FRUIT_PRESETS {
-            if ui.small_button(fruit).clicked() {
+        let active_fruits: Vec<&counts_core::Commodity> =
+            commodities.iter().filter(|c| c.is_active).collect();
+        if active_fruits.is_empty() {
+            ui.label(
+                RichText::new("No fruits configured yet (add under Parties & Fruits)")
+                    .size(11.0)
+                    .color(p.text_muted),
+            );
+        }
+        for fruit in active_fruits {
+            if ui.small_button(&fruit.name).clicked() {
+                let rate_prefill = if fruit.default_rate > Decimal::ZERO {
+                    format!("{:.2}", fruit.default_rate)
+                } else {
+                    String::new()
+                };
                 if let Some(last) = state.lines.last_mut()
                     && last.commodity.trim().is_empty()
                 {
-                    last.commodity = fruit.into();
+                    last.commodity = fruit.name.clone();
+                    if last.rate.trim().is_empty() && !rate_prefill.is_empty() {
+                        last.rate = rate_prefill;
+                    }
                 } else {
                     state.lines.push(DraftLine {
-                        commodity: fruit.into(),
+                        commodity: fruit.name.clone(),
+                        rate: rate_prefill,
                         ..Default::default()
                     });
                 }

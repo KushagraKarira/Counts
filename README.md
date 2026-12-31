@@ -18,6 +18,7 @@ Native cross-platform mandi wholesale accounting application made by **Kushagra 
   - `admin`: read & write + **MIS Dashboard (`F8`)** + **Reports & Day Summary (`F10`)** + manage `emp` and `accountant` accounts only.
   - `root`: unrestricted control — manages all staff roles, **database pointer** (host/port/db/switch/disconnect), firm parameters (default commission %, market fee %), workstation settings, and updates.
 - **Reports & Day Summary (`F10`, `admin` & `root` only):** All purchases (Direct + Commission Seller) and sales (Direct + Commission Buyer) for the day, commodity-wise breakdown, commission & direct spreads, cash reconciliation, crate totals, 58/80mm thermal **Z-Report**, and multi-page A4/A5 PDF export.
+- **Parties & Fruits (`F11`, `admin` & `root` only):** Manage all party categories (**Customer**, **Supplier**, **Transporter**, **Expenses**, plus Farmer/Buyer/Trader/Staff/Bank/Other) and the **Fruits** catalog (default unit, default rate, HSN, GST %, notes, archive/restore). Active fruits power the live quick-pick chips in Purchase & Sale.
 - **Auto-Updates:** Checks [GitHub Releases](https://github.com/KushagraKarira/Counts/releases) (`KushagraKarira/Counts`) in the background, verifies `.sha256` checksums, safely replaces the running executable, and prompts to restart. Toggle or trigger manually under **Settings & Updates** (`root` installs updates).
 - **UI & Theme:** Bundled **Inter** font family (Regular, Medium, SemiBold, Bold with native `₹` glyph), responsive aligned layouts, and **Auto (Follow OS) / Light / Dark** appearance syncing live with GNOME Linux and Windows 11.
 - **Exact Accounting:** All monetary math uses `rust_decimal` and PostgreSQL `NUMERIC(14,2)` with strict balanced double-entry postings (`debit = credit`) and an immutable `audit_log` table.
@@ -27,10 +28,11 @@ Native cross-platform mandi wholesale accounting application made by **Kushagra 
 ```text
 Counts/
 ├── migrations/
-│   ├── 001_initial_schema.sql   # PostgreSQL schema (firms, FY, users, parties, COA, vouchers, trades, audit_log)
-│   ├── 002_crates_bardana.sql   # Crate/box types and movement ledger
-│   ├── 003_staff_roles_mis.sql  # RBAC role CHECK (emp/accountant/admin/root), last_login_at, MIS index
-│   └── 004_voucher_notes.sql    # Adds vouchers.notes and updates default seeded account/crate names to English
+│   ├── 001_initial_schema.sql      # PostgreSQL schema (firms, FY, users, parties, COA, vouchers, trades, audit_log)
+│   ├── 002_crates_bardana.sql      # Crate/box types and movement ledger
+│   ├── 003_staff_roles_mis.sql     # RBAC role CHECK (emp/accountant/admin/root), last_login_at, MIS index
+│   ├── 004_voucher_notes.sql       # Adds vouchers.notes and updates default seeded account/crate names to English
+│   └── 005_masters_fruits_parties.sql # Expands party_type (customer/supplier/transporter/expenses) & commodity rate/notes
 └── crates/
     ├── counts-core/             # Exact INR math/formatting, ledger, trade, manual journal, crate, RBAC/MIS & day summary rules
     ├── counts-db/               # Cross-platform AppConfig, Argon2id auth, sqlx PostgreSQL & Preview stores
@@ -229,6 +231,7 @@ Release binaries are written to `target/release/counts` (Linux) and `target/rele
 | `F8` | Switch to MIS Dashboard *(`admin` & `root` only)* |
 | `F9` | Switch to Staff & Roles *(`admin` & `root` only)* |
 | `F10` | Switch to Reports & Day Summary *(`admin` & `root` only)* |
+| `F11` | Switch to Parties & Fruits Masters *(`admin` & `root` only)* |
 
 ---
 

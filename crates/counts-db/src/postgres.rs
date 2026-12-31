@@ -1,17 +1,17 @@
 use crate::auth::{hash_password, verify_password};
 use crate::{
-    CrateSnapshot, CrateTypeFormRequest, CreateUserRequest, DaybookSnapshot, DbError, MisSnapshot,
-    NewPartyRequest, PartyFormRequest,
+    CommodityFormRequest, CrateSnapshot, CrateTypeFormRequest, CreateUserRequest, DaybookSnapshot,
+    DbError, MisSnapshot, NewPartyRequest, PartyFormRequest,
 };
 use chrono::{NaiveDate, Utc};
 use counts_core::{
     Account, AccountSubtype, AccountType, AuditLogEntry, BalanceSide, BatchRecord,
-    CashbookSummary, ChargeSide, CrateMovement, CrateMovementStatus, CrateMovementType, CrateType,
-    Firm, ManualJournalRequest, MisSummary, NewCrateMovementRequest, NewTradeRequest,
-    NewVoucherRequest, Party, PartyBalanceSummary, PartyStatement, PartyType, PaymentMode,
-    RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLedgerDetail, TradeLine, TradeMode,
-    TradeStatus, UserAccount, UserRole, Voucher, VoucherEntry, VoucherStatus, VoucherType,
-    build_balanced_entries, build_manual_journal_entries, build_party_statement,
+    CashbookSummary, ChargeSide, Commodity, CommodityUnit, CrateMovement, CrateMovementStatus,
+    CrateMovementType, CrateType, Firm, ManualJournalRequest, MisSummary, NewCrateMovementRequest,
+    NewTradeRequest, NewVoucherRequest, Party, PartyBalanceSummary, PartyStatement, PartyType,
+    PaymentMode, RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLedgerDetail, TradeLine,
+    TradeMode, TradeStatus, UserAccount, UserRole, Voucher, VoucherEntry, VoucherStatus,
+    VoucherType, build_balanced_entries, build_manual_journal_entries, build_party_statement,
     build_trade_voucher, compute_party_crate_balances, signed_amount, summarize_crates,
 };
 use std::collections::HashMap;
@@ -51,6 +51,7 @@ impl PostgresStore {
         let firm = self.fetch_firm().await?;
         let accounts = self.fetch_accounts().await?;
         let parties = self.fetch_parties().await?;
+        let commodities = self.list_commodities(false).await?;
         let opening_balance = self.compute_opening_cash_bank_balance(date).await?;
         let vouchers = self.fetch_vouchers_for_date(date).await?;
         let summary = summarize_daybook(opening_balance, &vouchers);
@@ -60,9 +61,177 @@ impl PostgresStore {
             firm,
             accounts,
             parties,
+            commodities,
             vouchers,
             summary,
         })
+    }
+
+    pub async fn list_commodities(&self, include_archived: bool) -> Result<Vec<Commodity>, DbError> {
+        let rows = if include_archived {
+            sqlx::query(
+                r#"SELECT id, firm_id, name, unit, default_rate, hsn_code, gst_rate_pct, notes, is_active
+                   FROM commodities
+                   WHERE firm_id = $1
+                   ORDER BY is_active DESC, lower(name)"#,
+            )
+            .bind(self.firm_id)
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query(
+                r#"SELECT id, firm_id, name, unit, default_rate, hsn_code, gst_rate_pct, notes, is_active
+                   FROM commodities
+                   WHERE firm_id = $1 AND is_active = TRUE
+                   ORDER BY lower(name)"#,
+            )
+            .bind(self.firm_id)
+            .fetch_all(&self.pool)
+            .await?
+        };
+
+        Ok(rows
+            .into_iter()
+            .map(|r| Commodity {
+                id: r.get("id"),
+                firm_id: r.get("firm_id"),
+                name: r.get("name"),
+                unit: CommodityUnit::from_db(r.get::<String, _>("unit").as_str()),
+                default_rate: r.get("default_rate"),
+                hsn_code: r.get("hsn_code"),
+                gst_rate_pct: r.get("gst_rate_pct"),
+                notes: r.get("notes"),
+                is_active: r.get("is_active"),
+            })
+            .collect())
+    }
+
+    pub async fn upsert_commodity(
+        &self,
+        commodity_id: Option<Uuid>,
+        req: CommodityFormRequest,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<Commodity, DbError> {
+        let name = req.name.trim();
+        if name.is_empty() {
+            return Err(DbError::Core(counts_core::CoreError::MissingField(
+                "fruit name",
+            )));
+        }
+        let default_rate = req.default_rate.max(Decimal::ZERO).round_dp(2);
+        let gst_rate = req.gst_rate_pct.max(Decimal::ZERO).round_dp(2);
+        let hsn = req
+            .hsn_code
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let notes = req
+            .notes
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let (id, action, is_active) = match commodity_id {
+            None => {
+                let id = Uuid::new_v4();
+                sqlx::query(
+                    r#"INSERT INTO commodities (
+                           id, firm_id, name, unit, default_rate, hsn_code, gst_rate_pct, notes, is_active
+                       )
+                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)"#,
+                )
+                .bind(id)
+                .bind(self.firm_id)
+                .bind(name)
+                .bind(req.unit.as_str())
+                .bind(default_rate)
+                .bind(&hsn)
+                .bind(gst_rate)
+                .bind(&notes)
+                .execute(&self.pool)
+                .await?;
+                (id, "create", true)
+            }
+            Some(id) => {
+                let active: Option<bool> = sqlx::query_scalar(
+                    r#"UPDATE commodities
+                       SET name = $3, unit = $4, default_rate = $5, hsn_code = $6,
+                           gst_rate_pct = $7, notes = $8
+                       WHERE firm_id = $1 AND id = $2
+                       RETURNING is_active"#,
+                )
+                .bind(self.firm_id)
+                .bind(id)
+                .bind(name)
+                .bind(req.unit.as_str())
+                .bind(default_rate)
+                .bind(&hsn)
+                .bind(gst_rate)
+                .bind(&notes)
+                .fetch_optional(&self.pool)
+                .await?;
+                let is_active =
+                    active.ok_or_else(|| DbError::NotFound("Fruit not found".into()))?;
+                (id, "update", is_active)
+            }
+        };
+
+        sqlx::query(
+            r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
+               VALUES ($1, 'commodity', $2, $3, $4, $5, $6)"#,
+        )
+        .bind(self.firm_id)
+        .bind(id)
+        .bind(action)
+        .bind(actor)
+        .bind(workstation)
+        .bind(serde_json::json!({ "name": name, "unit": req.unit.as_str() }))
+        .execute(&self.pool)
+        .await?;
+
+        Ok(Commodity {
+            id,
+            firm_id: self.firm_id,
+            name: name.to_string(),
+            unit: req.unit,
+            default_rate,
+            hsn_code: hsn,
+            gst_rate_pct: gst_rate,
+            notes,
+            is_active,
+        })
+    }
+
+    pub async fn set_commodity_active(
+        &self,
+        commodity_id: Uuid,
+        active: bool,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        let res = sqlx::query(
+            "UPDATE commodities SET is_active = $3 WHERE firm_id = $1 AND id = $2",
+        )
+        .bind(self.firm_id)
+        .bind(commodity_id)
+        .bind(active)
+        .execute(&self.pool)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Err(DbError::NotFound("Fruit not found".into()));
+        }
+        sqlx::query(
+            r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
+               VALUES ($1, 'commodity', $2, $3, $4, $5, $6)"#,
+        )
+        .bind(self.firm_id)
+        .bind(commodity_id)
+        .bind(if active { "restore" } else { "archive" })
+        .bind(actor)
+        .bind(workstation)
+        .bind(serde_json::json!({ "is_active": active }))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     pub async fn fetch_firm(&self) -> Result<Firm, DbError> {
@@ -2064,6 +2233,29 @@ async fn ensure_default_firm_and_accounts(pool: &PgPool) -> Result<Uuid, DbError
         .bind(firm_id)
         .bind(code)
         .bind(name)
+        .bind(rate)
+        .execute(pool)
+        .await?;
+    }
+
+    let default_fruits = [
+        ("Alphonso Mango", "kg", Decimal::from(140)),
+        ("Nashik Grapes", "kg", Decimal::from(65)),
+        ("Shimla Apple", "kg", Decimal::from(110)),
+        ("Banana", "crate", Decimal::from(320)),
+        ("Pomegranate", "kg", Decimal::from(125)),
+        ("Kinnow", "box", Decimal::from(450)),
+    ];
+
+    for (name, unit, rate) in default_fruits {
+        sqlx::query(
+            r#"INSERT INTO commodities (firm_id, name, unit, default_rate)
+               VALUES ($1, $2, $3, $4)
+               ON CONFLICT (firm_id, name) DO NOTHING"#,
+        )
+        .bind(firm_id)
+        .bind(name)
+        .bind(unit)
         .bind(rate)
         .execute(pool)
         .await?;

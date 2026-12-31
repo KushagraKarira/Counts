@@ -1,19 +1,19 @@
 use crate::auth::{hash_password, verify_password};
 use crate::postgres::summarize_daybook;
 use crate::{
-    CrateSnapshot, CrateTypeFormRequest, CreateUserRequest, DaybookSnapshot, DbError, MisSnapshot,
-    NewPartyRequest, PartyFormRequest,
+    CommodityFormRequest, CrateSnapshot, CrateTypeFormRequest, CreateUserRequest, DaybookSnapshot,
+    DbError, MisSnapshot, NewPartyRequest, PartyFormRequest,
 };
 use chrono::{NaiveDate, Utc};
 use counts_core::{
     Account, AccountSubtype, AccountType, AuditLogEntry, BalanceSide, BatchRecord, ChargeSide,
-    CrateMovement, CrateMovementStatus, CrateMovementType, CrateType, Firm, ManualJournalRequest,
-    MisSummary, NewCrateMovementRequest, NewTradeRequest, NewVoucherRequest, Party,
-    PartyBalanceSummary, PartyStatement, PartyType, PaymentMode, RawPartyEntry, Trade,
-    TradeAccounts, TradeCharge, TradeLedgerDetail, TradeLine, TradeMode, TradeStatus, UserAccount,
-    UserRole, Voucher, VoucherStatus, VoucherType, build_balanced_entries,
-    build_manual_journal_entries, build_party_statement, build_trade_voucher,
-    compute_party_crate_balances, signed_amount, summarize_crates,
+    Commodity, CommodityUnit, CrateMovement, CrateMovementStatus, CrateMovementType, CrateType,
+    Firm, ManualJournalRequest, MisSummary, NewCrateMovementRequest, NewTradeRequest,
+    NewVoucherRequest, Party, PartyBalanceSummary, PartyStatement, PartyType, PaymentMode,
+    RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLedgerDetail, TradeLine, TradeMode,
+    TradeStatus, UserAccount, UserRole, Voucher, VoucherStatus, VoucherType,
+    build_balanced_entries, build_manual_journal_entries, build_party_statement,
+    build_trade_voucher, compute_party_crate_balances, signed_amount, summarize_crates,
 };
 use rust_decimal::Decimal;
 use std::collections::HashMap;
@@ -25,6 +25,7 @@ pub struct MemoryStore {
     firm: Firm,
     accounts: Vec<Account>,
     parties: Vec<Party>,
+    commodities: Vec<Commodity>,
     vouchers: Vec<Voucher>,
     trades: Vec<Trade>,
     crate_types: Vec<CrateType>,
@@ -173,10 +174,31 @@ impl MemoryStore {
             )
         };
 
+        let mk_fruit = |name: &str, unit: CommodityUnit, rate: i64| Commodity {
+            id: Uuid::new_v4(),
+            firm_id,
+            name: name.into(),
+            unit,
+            default_rate: Decimal::from(rate),
+            hsn_code: None,
+            gst_rate_pct: Decimal::ZERO,
+            notes: None,
+            is_active: true,
+        };
+        let default_fruits = vec![
+            mk_fruit("Alphonso Mango", CommodityUnit::Kg, 140),
+            mk_fruit("Nashik Grapes", CommodityUnit::Kg, 65),
+            mk_fruit("Shimla Apple", CommodityUnit::Kg, 110),
+            mk_fruit("Banana", CommodityUnit::Crate, 320),
+            mk_fruit("Pomegranate", CommodityUnit::Kg, 125),
+            mk_fruit("Kinnow", CommodityUnit::Box, 450),
+        ];
+
         let mut store = Self {
             firm,
             accounts: vec![cash.clone(), bank.clone(), upi.clone(), recv.clone(), adv.clone(), pay.clone(), arhat, sales, pur, hamali],
             parties: vec![p_farmer.clone(), p_buyer.clone(), p_trader.clone(), p_hamal.clone()],
+            commodities: default_fruits,
             vouchers: Vec::new(),
             trades: Vec::new(),
             crate_types: vec![ct_pl20.clone(), ct_mango.clone(), ct_grape, ct_apple.clone(), ct_gunny],
@@ -442,6 +464,7 @@ impl MemoryStore {
             firm: self.firm.clone(),
             accounts: self.accounts.clone(),
             parties: self.parties.clone(),
+            commodities: self.list_commodities(false),
             vouchers: day_vouchers,
             summary,
         }
@@ -783,6 +806,119 @@ impl MemoryStore {
             .find(|p| p.id == party_id)
             .ok_or_else(|| DbError::NotFound("Party not found".into()))?;
         p.is_active = active;
+        Ok(())
+    }
+
+    pub fn list_commodities(&self, include_archived: bool) -> Vec<Commodity> {
+        let mut out: Vec<Commodity> = self
+            .commodities
+            .iter()
+            .filter(|c| include_archived || c.is_active)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| {
+            b.is_active
+                .cmp(&a.is_active)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        out
+    }
+
+    pub fn upsert_commodity_as(
+        &mut self,
+        commodity_id: Option<Uuid>,
+        req: CommodityFormRequest,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<Commodity, DbError> {
+        let name = req.name.trim();
+        if name.is_empty() {
+            return Err(DbError::Core(counts_core::CoreError::MissingField(
+                "fruit name",
+            )));
+        }
+        let dup = self.commodities.iter().any(|c| {
+            c.name.eq_ignore_ascii_case(name) && Some(c.id) != commodity_id
+        });
+        if dup {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                format!("Fruit '{name}' already exists."),
+            )));
+        }
+        let default_rate = req.default_rate.max(Decimal::ZERO).round_dp(2);
+        let gst_rate = req.gst_rate_pct.max(Decimal::ZERO).round_dp(2);
+        let hsn_code = req
+            .hsn_code
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let notes = req
+            .notes
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let (saved, action) = match commodity_id {
+            None => {
+                let c = Commodity {
+                    id: Uuid::new_v4(),
+                    firm_id: self.firm.id,
+                    name: name.to_string(),
+                    unit: req.unit,
+                    default_rate,
+                    hsn_code,
+                    gst_rate_pct: gst_rate,
+                    notes,
+                    is_active: true,
+                };
+                self.commodities.push(c.clone());
+                (c, "create")
+            }
+            Some(id) => {
+                let c = self
+                    .commodities
+                    .iter_mut()
+                    .find(|c| c.id == id)
+                    .ok_or_else(|| DbError::NotFound("Fruit not found".into()))?;
+                c.name = name.to_string();
+                c.unit = req.unit;
+                c.default_rate = default_rate;
+                c.hsn_code = hsn_code;
+                c.gst_rate_pct = gst_rate;
+                c.notes = notes;
+                (c.clone(), "update")
+            }
+        };
+        self.record_audit(
+            "commodity",
+            Some(saved.id),
+            action,
+            actor,
+            workstation,
+            format!("{{\"name\":\"{}\",\"unit\":\"{}\"}}", saved.name, saved.unit.as_str()),
+        );
+        Ok(saved)
+    }
+
+    pub fn set_commodity_active_as(
+        &mut self,
+        commodity_id: Uuid,
+        active: bool,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        let c = self
+            .commodities
+            .iter_mut()
+            .find(|c| c.id == commodity_id)
+            .ok_or_else(|| DbError::NotFound("Fruit not found".into()))?;
+        c.is_active = active;
+        self.record_audit(
+            "commodity",
+            Some(commodity_id),
+            if active { "restore" } else { "archive" },
+            actor,
+            workstation,
+            format!("{{\"is_active\":{active}}}"),
+        );
         Ok(())
     }
 
@@ -1622,5 +1758,109 @@ mod tests {
         assert_eq!(mis.summary.total_pkgs, 47); // 20 + 15 + 12
         assert_eq!(mis.summary.pending_crates, 32);
         assert!(mis.summary.audit_event_count >= 9); // 3 crates + 4 vouchers + 2 trades
+    }
+
+    #[test]
+    fn manages_parties_and_fruits_masters() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let mut store = MemoryStore::with_sample_data(today);
+
+        // New party types: Customer, Supplier, Transporter, Expenses
+        for pt in [
+            PartyType::Customer,
+            PartyType::Supplier,
+            PartyType::Transporter,
+            PartyType::Expenses,
+        ] {
+            let created = store
+                .upsert_party_as(
+                    None,
+                    PartyFormRequest {
+                        name: format!("Test {}", pt.label()),
+                        party_type: pt,
+                        village_or_city: Some("Pune".into()),
+                        phone: None,
+                        gstin: None,
+                        opening_balance: Decimal::ZERO,
+                        opening_side: BalanceSide::Dr,
+                        credit_limit: None,
+                        notes: None,
+                    },
+                    "admin",
+                    Some("counter-1"),
+                )
+                .unwrap();
+            assert_eq!(created.party_type, pt);
+        }
+
+        // Fruit catalog CRUD
+        let initial = store.list_commodities(false).len();
+        assert!(initial >= 6);
+
+        let dragon = store
+            .upsert_commodity_as(
+                None,
+                CommodityFormRequest {
+                    name: "Dragon Fruit".into(),
+                    unit: CommodityUnit::Box,
+                    default_rate: Decimal::from(650),
+                    hsn_code: Some("0810".into()),
+                    gst_rate_pct: Decimal::ZERO,
+                    notes: Some("Imported".into()),
+                },
+                "admin",
+                Some("counter-1"),
+            )
+            .unwrap();
+        assert_eq!(store.list_commodities(false).len(), initial + 1);
+
+        // Duplicate name rejected (case-insensitive)
+        assert!(
+            store
+                .upsert_commodity_as(
+                    None,
+                    CommodityFormRequest {
+                        name: "dragon fruit".into(),
+                        unit: CommodityUnit::Kg,
+                        default_rate: Decimal::from(100),
+                        hsn_code: None,
+                        gst_rate_pct: Decimal::ZERO,
+                        notes: None,
+                    },
+                    "admin",
+                    None,
+                )
+                .is_err()
+        );
+
+        // Update fruit
+        let updated = store
+            .upsert_commodity_as(
+                Some(dragon.id),
+                CommodityFormRequest {
+                    name: "Dragon Fruit (Red)".into(),
+                    unit: CommodityUnit::Box,
+                    default_rate: Decimal::from(700),
+                    hsn_code: Some("0810".into()),
+                    gst_rate_pct: Decimal::from(5),
+                    notes: None,
+                },
+                "root",
+                None,
+            )
+            .unwrap();
+        assert_eq!(updated.default_rate, Decimal::from(700));
+        assert_eq!(updated.name, "Dragon Fruit (Red)");
+
+        // Archive and restore
+        store
+            .set_commodity_active_as(dragon.id, false, "admin", None)
+            .unwrap();
+        assert_eq!(store.list_commodities(false).len(), initial);
+        assert_eq!(store.list_commodities(true).len(), initial + 1);
+        store
+            .set_commodity_active_as(dragon.id, true, "admin", None)
+            .unwrap();
+        assert_eq!(store.list_commodities(false).len(), initial + 1);
     }
 }

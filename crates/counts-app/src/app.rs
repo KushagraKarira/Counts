@@ -9,6 +9,7 @@ use crate::views::connect::{ConnectAction, ConnectState};
 use crate::views::crates::{CratesAction, CratesState};
 use crate::views::journal::{JournalAction, JournalState};
 use crate::views::login::{LoginAction, LoginState};
+use crate::views::masters::{MastersAction, MastersState};
 use crate::views::mis::{MisAction, MisState};
 use crate::views::parties::{PartiesAction, PartiesState};
 use crate::views::reports::{ReportsAction, ReportsState};
@@ -18,8 +19,8 @@ use crate::views::trading::{TradeSection, TradeSectionState, TradeViewAction};
 use crate::views::vouchers::{VoucherSection, VoucherSectionState, VoucherViewAction};
 use chrono::{Local, NaiveDate};
 use counts_core::{
-    DaySummaryReport, PartyBalanceSummary, PartyStatement, Trade, UserAccount, UserRole, Voucher,
-    VoucherType, format_balance_inr, whatsapp_ledger_url,
+    Commodity, DaySummaryReport, PartyBalanceSummary, PartyStatement, Trade, UserAccount, UserRole,
+    Voucher, VoucherType, format_balance_inr, whatsapp_ledger_url,
 };
 use counts_db::config::AppConfig;
 use counts_db::{CrateSnapshot, DaybookSnapshot, MisSnapshot};
@@ -45,6 +46,7 @@ enum NavTab {
     Mis,
     Reports,
     Staff,
+    Masters,
     Settings,
 }
 
@@ -77,7 +79,7 @@ pub struct CountsApp {
     journal_state: JournalState,
     journals: Vec<Voucher>,
 
-    // Ledger, Crates, MIS, Reports, Staff, Settings
+    // Ledger, Crates, MIS, Reports, Staff, Masters, Settings
     parties_state: PartiesState,
     party_summaries: Vec<PartyBalanceSummary>,
     party_statement: Option<PartyStatement>,
@@ -89,6 +91,8 @@ pub struct CountsApp {
     day_summary_report: Option<DaySummaryReport>,
     staff_state: StaffState,
     users: Vec<UserAccount>,
+    masters_state: MastersState,
+    all_commodities: Vec<Commodity>,
     settings_firm_draft: Option<counts_core::Firm>,
     updater: Updater,
     update_banner_dismissed: bool,
@@ -138,6 +142,8 @@ impl CountsApp {
             day_summary_report: None,
             staff_state: StaffState::default(),
             users: Vec::new(),
+            masters_state: MastersState::default(),
+            all_commodities: Vec::new(),
             settings_firm_draft: None,
             updater,
             update_banner_dismissed: false,
@@ -172,6 +178,10 @@ impl CountsApp {
         self.current_role().is_some_and(|r| r.can_manage_staff())
     }
 
+    fn can_manage_masters(&self) -> bool {
+        self.current_role().is_some_and(|r| r.can_manage_masters())
+    }
+
     fn is_root(&self) -> bool {
         self.current_role().is_some_and(|r| r.can_manage_settings())
     }
@@ -189,6 +199,18 @@ impl CountsApp {
             true
         } else {
             self.notify("Permission denied: `emp` role is read-only.", true);
+            false
+        }
+    }
+
+    fn require_masters(&mut self) -> bool {
+        if self.can_manage_masters() {
+            true
+        } else {
+            self.notify(
+                "Permission denied: only `admin` and `root` can edit parties or fruits.",
+                true,
+            );
             false
         }
     }
@@ -219,6 +241,8 @@ impl CountsApp {
         self.day_summary_report = None;
         self.users.clear();
         self.staff_state = StaffState::default();
+        self.masters_state = MastersState::default();
+        self.all_commodities.clear();
         self.settings_firm_draft = None;
         self.active_tab = NavTab::Receipts;
     }
@@ -263,6 +287,9 @@ impl CountsApp {
         }
         if self.can_manage_staff() {
             self.refresh_users();
+        }
+        if self.can_manage_masters() {
+            self.refresh_masters();
         }
     }
 
@@ -383,7 +410,7 @@ impl CountsApp {
                 }
             }
             VoucherViewAction::CreateParty(req) => {
-                if !self.require_write() {
+                if !self.require_masters() {
                     return;
                 }
                 if let Some(ref mut backend) = self.backend {
@@ -1038,6 +1065,100 @@ impl CountsApp {
         }
     }
 
+    fn refresh_masters(&mut self) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        let fruits_res = backend.list_commodities(true);
+        let parties_res = backend.fetch_party_summaries(true);
+        match fruits_res {
+            Ok(list) => self.all_commodities = list,
+            Err(e) => self.notify(format!("Failed to load fruits: {e}"), true),
+        }
+        // Keep archived parties loaded too so Masters can restore them.
+        if let Ok(list) = parties_res
+            && (self.parties_state.include_archived || self.active_tab == NavTab::Masters)
+        {
+            self.party_summaries = list;
+        }
+    }
+
+    fn handle_masters_action(&mut self, action: MastersAction) {
+        let actor = self.current_actor();
+        let ws = self.config.workstation_label.clone();
+        match action {
+            MastersAction::None => {}
+            MastersAction::Refresh => {
+                self.refresh_snapshot();
+                self.refresh_masters();
+                self.notify("Parties & Fruits refreshed", false);
+            }
+            MastersAction::SaveParty { id, req } => {
+                if !self.require_masters() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.upsert_party(id, req, &actor, Some(&ws)) {
+                        Ok(saved) => {
+                            self.refresh_snapshot();
+                            let verb = if id.is_some() { "Updated" } else { "Added" };
+                            self.notify(format!("{verb} party '{}'", saved.name), false);
+                        }
+                        Err(e) => self.notify(format!("Failed to save party: {e}"), true),
+                    }
+                }
+            }
+            MastersAction::SetPartyActive { party_id, active } => {
+                if !self.require_masters() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.set_party_active(party_id, active, &actor, Some(&ws)) {
+                        Ok(()) => {
+                            self.refresh_snapshot();
+                            let msg = if active { "Party restored" } else { "Party archived" };
+                            self.notify(msg, false);
+                        }
+                        Err(e) => self.notify(format!("Update failed: {e}"), true),
+                    }
+                }
+            }
+            MastersAction::SaveCommodity { id, req } => {
+                if !self.require_masters() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.upsert_commodity(id, req, &actor, Some(&ws)) {
+                        Ok(saved) => {
+                            self.refresh_snapshot();
+                            let verb = if id.is_some() { "Updated" } else { "Added" };
+                            self.notify(format!("{verb} fruit '{}'", saved.name), false);
+                        }
+                        Err(e) => self.notify(format!("Failed to save fruit: {e}"), true),
+                    }
+                }
+            }
+            MastersAction::SetCommodityActive {
+                commodity_id,
+                active,
+            } => {
+                if !self.require_masters() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.set_commodity_active(commodity_id, active, &actor, Some(&ws)) {
+                        Ok(()) => {
+                            self.refresh_snapshot();
+                            let msg = if active { "Fruit restored" } else { "Fruit archived" };
+                            self.notify(msg, false);
+                        }
+                        Err(e) => self.notify(format!("Update failed: {e}"), true),
+                    }
+                }
+            }
+        }
+    }
+
     fn refresh_parties(&mut self) {
         let Some(ref backend) = self.backend else {
             return;
@@ -1121,7 +1242,7 @@ impl CountsApp {
                 self.refresh_party_statement();
             }
             PartiesAction::SaveParty { id, req } => {
-                if !self.require_write() {
+                if !self.require_masters() {
                     return;
                 }
                 if let Some(ref mut backend) = self.backend {
@@ -1137,7 +1258,7 @@ impl CountsApp {
                 }
             }
             PartiesAction::SetPartyActive { party_id, active } => {
-                if !self.require_write() {
+                if !self.require_masters() {
                     return;
                 }
                 if let Some(ref mut backend) = self.backend {
@@ -1340,6 +1461,10 @@ impl CountsApp {
             self.active_tab = NavTab::Reports;
             self.refresh_day_summary();
         }
+        if self.can_manage_masters() && ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.active_tab = NavTab::Masters;
+            self.refresh_masters();
+        }
     }
 
     fn save_bytes_dialog(&mut self, file_name: &str, bytes: &[u8], filter_name: &str, ext: &str) {
@@ -1481,6 +1606,7 @@ impl eframe::App for CountsApp {
         let can_view_mis = self.can_view_mis();
         let can_view_reports = self.can_view_reports();
         let can_manage_staff = self.can_manage_staff();
+        let can_manage_masters = self.can_manage_masters();
         let is_root = self.is_root();
         let actor_name = self.current_actor();
         let user_role = self.current_role().unwrap_or(UserRole::Emp);
@@ -1490,6 +1616,7 @@ impl eframe::App for CountsApp {
         if (self.active_tab == NavTab::Mis && !can_view_mis)
             || (self.active_tab == NavTab::Reports && !can_view_reports)
             || (self.active_tab == NavTab::Staff && !can_manage_staff)
+            || (self.active_tab == NavTab::Masters && !can_manage_masters)
         {
             self.active_tab = NavTab::Receipts;
         }
@@ -1530,6 +1657,9 @@ impl eframe::App for CountsApp {
                 if can_view_reports {
                     items.push((NavTab::Reports, "Reports & Day (F10)"));
                 }
+                if can_manage_masters {
+                    items.push((NavTab::Masters, "Parties & Fruits (F11)"));
+                }
                 items.push((NavTab::Settings, "Settings & Updates"));
 
                 let btn_w = ui.available_width();
@@ -1556,6 +1686,7 @@ impl eframe::App for CountsApp {
                             NavTab::Mis => self.refresh_mis(),
                             NavTab::Reports => self.refresh_day_summary(),
                             NavTab::Staff => self.refresh_users(),
+                            NavTab::Masters => self.refresh_masters(),
                             NavTab::Settings => {}
                         }
                     }
@@ -1716,6 +1847,7 @@ impl eframe::App for CountsApp {
                             &self.config.workstation_label,
                             tw,
                             can_write,
+                            can_manage_masters,
                             p,
                         );
                         self.handle_voucher_action(VoucherSection::Receipts, action);
@@ -1736,6 +1868,7 @@ impl eframe::App for CountsApp {
                             &self.config.workstation_label,
                             tw,
                             can_write,
+                            can_manage_masters,
                             p,
                         );
                         self.handle_voucher_action(VoucherSection::Payments, action);
@@ -1749,6 +1882,7 @@ impl eframe::App for CountsApp {
                             ui,
                             &snap.firm,
                             &snap.parties,
+                            &snap.commodities,
                             &list,
                             &mut self.purchase_state,
                             &actor_name,
@@ -1768,6 +1902,7 @@ impl eframe::App for CountsApp {
                             ui,
                             &snap.firm,
                             &snap.parties,
+                            &snap.commodities,
                             &list,
                             &mut self.sale_state,
                             &actor_name,
@@ -1804,7 +1939,7 @@ impl eframe::App for CountsApp {
                         &summaries,
                         stmt.as_ref(),
                         &mut self.parties_state,
-                        can_write,
+                        can_manage_masters,
                         p,
                     );
                     self.handle_parties_action(action);
@@ -1870,6 +2005,24 @@ impl eframe::App for CountsApp {
                             p,
                         );
                         self.handle_staff_action(action);
+                    }
+                }
+                NavTab::Masters => {
+                    if can_manage_masters {
+                        let parties: Vec<counts_core::Party> = self
+                            .party_summaries
+                            .iter()
+                            .map(|s| s.party.clone())
+                            .collect();
+                        let fruits = self.all_commodities.clone();
+                        let action = views::masters::show(
+                            ui,
+                            &parties,
+                            &fruits,
+                            &mut self.masters_state,
+                            p,
+                        );
+                        self.handle_masters_action(action);
                     }
                 }
                 NavTab::Settings => {

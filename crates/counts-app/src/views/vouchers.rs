@@ -179,12 +179,15 @@ pub fn show(
     workstation: &str,
     thermal_width: ThermalWidth,
     can_write: bool,
+    can_manage_masters: bool,
     p: Palette,
 ) -> VoucherViewAction {
     if !can_write {
         state.entry_open = false;
-        state.add_party_open = false;
         state.void_target = None;
+    }
+    if !can_manage_masters {
+        state.add_party_open = false;
     }
 
     let mut action = VoucherViewAction::None;
@@ -422,7 +425,7 @@ pub fn show(
                                         ui.selectable_value(&mut state.party_id, Some(pt.id), lbl);
                                     }
                                 });
-                            if ui.small_button("+ Party").clicked() {
+                            if can_manage_masters && ui.small_button("+ Party").clicked() {
                                 state.new_party_name.clear();
                                 state.new_party_city.clear();
                                 state.new_party_phone.clear();
@@ -781,13 +784,7 @@ pub fn show(
                         egui::ComboBox::from_id_salt("quick_party_type")
                             .selected_text(state.new_party_type.label())
                             .show_ui(ui, |ui| {
-                                for pt in [
-                                    PartyType::Farmer,
-                                    PartyType::Buyer,
-                                    PartyType::Trader,
-                                    PartyType::Staff,
-                                    PartyType::Other,
-                                ] {
+                                for pt in PartyType::ALL {
                                     ui.selectable_value(&mut state.new_party_type, pt, pt.label());
                                 }
                             });

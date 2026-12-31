@@ -2,6 +2,7 @@ pub mod connect;
 pub mod crates;
 pub mod journal;
 pub mod login;
+pub mod masters;
 pub mod mis;
 pub mod parties;
 pub mod reports;

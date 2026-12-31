@@ -5,8 +5,9 @@ pub mod postgres;
 
 use chrono::NaiveDate;
 use counts_core::{
-    Account, AuditLogEntry, BalanceSide, BatchRecord, CashbookSummary, CrateMovement,
-    CrateOverviewSummary, CrateType, Firm, MisSummary, Party, PartyType, UserRole, Voucher,
+    Account, AuditLogEntry, BalanceSide, BatchRecord, CashbookSummary, Commodity, CommodityUnit,
+    CrateMovement, CrateOverviewSummary, CrateType, Firm, MisSummary, Party, PartyType, UserRole,
+    Voucher,
 };
 use rust_decimal::Decimal;
 use thiserror::Error;
@@ -70,6 +71,16 @@ pub struct PartyFormRequest {
 }
 
 #[derive(Debug, Clone)]
+pub struct CommodityFormRequest {
+    pub name: String,
+    pub unit: CommodityUnit,
+    pub default_rate: Decimal,
+    pub hsn_code: Option<String>,
+    pub gst_rate_pct: Decimal,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct CrateTypeFormRequest {
     pub code: String,
     pub name: String,
@@ -91,6 +102,7 @@ pub struct DaybookSnapshot {
     pub firm: Firm,
     pub accounts: Vec<Account>,
     pub parties: Vec<Party>,
+    pub commodities: Vec<Commodity>,
     pub vouchers: Vec<Voucher>,
     pub summary: CashbookSummary,
 }

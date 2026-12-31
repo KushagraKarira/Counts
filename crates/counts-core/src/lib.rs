@@ -13,7 +13,8 @@ pub use crates::{
     NewCrateMovementRequest, PartyCrateBalance, compute_party_crate_balances, summarize_crates,
 };
 pub use domain::{
-    Account, AccountSubtype, AccountType, BalanceSide, Firm, Party, PartyType,
+    Account, AccountSubtype, AccountType, BalanceSide, Commodity, CommodityUnit, Firm, Party,
+    PartyType,
 };
 pub use ledger::{
     PartyBalanceSummary, PartyLedgerRow, PartyStatement, RawPartyEntry, TradeLedgerDetail,

@@ -157,10 +157,10 @@ pub fn show(
     summaries: &[PartyBalanceSummary],
     statement: Option<&PartyStatement>,
     state: &mut PartiesState,
-    can_write: bool,
+    can_manage_masters: bool,
     p: Palette,
 ) -> PartiesAction {
-    if !can_write {
+    if !can_manage_masters {
         state.form_open = false;
     }
     let mut action = PartiesAction::None;
@@ -170,25 +170,24 @@ pub fn show(
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Ledger").size(22.0).strong());
-                if !can_write {
+                if !can_manage_masters {
                     ui.label(
-                        RichText::new("  •  Read-only (emp)")
-                            .size(12.0)
-                            .strong()
-                            .color(p.udhaar),
+                        RichText::new("  •  View / Export (party edits: admin & root)")
+                            .size(11.5)
+                            .color(p.text_muted),
                     );
                 }
             });
             ui.label(
                 RichText::new(
-                    "Running Dr/Cr statements for farmers, buyers, vendors & staff — filter, export PDF, print or send via WhatsApp",
+                    "Running Dr/Cr statements for customers, suppliers, transporters & expenses — filter, export PDF, print or send via WhatsApp",
                 )
                 .size(12.0)
                 .color(p.text_muted),
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if can_write
+            if can_manage_masters
                 && ui
                     .add(egui::Button::new(RichText::new("+ New Party").strong()).fill(p.accent))
                     .clicked()
@@ -281,9 +280,12 @@ pub fn show(
         }
         for pt in PartyType::ALL {
             let short = match pt {
+                PartyType::Customer => "Customer",
+                PartyType::Supplier => "Supplier",
+                PartyType::Transporter => "Transporter",
+                PartyType::Expenses => "Expenses",
                 PartyType::Farmer => "Farmer",
                 PartyType::Buyer => "Buyer",
-                PartyType::Supplier => "Supplier",
                 PartyType::Trader => "Trader",
                 PartyType::Staff => "Staff",
                 PartyType::Bank => "Bank",
@@ -563,7 +565,7 @@ pub fn show(
                                 detailed: state.detailed_view,
                             };
                         }
-                        if can_write {
+                        if can_manage_masters {
                             if party.is_active {
                                 if ui.button("Archive").clicked() {
                                     action = PartiesAction::SetPartyActive {

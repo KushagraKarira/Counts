@@ -297,6 +297,48 @@ impl DataBackend {
         }
     }
 
+    pub fn list_commodities(
+        &self,
+        include_archived: bool,
+    ) -> Result<Vec<counts_core::Commodity>, DbError> {
+        match self {
+            Self::Postgres { store, rt } => rt.block_on(store.list_commodities(include_archived)),
+            Self::Preview(mem) => Ok(mem.list_commodities(include_archived)),
+        }
+    }
+
+    pub fn upsert_commodity(
+        &mut self,
+        commodity_id: Option<Uuid>,
+        req: counts_db::CommodityFormRequest,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<counts_core::Commodity, DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.upsert_commodity(commodity_id, req, actor, workstation))
+            }
+            Self::Preview(mem) => mem.upsert_commodity_as(commodity_id, req, actor, workstation),
+        }
+    }
+
+    pub fn set_commodity_active(
+        &mut self,
+        commodity_id: Uuid,
+        active: bool,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        match self {
+            Self::Postgres { store, rt } => {
+                rt.block_on(store.set_commodity_active(commodity_id, active, actor, workstation))
+            }
+            Self::Preview(mem) => {
+                mem.set_commodity_active_as(commodity_id, active, actor, workstation)
+            }
+        }
+    }
+
     pub fn post_trade(&mut self, req: NewTradeRequest) -> Result<Trade, DbError> {
         match self {
             Self::Postgres { store, rt } => rt.block_on(store.post_trade(req)),
