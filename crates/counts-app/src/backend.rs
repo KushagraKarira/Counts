@@ -325,6 +325,48 @@ impl DataBackend {
         )
     }
 
+    pub fn load_dispatches_range(
+        &self,
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Result<Vec<counts_core::Dispatch>, DbError> {
+        self.rt
+            .block_on(self.store.load_dispatches_range(from_date, to_date))
+    }
+
+    pub fn post_dispatch(
+        &mut self,
+        req: counts_core::NewDispatchRequest,
+    ) -> Result<counts_core::Dispatch, DbError> {
+        self.rt.block_on(self.store.post_dispatch(req))
+    }
+
+    pub fn update_dispatch_status(
+        &mut self,
+        dispatch_id: Uuid,
+        status: counts_core::DispatchStatus,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.rt.block_on(
+            self.store
+                .update_dispatch_status(dispatch_id, status, actor, workstation),
+        )
+    }
+
+    pub fn void_dispatch(
+        &mut self,
+        dispatch_id: Uuid,
+        reason: &str,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.rt.block_on(
+            self.store
+                .void_dispatch(dispatch_id, reason, actor, workstation),
+        )
+    }
+
     /// Spawns a background PostgreSQL `LISTEN counts_changes` thread for live multi-PC auto-refresh.
     /// Drops cleanly when the returned receiver is dropped.
     pub fn spawn_live_listener(

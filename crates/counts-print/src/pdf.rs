@@ -1,9 +1,10 @@
 use chrono::NaiveDate;
 use counts_core::{
     AgeingReport, BatchRecord, BillSide, CashbookSummary, ChargeSide, CrateOverviewSummary,
-    CreditNote, CreditNoteStatus, DaySummaryReport, DayTradeRow, FinancialReportsBundle, Firm,
-    MisSummary, PartyCrateBalance, PartyStatement, Trade, TradeMode, TradeStatus, Voucher,
-    VoucherStatus, VoucherType, amount_in_words_inr, format_balance_plain, format_inr_plain,
+    CreditNote, CreditNoteStatus, DaySummaryReport, DayTradeRow, Dispatch, DispatchStatus,
+    FinancialReportsBundle, Firm, MisSummary, PartyCrateBalance, PartyStatement, Trade, TradeMode,
+    TradeStatus, Voucher, VoucherStatus, VoucherType, amount_in_words_inr, format_balance_plain,
+    format_inr_plain,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2188,6 +2189,169 @@ pub fn render_credit_note_pdf(firm: &Firm, note: &CreditNote, size: PageSize) ->
             "Counts by Kushagra Karira (kushagrakarira.com) for JJ Fruits  |  Op: {}  |  Station: {}",
             note.created_by,
             note.workstation.as_deref().unwrap_or("-")
+        ),
+    );
+
+    build_pdf(vec![c.finish()])
+}
+
+/// Renders a crisp A4/A5 Lorry Receipt (LR) / Vehicle Dispatch / Freight Bilty PDF.
+pub fn render_dispatch_pdf(firm: &Firm, d: &Dispatch, size: PageSize) -> Vec<u8> {
+    let (w, h) = size.dims_pt();
+    let margin = if size == PageSize::A4 { 40.0 } else { 28.0 };
+    let mut c = Canvas::new(w, h);
+    let mut y = h - margin;
+
+    c.rect(
+        margin - 8.0,
+        margin - 8.0,
+        w - 2.0 * (margin - 8.0),
+        h - 2.0 * (margin - 8.0),
+        0.8,
+    );
+
+    c.text_bold(margin, y - 14.0, 15.0, &firm.name);
+    c.text_right_bold(w - margin, y - 14.0, 12.0, "LORRY RECEIPT / DISPATCH");
+    y -= 28.0;
+
+    if let Some(m) = firm.mandi_name.as_deref().filter(|s| !s.is_empty()) {
+        c.text(margin, y - 8.0, 9.5, m);
+        y -= 13.0;
+    }
+    c.line(margin, y, w - margin, y, 1.0);
+    y -= 18.0;
+
+    c.text_bold(margin, y, 10.5, &format!("LR No: {}", d.display_number()));
+    c.text_right(
+        w - margin,
+        y,
+        10.0,
+        &format!("Date: {}", d.dispatch_date.format("%d-%m-%Y")),
+    );
+    y -= 18.0;
+
+    c.text_bold(margin, y, 10.5, &format!("Vehicle No: {}", d.vehicle_no));
+    c.text_right(
+        w - margin,
+        y,
+        9.5,
+        &format!(
+            "Status: {}",
+            if d.status == DispatchStatus::Voided {
+                "VOIDED"
+            } else {
+                d.status.label()
+            }
+        ),
+    );
+    y -= 22.0;
+
+    let box_h = 116.0;
+    c.rect(margin, y - box_h, w - 2.0 * margin, box_h, 0.6);
+    c.text_bold(margin + 10.0, y - 18.0, 9.2, "Transporter:");
+    c.text(
+        margin + 90.0,
+        y - 18.0,
+        10.0,
+        d.transporter_name.as_deref().unwrap_or("—"),
+    );
+
+    c.text_bold(margin + 10.0, y - 38.0, 9.2, "Driver:");
+    c.text(
+        margin + 90.0,
+        y - 38.0,
+        9.5,
+        &format!(
+            "{}  {}",
+            if d.driver_name.is_empty() { "—" } else { &d.driver_name },
+            d.driver_phone
+        ),
+    );
+
+    c.text_bold(margin + 10.0, y - 58.0, 9.2, "Route:");
+    c.text(
+        margin + 90.0,
+        y - 58.0,
+        9.5,
+        &format!(
+            "{}  ->  {}",
+            if d.origin.is_empty() { "—" } else { &d.origin },
+            if d.destination.is_empty() { "—" } else { &d.destination }
+        ),
+    );
+
+    c.text_bold(margin + 10.0, y - 78.0, 9.2, "Load:");
+    c.text(
+        margin + 90.0,
+        y - 78.0,
+        9.5,
+        &format!(
+            "{} packages   |   {} kg{}",
+            d.pkgs_count,
+            d.weight_kg.normalize(),
+            d.linked_bill_no
+                .as_deref()
+                .map(|b| format!("   |   Bill: {b}"))
+                .unwrap_or_default()
+        ),
+    );
+
+    c.text_bold(margin + 10.0, y - 98.0, 9.2, "Notes:");
+    c.text(
+        margin + 90.0,
+        y - 98.0,
+        9.0,
+        &truncate(if d.notes.is_empty() { "—" } else { &d.notes }, 62),
+    );
+    y -= box_h + 20.0;
+
+    let tbl_w = w - 2.0 * margin;
+    let row_h = 22.0;
+    let rows = [
+        ("Freight Charges", format!("Rs. {}", format_inr_plain(d.freight_amount))),
+        ("Loading / Hamali", format!("Rs. {}", format_inr_plain(d.hamali_amount))),
+        ("Advance Paid", format!("Rs. {}", format_inr_plain(d.advance_paid))),
+    ];
+    for (lbl, val) in rows {
+        c.rect(margin, y - row_h, tbl_w, row_h, 0.4);
+        c.text(margin + 10.0, y - 14.0, 9.5, lbl);
+        c.text_right(w - margin - 10.0, y - 14.0, 9.5, &val);
+        y -= row_h;
+    }
+
+    c.filled_rect(margin, y - 34.0, tbl_w, 34.0, 0.93);
+    c.rect(margin, y - 34.0, tbl_w, 34.0, 0.9);
+    c.text_bold(margin + 12.0, y - 21.0, 11.0, "BALANCE PAYABLE");
+    c.text_right_bold(
+        w - margin - 12.0,
+        y - 21.0,
+        13.0,
+        &format!("Rs. {}", format_inr_plain(d.balance_payable())),
+    );
+    y -= 52.0;
+
+    c.text(
+        margin,
+        y,
+        8.8,
+        &format!("In Words: {}", amount_in_words_inr(d.balance_payable().max(rust_decimal::Decimal::ZERO))),
+    );
+
+    let sig_y = margin + 40.0;
+    c.line(margin, sig_y + 14.0, margin + 120.0, sig_y + 14.0, 0.6);
+    c.text(margin, sig_y, 8.5, "Driver's Signature");
+
+    c.line(w - margin - 120.0, sig_y + 14.0, w - margin, sig_y + 14.0, 0.6);
+    c.text_right(w - margin, sig_y, 8.5, "Authorised Signatory");
+
+    c.text(
+        margin,
+        margin + 6.0,
+        7.5,
+        &format!(
+            "Counts by Kushagra Karira (kushagrakarira.com) for JJ Fruits  |  Op: {}  |  Station: {}",
+            d.created_by,
+            d.workstation.as_deref().unwrap_or("-")
         ),
     );
 

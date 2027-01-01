@@ -11,6 +11,7 @@ use crate::views::ageing::{AgeingAction, AgeingState};
 use crate::views::connect::{ConnectAction, ConnectState};
 use crate::views::crates::{CratesAction, CratesState};
 use crate::views::credit_notes::{CreditNotesAction, CreditNotesState};
+use crate::views::dispatch::{DispatchAction, DispatchState};
 use crate::views::journal::{JournalAction, JournalState};
 use crate::views::login::{LoginAction, LoginState};
 use crate::views::masters::{MastersAction, MastersState};
@@ -23,17 +24,22 @@ use crate::views::trading::{TradeSection, TradeSectionState, TradeViewAction};
 use crate::views::vouchers::{VoucherSection, VoucherSectionState, VoucherViewAction};
 use chrono::{Local, NaiveDate};
 use counts_core::{
-    AgeingReport, BillSide, Commodity, CreditNote, DaySummaryReport, FinancialReportsBundle,
-    PartyBalanceSummary, PartyStatement, Trade, UserAccount, UserRole, Voucher, VoucherType,
+    AgeingReport, BillSide, Commodity, CreditNote, DaySummaryReport, Dispatch,
+    FinancialReportsBundle, PartyBalanceSummary, PartyStatement, Trade, UserAccount, UserRole,
+    Voucher, VoucherType, export_ageing_csv, export_crate_balances_csv, export_credit_notes_csv,
+    export_day_summary_csv, export_dispatches_csv, export_mis_batches_csv,
+    export_party_statement_csv, export_trades_csv, export_trial_balance_csv, export_vouchers_csv,
     format_balance_inr, whatsapp_ledger_url,
 };
-use counts_db::config::AppConfig;
+use counts_db::config::{AppConfig, PrinterMode};
 use counts_db::{CrateSnapshot, DaybookSnapshot, DbError, MisSnapshot};
 use counts_print::{
-    PageSize, ThermalWidth, render_ageing_pdf, render_crate_balance_pdf, render_credit_note_pdf,
-    render_day_summary_escpos, render_day_summary_pdf, render_financial_report_pdf,
-    render_mis_batches_pdf, render_party_statement_pdf, render_trade_escpos, render_trade_pdf,
-    render_voucher_escpos, render_voucher_pdf,
+    PageSize, ThermalTransport, ThermalWidth, render_ageing_pdf, render_crate_balance_pdf,
+    render_credit_note_pdf, render_day_summary_escpos, render_day_summary_pdf,
+    render_dispatch_escpos, render_dispatch_pdf, render_financial_report_pdf,
+    render_mis_batches_pdf, render_party_statement_pdf, render_test_slip_escpos,
+    render_trade_escpos, render_trade_pdf, render_voucher_escpos, render_voucher_pdf,
+    send_escpos_raw,
 };
 use eframe::egui::{self, RichText};
 use std::fs;
@@ -55,6 +61,7 @@ enum NavTab {
     Ledger,
     Ageing,
     Crates,
+    Dispatch,
     Mis,
     Reports,
     Staff,
@@ -96,6 +103,8 @@ pub struct CountsApp {
     sale_trades: Vec<Trade>,
     credit_notes_state: CreditNotesState,
     credit_notes: Vec<CreditNote>,
+    dispatch_state: DispatchState,
+    dispatches: Vec<Dispatch>,
     recent_trades: Vec<Trade>,
     journal_state: JournalState,
     journals: Vec<Voucher>,
@@ -164,6 +173,8 @@ impl CountsApp {
             sale_trades: Vec::new(),
             credit_notes_state: CreditNotesState::new(today),
             credit_notes: Vec::new(),
+            dispatch_state: DispatchState::new(today),
+            dispatches: Vec::new(),
             recent_trades: Vec::new(),
             journal_state: JournalState::default(),
             journals: Vec::new(),
@@ -348,6 +359,7 @@ impl CountsApp {
         self.purchase_trades.clear();
         self.sale_trades.clear();
         self.credit_notes.clear();
+        self.dispatches.clear();
         self.recent_trades.clear();
         self.journals.clear();
         self.party_summaries.clear();
@@ -435,6 +447,7 @@ impl CountsApp {
         self.refresh_purchases();
         self.refresh_sales();
         self.refresh_credit_notes();
+        self.refresh_dispatches();
         self.refresh_journals();
         self.refresh_parties();
         self.refresh_ageing();
@@ -451,6 +464,137 @@ impl CountsApp {
         }
         if self.can_manage_masters() {
             self.refresh_masters();
+        }
+    }
+
+    fn send_thermal_escpos(&mut self, fallback_filename: &str, bytes: &[u8]) {
+        let transport = match self.config.printer_mode {
+            PrinterMode::SystemQueue => ThermalTransport::SystemQueue,
+            PrinterMode::DevicePath => ThermalTransport::DevicePath,
+            PrinterMode::RawTcp => ThermalTransport::RawTcp,
+            PrinterMode::SaveFile => {
+                self.save_bytes_dialog(fallback_filename, bytes, "ESC/POS Thermal Slip", "bin");
+                return;
+            }
+        };
+        match send_escpos_raw(
+            transport,
+            &self.config.default_printer_target,
+            bytes,
+            self.config.printer_copies,
+            self.config.printer_auto_cut,
+        ) {
+            Ok(msg) => self.notify(msg, false),
+            Err(err) => self.notify(err, true),
+        }
+    }
+
+    fn refresh_dispatches(&mut self) {
+        let (disp_res, trades_opt) = {
+            let Some(ref backend) = self.backend else {
+                return;
+            };
+            let res = backend.load_dispatches_range(
+                self.dispatch_state.from_date,
+                self.dispatch_state.to_date,
+            );
+            let bill_from = self.selected_date - chrono::Duration::days(180);
+            let trades_opt = backend.load_trades_range(bill_from, self.selected_date).ok();
+            (res, trades_opt)
+        };
+        match disp_res {
+            Ok(list) => self.dispatches = list,
+            Err(e) => self.notify(format!("Failed to load dispatches: {e}"), true),
+        }
+        if let Some(trades) = trades_opt {
+            self.recent_trades = trades;
+        }
+    }
+
+    fn handle_dispatch_action(&mut self, action: DispatchAction) {
+        let actor = self.current_actor();
+        let ws = self.config.workstation_label.clone();
+        match action {
+            DispatchAction::None => {}
+            DispatchAction::Refresh => self.refresh_dispatches(),
+            DispatchAction::Post(mut req) => {
+                if !self.require_write() {
+                    return;
+                }
+                req.created_by = actor;
+                req.workstation = Some(ws);
+                if let Some(ref mut backend) = self.backend {
+                    match backend.post_dispatch(req) {
+                        Ok(d) => {
+                            self.dispatch_state.clear_form(self.selected_date);
+                            self.live_last_refresh = Some(Instant::now());
+                            self.refresh_snapshot();
+                            self.notify(
+                                format!("Saved {} (Vehicle {})", d.display_number(), d.vehicle_no),
+                                false,
+                            );
+                        }
+                        Err(e) => self.dispatch_state.form_error = Some(e.to_string()),
+                    }
+                }
+            }
+            DispatchAction::UpdateStatus {
+                dispatch_id,
+                status,
+            } => {
+                if !self.require_write() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.update_dispatch_status(dispatch_id, status, &actor, Some(&ws)) {
+                        Ok(()) => {
+                            self.refresh_dispatches();
+                            self.notify(format!("Dispatch marked {}", status.label()), false);
+                        }
+                        Err(e) => self.notify(format!("Status update failed: {e}"), true),
+                    }
+                }
+            }
+            DispatchAction::Void {
+                dispatch_id,
+                reason,
+            } => {
+                if !self.require_write() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.void_dispatch(dispatch_id, &reason, &actor, Some(&ws)) {
+                        Ok(()) => {
+                            self.live_last_refresh = Some(Instant::now());
+                            self.refresh_snapshot();
+                            self.notify("Dispatch voided & linked freight reversed", false);
+                        }
+                        Err(e) => self.notify(format!("Void failed: {e}"), true),
+                    }
+                }
+            }
+            DispatchAction::ExportPdf { dispatch, size } => {
+                let Some(ref snap) = self.snapshot else {
+                    return;
+                };
+                let bytes = render_dispatch_pdf(&snap.firm, &dispatch, size);
+                let name = format!("{}-{}.pdf", dispatch.display_number(), size.label());
+                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+            DispatchAction::PrintThermal(dispatch) => {
+                let Some(ref snap) = self.snapshot else {
+                    return;
+                };
+                let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
+                let bytes = render_dispatch_escpos(&snap.firm, &dispatch, tw);
+                let name = format!("{}-gatepass.bin", dispatch.display_number());
+                self.send_thermal_escpos(&name, &bytes);
+            }
+            DispatchAction::ExportCsv => {
+                let bytes = export_dispatches_csv(&self.dispatches);
+                let name = format!("dispatches-{}.csv", self.selected_date.format("%Y-%m-%d"));
+                self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
+            }
         }
     }
 
@@ -531,6 +675,11 @@ impl CountsApp {
                 let bytes = render_credit_note_pdf(&snap.firm, &note, size);
                 let name = format!("{}-{}.pdf", note.display_number(), size.label());
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+            CreditNotesAction::ExportCsv => {
+                let bytes = export_credit_notes_csv(&self.credit_notes);
+                let name = format!("credit-notes-{}.csv", self.selected_date.format("%Y-%m-%d"));
+                self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
             }
         }
     }
@@ -692,7 +841,7 @@ impl CountsApp {
                 let width = ThermalWidth::from_mm(self.config.thermal_width_mm);
                 let bytes = render_voucher_escpos(&snap.firm, &v, width);
                 let name = format!("{}-thermal.bin", v.display_number());
-                self.save_bytes_dialog(&name, &bytes, "ESC/POS Thermal Slip", "bin");
+                self.send_thermal_escpos(&name, &bytes);
             }
             VoucherViewAction::SaveVoucherPdf(v, size) => {
                 let Some(ref snap) = self.snapshot else {
@@ -701,6 +850,19 @@ impl CountsApp {
                 let bytes = render_voucher_pdf(&snap.firm, &v, size);
                 let name = format!("{}-{}.pdf", v.display_number(), size.label());
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+            VoucherViewAction::ExportCsv => {
+                let list = match section {
+                    VoucherSection::Receipts => &self.receipts,
+                    VoucherSection::Payments => &self.payments,
+                };
+                let kind = match section {
+                    VoucherSection::Receipts => "receipts",
+                    VoucherSection::Payments => "payments",
+                };
+                let bytes = export_vouchers_csv(list);
+                let name = format!("{kind}-{}.csv", self.selected_date.format("%Y-%m-%d"));
+                self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
             }
         }
     }
@@ -828,7 +990,7 @@ impl CountsApp {
                 let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
                 let bytes = render_trade_escpos(&snap.firm, &t, tw);
                 let name = format!("{}-thermal.bin", t.display_number());
-                self.save_bytes_dialog(&name, &bytes, "ESC/POS Thermal Slip", "bin");
+                self.send_thermal_escpos(&name, &bytes);
             }
             TradeViewAction::SaveTradePdf(t, size) => {
                 let Some(ref snap) = self.snapshot else {
@@ -837,6 +999,19 @@ impl CountsApp {
                 let bytes = render_trade_pdf(&snap.firm, &t, size);
                 let name = format!("{}-{}.pdf", t.display_number(), size.label());
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+            TradeViewAction::ExportCsv => {
+                let list = match section {
+                    TradeSection::Purchase => &self.purchase_trades,
+                    TradeSection::Sale => &self.sale_trades,
+                };
+                let kind = match section {
+                    TradeSection::Purchase => "purchases",
+                    TradeSection::Sale => "sales",
+                };
+                let bytes = export_trades_csv(list);
+                let name = format!("{kind}-{}.csv", self.selected_date.format("%Y-%m-%d"));
+                self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
             }
         }
     }
@@ -955,6 +1130,14 @@ impl CountsApp {
                 );
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
             }
+            AgeingAction::ExportCsv => {
+                let Some(rep) = self.ageing_report.as_ref() else {
+                    return;
+                };
+                let bytes = export_ageing_csv(rep);
+                let name = format!("ageing-{}.csv", rep.as_of_date.format("%Y-%m-%d"));
+                self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
+            }
             AgeingAction::SettleParty {
                 party_id,
                 side,
@@ -1064,6 +1247,22 @@ impl CountsApp {
                 );
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
             }
+            ReportsAction::ExportDaySummaryCsv => {
+                let Some(rep) = self.day_summary_report.as_ref() else {
+                    return;
+                };
+                let bytes = export_day_summary_csv(rep);
+                let name = format!("day-summary-{}.csv", rep.date.format("%Y-%m-%d"));
+                self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
+            }
+            ReportsAction::ExportTrialBalanceCsv => {
+                let Some(bundle) = self.financial_bundle.as_ref() else {
+                    return;
+                };
+                let bytes = export_trial_balance_csv(bundle);
+                let name = format!("trial-balance-{}.csv", bundle.to_date.format("%Y-%m-%d"));
+                self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
+            }
             ReportsAction::SaveThermalEscpos => {
                 let (Some(snap), Some(rep)) =
                     (self.snapshot.as_ref(), self.day_summary_report.as_ref())
@@ -1073,7 +1272,7 @@ impl CountsApp {
                 let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
                 let bytes = render_day_summary_escpos(&snap.firm, rep, tw);
                 let name = format!("day-summary-{}-zreport.bin", rep.date.format("%Y-%m-%d"));
-                self.save_bytes_dialog(&name, &bytes, "ESC/POS Z-Report", "bin");
+                self.send_thermal_escpos(&name, &bytes);
             }
         }
     }
@@ -1207,6 +1406,22 @@ impl CountsApp {
                     size.label()
                 );
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+            MisAction::ExportBatchesCsv => {
+                let Some(mis) = self.mis_snapshot.as_ref() else {
+                    return;
+                };
+                let filtered: Vec<_> = mis
+                    .batches
+                    .iter()
+                    .filter(|b| {
+                        self.mis_state.show_voided || b.status == counts_core::TradeStatus::Posted
+                    })
+                    .cloned()
+                    .collect();
+                let bytes = export_mis_batches_csv(&filtered);
+                let name = format!("mis-batches-{}.csv", mis.to_date.format("%Y-%m-%d"));
+                self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
             }
         }
     }
@@ -1412,6 +1627,20 @@ impl CountsApp {
                     size.label()
                 );
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+            CratesAction::ExportCsv => {
+                let Some(csnap) = self.crate_snapshot.as_ref() else {
+                    return;
+                };
+                let pending_only: Vec<_> = csnap
+                    .balances
+                    .iter()
+                    .filter(|b| !self.crates_state.only_pending || b.pending_qty > 0)
+                    .cloned()
+                    .collect();
+                let bytes = export_crate_balances_csv(&pending_only);
+                let name = format!("crates-boxes-{}.csv", self.selected_date.format("%Y-%m-%d"));
+                self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
             }
         }
     }
@@ -1733,6 +1962,22 @@ impl CountsApp {
                     false,
                 );
             }
+            PartiesAction::ExportStatementCsv { only_purchase_sale } => {
+                let Some(stmt) = self.party_statement.as_ref() else {
+                    return;
+                };
+                let bytes = export_party_statement_csv(stmt, only_purchase_sale);
+                let slug = stmt
+                    .party
+                    .name
+                    .to_lowercase()
+                    .replace(|c: char| !c.is_alphanumeric(), "-");
+                let name = format!(
+                    "ledger-{slug}-{}.csv",
+                    stmt.to_date.format("%Y-%m-%d")
+                );
+                self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
+            }
         }
     }
 
@@ -1992,6 +2237,7 @@ impl eframe::App for CountsApp {
                     (NavTab::Ledger, "Ledger", Some("F6")),
                     (NavTab::Ageing, "Ageing & Bills", Some("F12")),
                     (NavTab::Crates, "Crates & Boxes", Some("F7")),
+                    (NavTab::Dispatch, "Dispatch & LR", None),
                 ];
                 if can_view_mis {
                     items.push((NavTab::Mis, "MIS Dashboard", Some("F8")));
@@ -2023,6 +2269,7 @@ impl eframe::App for CountsApp {
                             NavTab::Ledger => self.refresh_parties(),
                             NavTab::Ageing => self.refresh_ageing(),
                             NavTab::Crates => self.refresh_crates(),
+                            NavTab::Dispatch => self.refresh_dispatches(),
                             NavTab::Mis => self.refresh_mis(),
                             NavTab::Reports => {
                                 self.refresh_day_summary();
@@ -2377,6 +2624,25 @@ impl eframe::App for CountsApp {
                         self.handle_crates_action(action);
                     }
                 }
+                NavTab::Dispatch => {
+                    if let Some(snap) = self.snapshot.clone() {
+                        let list = self.dispatches.clone();
+                        let trades = self.recent_trades.clone();
+                        let action = views::dispatch::show(
+                            ui,
+                            self.selected_date,
+                            &snap.parties,
+                            &trades,
+                            &list,
+                            &mut self.dispatch_state,
+                            &actor_name,
+                            &self.config.workstation_label,
+                            can_write,
+                            p,
+                        );
+                        self.handle_dispatch_action(action);
+                    }
+                }
                 NavTab::Mis => {
                     if can_view_mis {
                         let mis_snap = self.mis_snapshot.clone();
@@ -2492,6 +2758,18 @@ impl eframe::App for CountsApp {
                             SettingsAction::Disconnect => {
                                 if self.require_root() {
                                     self.disconnect_db();
+                                }
+                            }
+                            SettingsAction::TestThermalPrint => {
+                                let firm_snap = self.snapshot.as_ref().map(|s| s.firm.clone());
+                                if let Some(f) = firm_snap {
+                                    let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
+                                    let bytes = render_test_slip_escpos(
+                                        &f,
+                                        tw,
+                                        &self.config.default_printer_target,
+                                    );
+                                    self.send_thermal_escpos("counts-test-slip.bin", &bytes);
                                 }
                             }
                             SettingsAction::CheckForUpdates => {

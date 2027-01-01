@@ -33,6 +33,44 @@ impl ThemeMode {
     pub const ALL: [ThemeMode; 3] = [Self::Auto, Self::Light, Self::Dark];
 }
 
+/// Thermal printer output transport mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrinterMode {
+    /// Sends raw ESC/POS bytes to an OS printer queue (Windows driver / CUPS `lp -d <name> -o raw`).
+    /// Recommended for Seznik DEV over USB Type-C with driver installed.
+    #[default]
+    SystemQueue,
+    /// Writes raw ESC/POS bytes directly to a device node / COM port (e.g. `/dev/usb/lp0`, `/dev/rfcomm0`, `COM3`).
+    DevicePath,
+    /// Sends raw ESC/POS bytes over TCP port 9100 (LAN / Wi-Fi thermal printers).
+    RawTcp,
+    /// Saves `.bin` ESC/POS file instead of sending directly to hardware.
+    SaveFile,
+}
+
+impl PrinterMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SystemQueue => "OS Printer Queue (USB / Bluetooth driver)",
+            Self::DevicePath => "Direct Device / Port (/dev/usb/lp0, COM3)",
+            Self::RawTcp => "Network Raw TCP (IP:9100)",
+            Self::SaveFile => "Save .bin File (Manual)",
+        }
+    }
+
+    pub const ALL: [PrinterMode; 4] = [
+        Self::SystemQueue,
+        Self::DevicePath,
+        Self::RawTcp,
+        Self::SaveFile,
+    ];
+}
+
+fn default_one_copy() -> u8 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub host: String,
@@ -55,6 +93,12 @@ pub struct AppConfig {
     pub dark_mode: Option<bool>,
     pub thermal_width_mm: u16,
     pub default_printer_target: String,
+    #[serde(default)]
+    pub printer_mode: PrinterMode,
+    #[serde(default = "default_one_copy")]
+    pub printer_copies: u8,
+    #[serde(default)]
+    pub printer_auto_cut: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default = "default_true")]
@@ -79,8 +123,11 @@ impl Default for AppConfig {
             saved_db_password: None,
             theme_mode: ThemeMode::Auto,
             dark_mode: None,
-            thermal_width_mm: 80,
+            thermal_width_mm: 58, // Seznik DEV (58mm / 2 inch, 32 cols)
             default_printer_target: String::new(),
+            printer_mode: PrinterMode::SystemQueue,
+            printer_copies: 1,
+            printer_auto_cut: false, // Seznik DEV uses manual tear bar
             auto_check_updates: true,
             auto_download_updates: true,
         }

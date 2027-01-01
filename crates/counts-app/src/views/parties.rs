@@ -38,6 +38,9 @@ pub enum PartiesAction {
         only_purchase_sale: bool,
         detailed: bool,
     },
+    ExportStatementCsv {
+        only_purchase_sale: bool,
+    },
 }
 
 pub struct PartiesState {
@@ -559,6 +562,11 @@ pub fn show(
                             action = PartiesAction::PrintStatementPdf {
                                 only_purchase_sale: state.only_purchase_sale,
                                 detailed: state.detailed_view,
+                            };
+                        }
+                        if ui.button("CSV").on_hover_text("Export ledger statement to CSV (Excel)").clicked() {
+                            action = PartiesAction::ExportStatementCsv {
+                                only_purchase_sale: state.only_purchase_sale,
                             };
                         }
                         if ui.button("A5 PDF").clicked() {

@@ -17,6 +17,7 @@ pub enum CreditNotesAction {
     Post(NewCreditNoteRequest),
     Void { note_id: Uuid, reason: String },
     ExportPdf { note: CreditNote, size: PageSize },
+    ExportCsv,
 }
 
 pub struct CreditNotesState {
@@ -102,6 +103,9 @@ pub fn show(
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Export CSV").clicked() {
+                action = CreditNotesAction::ExportCsv;
+            }
             if ui.button("Refresh").clicked() {
                 action = CreditNotesAction::Refresh;
             }

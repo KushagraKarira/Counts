@@ -1,0 +1,455 @@
+use crate::{
+    AgeingReport, BatchRecord, CreditNote, DaySummaryReport, Dispatch, FinancialReportsBundle,
+    PartyCrateBalance, PartyStatement, Trade, Voucher,
+};
+
+/// RFC 4180 CSV builder with UTF-8 BOM so Microsoft Excel opens ₹ symbols properly.
+pub struct CsvBuilder {
+    buf: String,
+}
+
+impl Default for CsvBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CsvBuilder {
+    pub fn new() -> Self {
+        // UTF-8 BOM ensures Excel/LibreOffice recognize UTF-8 (for ₹ and em-dashes).
+        let mut buf = String::with_capacity(1024);
+        buf.push('\u{FEFF}');
+        Self { buf }
+    }
+
+    pub fn row<I, S>(&mut self, cells: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut first = true;
+        for cell in cells {
+            if !first {
+                self.buf.push(',');
+            }
+            first = false;
+            push_escaped(&mut self.buf, cell.as_ref());
+        }
+        self.buf.push_str("\r\n");
+        self
+    }
+
+    pub fn finish(self) -> Vec<u8> {
+        self.buf.into_bytes()
+    }
+}
+
+fn push_escaped(out: &mut String, val: &str) {
+    let needs_quote = val.contains([',', '"', '\n', '\r']);
+    if needs_quote {
+        out.push('"');
+        for ch in val.chars() {
+            if ch == '"' {
+                out.push('"');
+            }
+            out.push(ch);
+        }
+        out.push('"');
+    } else {
+        out.push_str(val);
+    }
+}
+
+pub fn export_vouchers_csv(vouchers: &[Voucher]) -> Vec<u8> {
+    let mut c = CsvBuilder::new();
+    c.row([
+        "Voucher #",
+        "Date",
+        "Type",
+        "Party",
+        "Payment Mode",
+        "Reference",
+        "Narration",
+        "Notes",
+        "Amount (INR)",
+        "Status",
+        "Created By",
+        "Workstation",
+    ]);
+    for v in vouchers {
+        c.row([
+            v.display_number(),
+            v.voucher_date.format("%Y-%m-%d").to_string(),
+            v.voucher_type.label().to_string(),
+            v.party_name_snap.clone().unwrap_or_default(),
+            v.payment_mode.label().to_string(),
+            v.reference_no.clone().unwrap_or_default(),
+            v.narration.clone(),
+            v.notes.clone(),
+            format!("{:.2}", v.amount),
+            v.status.as_str().to_string(),
+            v.created_by.clone(),
+            v.workstation.clone().unwrap_or_default(),
+        ]);
+    }
+    c.finish()
+}
+
+pub fn export_trades_csv(trades: &[Trade]) -> Vec<u8> {
+    let mut c = CsvBuilder::new();
+    c.row([
+        "Bill #",
+        "Date",
+        "Mode",
+        "Seller / Vendor",
+        "Buyer / Customer",
+        "Fruit Items",
+        "Packages",
+        "Net Weight (kg)",
+        "Gross (INR)",
+        "Charges (INR)",
+        "Net Amount (INR)",
+        "Status",
+        "Notes",
+    ]);
+    for t in trades {
+        let items = t
+            .lines
+            .iter()
+            .map(|l| format!("{} ({})", l.commodity_name, l.bags_or_crates))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let pkgs: i32 = t.lines.iter().map(|l| l.bags_or_crates).sum();
+        let wt: rust_decimal::Decimal = t.lines.iter().map(|l| l.net_weight).sum();
+        c.row([
+            t.display_number(),
+            t.trade_date.format("%Y-%m-%d").to_string(),
+            t.trade_mode.label().to_string(),
+            t.seller_name.clone().unwrap_or_default(),
+            t.buyer_name.clone().unwrap_or_default(),
+            items,
+            pkgs.to_string(),
+            wt.normalize().to_string(),
+            format!("{:.2}", t.gross_amount),
+            format!("{:.2}", t.total_charges),
+            format!("{:.2}", t.net_amount),
+            t.status.as_str().to_string(),
+            t.notes.clone().unwrap_or_default(),
+        ]);
+    }
+    c.finish()
+}
+
+pub fn export_party_statement_csv(stmt: &PartyStatement, only_purchase_sale: bool) -> Vec<u8> {
+    let mut c = CsvBuilder::new();
+    c.row([
+        "Party",
+        &stmt.party.name,
+        "Period",
+        &format!(
+            "{} to {}",
+            stmt.from_date.format("%Y-%m-%d"),
+            stmt.to_date.format("%Y-%m-%d")
+        ),
+    ]);
+    c.row([
+        "Date",
+        "Voucher / Bill #",
+        "Type",
+        "Narration",
+        "Debit (INR)",
+        "Credit (INR)",
+        "Running Balance (INR)",
+        "Side",
+        "Status",
+    ]);
+    c.row([
+        stmt.from_date.format("%Y-%m-%d").to_string(),
+        String::new(),
+        "Opening Balance".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        format!("{:.2}", stmt.opening_balance),
+        stmt.opening_side.as_str().to_uppercase(),
+        String::new(),
+    ]);
+    for r in stmt
+        .rows
+        .iter()
+        .filter(|r| !only_purchase_sale || r.is_purchase_or_sale())
+    {
+        c.row([
+            r.date.format("%Y-%m-%d").to_string(),
+            r.voucher_no.clone(),
+            r.voucher_type.label().to_string(),
+            r.narration.clone(),
+            format!("{:.2}", r.debit),
+            format!("{:.2}", r.credit),
+            format!("{:.2}", r.running_balance),
+            r.running_side.as_str().to_uppercase(),
+            r.status.as_str().to_string(),
+        ]);
+    }
+    c.row([
+        stmt.to_date.format("%Y-%m-%d").to_string(),
+        String::new(),
+        "Closing Balance".to_string(),
+        String::new(),
+        format!("{:.2}", stmt.total_debit),
+        format!("{:.2}", stmt.total_credit),
+        format!("{:.2}", stmt.closing_balance),
+        stmt.closing_side.as_str().to_uppercase(),
+        String::new(),
+    ]);
+    c.finish()
+}
+
+pub fn export_credit_notes_csv(notes: &[CreditNote]) -> Vec<u8> {
+    let mut c = CsvBuilder::new();
+    c.row([
+        "Note #",
+        "Date",
+        "Type",
+        "Party",
+        "Original Bill #",
+        "Reason",
+        "Notes",
+        "Amount (INR)",
+        "Status",
+        "Created By",
+    ]);
+    for n in notes {
+        c.row([
+            n.display_number(),
+            n.note_date.format("%Y-%m-%d").to_string(),
+            n.note_type.label().to_string(),
+            n.party_name.clone(),
+            n.original_bill_no.clone().unwrap_or_default(),
+            n.reason.clone(),
+            n.notes.clone(),
+            format!("{:.2}", n.amount),
+            n.status.as_str().to_string(),
+            n.created_by.clone(),
+        ]);
+    }
+    c.finish()
+}
+
+pub fn export_dispatches_csv(dispatches: &[Dispatch]) -> Vec<u8> {
+    let mut c = CsvBuilder::new();
+    c.row([
+        "LR / Dispatch #",
+        "Date",
+        "Vehicle No",
+        "Transporter",
+        "Driver Name",
+        "Driver Phone",
+        "Origin",
+        "Destination",
+        "Bill #",
+        "Packages",
+        "Weight (kg)",
+        "Freight (INR)",
+        "Loading (INR)",
+        "Advance Paid (INR)",
+        "Balance Payable (INR)",
+        "Status",
+        "Notes",
+    ]);
+    for d in dispatches {
+        c.row([
+            d.display_number(),
+            d.dispatch_date.format("%Y-%m-%d").to_string(),
+            d.vehicle_no.clone(),
+            d.transporter_name.clone().unwrap_or_default(),
+            d.driver_name.clone(),
+            d.driver_phone.clone(),
+            d.origin.clone(),
+            d.destination.clone(),
+            d.linked_bill_no.clone().unwrap_or_default(),
+            d.pkgs_count.to_string(),
+            d.weight_kg.normalize().to_string(),
+            format!("{:.2}", d.freight_amount),
+            format!("{:.2}", d.hamali_amount),
+            format!("{:.2}", d.advance_paid),
+            format!("{:.2}", d.balance_payable()),
+            d.status.label().to_string(),
+            d.notes.clone(),
+        ]);
+    }
+    c.finish()
+}
+
+pub fn export_ageing_csv(rep: &AgeingReport) -> Vec<u8> {
+    let mut c = CsvBuilder::new();
+    c.row([
+        "Side",
+        "Party",
+        "Open Bills",
+        "0-7 Days",
+        "8-15 Days",
+        "16-30 Days",
+        "31-60 Days",
+        "60+ Days",
+        "Total Outstanding (INR)",
+        "Max Age (Days)",
+        "Oldest Bill Date",
+    ]);
+    for r in rep
+        .receivable_parties
+        .iter()
+        .chain(rep.payable_parties.iter())
+    {
+        c.row([
+            r.side.label().to_string(),
+            r.party_name.clone(),
+            r.open_bill_count.to_string(),
+            format!("{:.2}", r.bucket_0_7),
+            format!("{:.2}", r.bucket_8_15),
+            format!("{:.2}", r.bucket_16_30),
+            format!("{:.2}", r.bucket_31_60),
+            format!("{:.2}", r.bucket_60_plus),
+            format!("{:.2}", r.total_outstanding),
+            r.max_age_days.to_string(),
+            r.oldest_bill_date.format("%Y-%m-%d").to_string(),
+        ]);
+    }
+    c.finish()
+}
+
+pub fn export_crate_balances_csv(balances: &[PartyCrateBalance]) -> Vec<u8> {
+    let mut c = CsvBuilder::new();
+    c.row([
+        "Party",
+        "Crate / Box Type",
+        "Issued",
+        "Returned",
+        "Pending",
+        "Deposit Value (INR)",
+    ]);
+    for b in balances {
+        c.row([
+            b.party_name.clone(),
+            b.crate_type_name.clone(),
+            b.issued_qty.to_string(),
+            b.returned_qty.to_string(),
+            b.pending_qty.to_string(),
+            format!("{:.2}", b.deposit_value),
+        ]);
+    }
+    c.finish()
+}
+
+pub fn export_mis_batches_csv(batches: &[BatchRecord]) -> Vec<u8> {
+    let mut c = CsvBuilder::new();
+    c.row([
+        "Bill #",
+        "Date",
+        "Mode",
+        "Lot",
+        "Commodity",
+        "Seller",
+        "Buyer",
+        "Packages",
+        "Gross Wt",
+        "Tare Wt",
+        "Net Wt",
+        "Rate",
+        "Amount (INR)",
+        "Status",
+    ]);
+    for b in batches {
+        c.row([
+            b.bill_no.clone(),
+            b.trade_date.format("%Y-%m-%d").to_string(),
+            b.trade_mode.label().to_string(),
+            b.lot_no.clone().unwrap_or_default(),
+            b.commodity_name.clone(),
+            b.seller_name.clone().unwrap_or_default(),
+            b.buyer_name.clone().unwrap_or_default(),
+            b.bags_or_crates.to_string(),
+            b.gross_weight.normalize().to_string(),
+            b.tare_weight.normalize().to_string(),
+            b.net_weight.normalize().to_string(),
+            format!("{:.2}", b.rate),
+            format!("{:.2}", b.line_amount),
+            b.status.as_str().to_string(),
+        ]);
+    }
+    c.finish()
+}
+
+pub fn export_day_summary_csv(rep: &DaySummaryReport) -> Vec<u8> {
+    let mut c = CsvBuilder::new();
+    c.row(["Side", "Bill #", "Mode", "Party", "Items", "Packages", "Weight (kg)", "Gross", "Charges", "Net", "Status"]);
+    for r in &rep.purchases {
+        c.row([
+            "Purchase".to_string(),
+            r.bill_no.clone(),
+            r.trade_mode.label().to_string(),
+            r.party_name.clone(),
+            r.items_summary.clone(),
+            r.total_pkgs.to_string(),
+            r.total_weight.normalize().to_string(),
+            format!("{:.2}", r.gross_amount),
+            format!("{:.2}", r.charges_amount),
+            format!("{:.2}", r.net_amount),
+            r.status.as_str().to_string(),
+        ]);
+    }
+    for r in &rep.sales {
+        c.row([
+            "Sale".to_string(),
+            r.bill_no.clone(),
+            r.trade_mode.label().to_string(),
+            r.party_name.clone(),
+            r.items_summary.clone(),
+            r.total_pkgs.to_string(),
+            r.total_weight.normalize().to_string(),
+            format!("{:.2}", r.gross_amount),
+            format!("{:.2}", r.charges_amount),
+            format!("{:.2}", r.net_amount),
+            r.status.as_str().to_string(),
+        ]);
+    }
+    c.finish()
+}
+
+pub fn export_trial_balance_csv(fin: &FinancialReportsBundle) -> Vec<u8> {
+    let mut c = CsvBuilder::new();
+    c.row(["Code", "Account", "Type", "Closing Debit (INR)", "Closing Credit (INR)"]);
+    for row in &fin.trial_balance.rows {
+        c.row([
+            row.code.clone(),
+            row.name.clone(),
+            row.account_type.as_str().to_string(),
+            format!("{:.2}", row.closing_dr),
+            format!("{:.2}", row.closing_cr),
+        ]);
+    }
+    c.row([
+        String::new(),
+        "TOTAL".to_string(),
+        String::new(),
+        format!("{:.2}", fin.trial_balance.total_closing_dr),
+        format!("{:.2}", fin.trial_balance.total_closing_cr),
+    ]);
+    c.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_rfc4180_cells_and_prefixes_utf8_bom() {
+        let mut c = CsvBuilder::new();
+        c.row(["Header", "Notes"]);
+        c.row(["JJ, \"Fruits\"", "Line1\nLine2"]);
+        let bytes = c.finish();
+        assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let text = std::str::from_utf8(&bytes[3..]).unwrap();
+        assert_eq!(text, "Header,Notes\r\n\"JJ, \"\"Fruits\"\"\",\"Line1\nLine2\"\r\n");
+    }
+}

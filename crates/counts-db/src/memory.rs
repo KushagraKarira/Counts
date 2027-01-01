@@ -8,13 +8,14 @@ use chrono::{NaiveDate, Utc};
 use counts_core::{
     Account, AccountSubtype, AccountType, AgeingReport, AuditLogEntry, BalanceSide, BatchRecord,
     BillAllocationRecord, BillSide, ChargeSide, Commodity, CommodityUnit, CrateMovement,
-    CrateMovementStatus, CrateMovementType, CrateType, CreditNote, CreditNoteStatus,
-    FinancialReportsBundle, Firm, ManualJournalRequest, MisSummary, NewCrateMovementRequest,
-    NewCreditNoteRequest, NewTradeRequest, NewVoucherRequest, Party, PartyBalanceSummary,
-    PartyStatement, PartyType, PaymentMode, PostedEntryLine, RawPartyEntry, Trade, TradeAccounts,
-    TradeCharge, TradeLedgerDetail, TradeLine, TradeMode, TradeStatus, UserAccount, UserRole,
-    Voucher, VoucherStatus, VoucherType, build_ageing_report, build_balanced_entries,
-    build_credit_note_entries, build_financial_reports, build_manual_journal_entries,
+    CrateMovementStatus, CrateMovementType, CrateType, CreditNote, CreditNoteStatus, Dispatch,
+    DispatchStatus, FinancialReportsBundle, Firm, ManualJournalRequest, MisSummary,
+    NewCrateMovementRequest, NewCreditNoteRequest, NewDispatchRequest, NewTradeRequest,
+    NewVoucherRequest, Party, PartyBalanceSummary, PartyStatement, PartyType, PaymentMode,
+    PostedEntryLine, RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLedgerDetail,
+    TradeLine, TradeMode, TradeStatus, UserAccount, UserRole, Voucher, VoucherStatus, VoucherType,
+    build_ageing_report, build_balanced_entries, build_credit_note_entries,
+    build_dispatch_entries, build_financial_reports, build_manual_journal_entries,
     build_party_statement, build_trade_voucher, compute_party_crate_balances, signed_amount,
     summarize_crates, validate_bill_allocations,
 };
@@ -31,6 +32,7 @@ pub struct MemoryStore {
     vouchers: Vec<Voucher>,
     bill_allocations: Vec<BillAllocationRecord>,
     credit_notes: Vec<CreditNote>,
+    dispatches: Vec<Dispatch>,
     trades: Vec<Trade>,
     crate_types: Vec<CrateType>,
     crate_movements: Vec<CrateMovement>,
@@ -40,6 +42,7 @@ pub struct MemoryStore {
     seq: HashMap<String, i64>,
     bill_seq: HashMap<String, i64>,
     cn_seq: HashMap<String, i64>,
+    dispatch_seq: i64,
     crate_seq: i64,
 }
 
@@ -87,6 +90,7 @@ impl MemoryStore {
         let sales = mk_acc("4002", "Direct Trading Sales", AccountType::Income, AccountSubtype::TradingSales, 0);
         let pur = mk_acc("5001", "Direct Trading Purchases", AccountType::Expense, AccountSubtype::TradingPurchase, 0);
         let hamali = mk_acc("5003", "Loading Charges", AccountType::Expense, AccountSubtype::HamaliExpense, 0);
+        let freight = mk_acc("5004", "Freight & Transport Expense", AccountType::Expense, AccountSubtype::Freight, 0);
 
         let now = Utc::now();
         let mk_party = |name: &str,
@@ -202,12 +206,13 @@ impl MemoryStore {
 
         let mut store = Self {
             firm,
-            accounts: vec![cash.clone(), bank.clone(), upi.clone(), recv.clone(), adv.clone(), pay.clone(), arhat, sales, pur, hamali],
+            accounts: vec![cash.clone(), bank.clone(), upi.clone(), recv.clone(), adv.clone(), pay.clone(), arhat, sales, pur, hamali, freight],
             parties: vec![p_farmer.clone(), p_buyer.clone(), p_trader.clone(), p_hamal.clone()],
             commodities: default_fruits,
             vouchers: Vec::new(),
             bill_allocations: Vec::new(),
             credit_notes: Vec::new(),
+            dispatches: Vec::new(),
             trades: Vec::new(),
             crate_types: vec![ct_pl20.clone(), ct_mango.clone(), ct_grape, ct_apple.clone(), ct_gunny],
             crate_movements: Vec::new(),
@@ -222,6 +227,7 @@ impl MemoryStore {
             seq: HashMap::new(),
             bill_seq: HashMap::new(),
             cn_seq: HashMap::new(),
+            dispatch_seq: 0,
             crate_seq: 0,
         };
 
@@ -1933,6 +1939,166 @@ impl MemoryStore {
         }
         Ok(())
     }
+
+    pub fn load_dispatches_range(&self, from_date: NaiveDate, to_date: NaiveDate) -> Vec<Dispatch> {
+        let mut out: Vec<Dispatch> = self
+            .dispatches
+            .iter()
+            .filter(|d| d.dispatch_date >= from_date && d.dispatch_date <= to_date)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| {
+            b.dispatch_date
+                .cmp(&a.dispatch_date)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+                .then_with(|| b.dispatch_no.cmp(&a.dispatch_no))
+        });
+        out
+    }
+
+    pub fn post_dispatch(&mut self, req: NewDispatchRequest) -> Result<Dispatch, DbError> {
+        let vehicle_no = req.vehicle_no.trim().to_uppercase();
+        if vehicle_no.is_empty() {
+            return Err(DbError::Core(counts_core::CoreError::MissingField(
+                "vehicle number",
+            )));
+        }
+        let freight = req.freight_amount.max(Decimal::ZERO).round_dp(2);
+        let hamali = req.hamali_amount.max(Decimal::ZERO).round_dp(2);
+        let advance = req.advance_paid.max(Decimal::ZERO).round_dp(2);
+        let weight = req.weight_kg.max(Decimal::ZERO).round_dp(3);
+        let pkgs = req.pkgs_count.max(0);
+
+        let should_post_voucher =
+            req.post_to_ledger && (freight > Decimal::ZERO || hamali > Decimal::ZERO || advance > Decimal::ZERO);
+        let mut voucher_id = None;
+        let now = Utc::now();
+
+        self.dispatch_seq += 1;
+        let next_no = self.dispatch_seq;
+
+        if should_post_voucher {
+            let find = |st: AccountSubtype| {
+                self.accounts
+                    .iter()
+                    .find(|a| a.subtype == st)
+                    .map(|a| a.id)
+                    .ok_or_else(|| DbError::NotFound(format!("System account '{st:?}' missing")))
+            };
+            let freight_acc = find(AccountSubtype::Freight)?;
+            let hamali_acc = find(AccountSubtype::HamaliExpense)?;
+            let cash_st = match req.payment_mode {
+                PaymentMode::Upi => AccountSubtype::Upi,
+                PaymentMode::BankTransfer | PaymentMode::Cheque => AccountSubtype::Bank,
+                PaymentMode::Cash | PaymentMode::Mixed => AccountSubtype::Cash,
+            };
+            let cash_acc = find(cash_st).or_else(|_| find(AccountSubtype::Cash))?;
+            let pay_acc = find(AccountSubtype::Payable)?;
+
+            let vid = Uuid::new_v4();
+            let (entries, total) =
+                build_dispatch_entries(vid, &req, freight_acc, hamali_acc, cash_acc, pay_acc)?;
+            if !entries.is_empty() {
+                let next_vno = {
+                    let e = self.seq.entry("LR".to_string()).or_insert(0);
+                    *e += 1;
+                    *e
+                };
+                self.vouchers.push(Voucher {
+                    id: vid,
+                    firm_id: self.firm.id,
+                    voucher_no: next_vno,
+                    voucher_prefix: "LR".to_string(),
+                    voucher_date: req.dispatch_date,
+                    voucher_type: VoucherType::Journal,
+                    payment_mode: req.payment_mode,
+                    party_id: req.transporter_party_id,
+                    party_name_snap: req.transporter_name.clone(),
+                    amount: total,
+                    reference_no: Some(vehicle_no.clone()),
+                    narration: format!(
+                        "LR-{next_no:05} · Vehicle {vehicle_no} ({} -> {})",
+                        req.origin.trim(),
+                        req.destination.trim()
+                    ),
+                    notes: req.notes.trim().to_string(),
+                    status: VoucherStatus::Posted,
+                    void_reason: None,
+                    created_by: req.created_by.clone(),
+                    workstation: req.workstation.clone(),
+                    created_at: now,
+                    entries,
+                });
+                voucher_id = Some(vid);
+            }
+        }
+
+        let dispatch = Dispatch {
+            id: Uuid::new_v4(),
+            firm_id: self.firm.id,
+            dispatch_no: next_no,
+            dispatch_prefix: "LR".to_string(),
+            dispatch_date: req.dispatch_date,
+            vehicle_no,
+            transporter_party_id: req.transporter_party_id,
+            transporter_name: req.transporter_name,
+            driver_name: req.driver_name.trim().to_string(),
+            driver_phone: req.driver_phone.trim().to_string(),
+            origin: req.origin.trim().to_string(),
+            destination: req.destination.trim().to_string(),
+            linked_trade_id: req.linked_trade_id,
+            linked_bill_no: req.linked_bill_no,
+            pkgs_count: pkgs,
+            weight_kg: weight,
+            freight_amount: freight,
+            hamali_amount: hamali,
+            advance_paid: advance,
+            payment_mode: req.payment_mode,
+            voucher_id,
+            notes: req.notes.trim().to_string(),
+            status: DispatchStatus::Dispatched,
+            void_reason: None,
+            created_by: req.created_by,
+            workstation: req.workstation,
+            created_at: now,
+        };
+        self.dispatches.push(dispatch.clone());
+        Ok(dispatch)
+    }
+
+    pub fn update_dispatch_status(
+        &mut self,
+        dispatch_id: Uuid,
+        status: DispatchStatus,
+    ) -> Result<(), DbError> {
+        if status == DispatchStatus::Voided {
+            return self.void_dispatch(dispatch_id, "Marked voided");
+        }
+        let d = self
+            .dispatches
+            .iter_mut()
+            .find(|d| d.id == dispatch_id && d.status != DispatchStatus::Voided)
+            .ok_or_else(|| DbError::NotFound("Active dispatch not found".into()))?;
+        d.status = status;
+        Ok(())
+    }
+
+    pub fn void_dispatch(&mut self, dispatch_id: Uuid, reason: &str) -> Result<(), DbError> {
+        let idx = self
+            .dispatches
+            .iter()
+            .position(|d| d.id == dispatch_id && d.status != DispatchStatus::Voided)
+            .ok_or_else(|| DbError::NotFound("Active dispatch not found".into()))?;
+        self.dispatches[idx].status = DispatchStatus::Voided;
+        self.dispatches[idx].void_reason = Some(reason.trim().to_string());
+        if let Some(vid) = self.dispatches[idx].voucher_id
+            && let Some(v) = self.vouchers.iter_mut().find(|v| v.id == vid)
+        {
+            v.status = VoucherStatus::Voided;
+            v.void_reason = Some(reason.trim().to_string());
+        }
+        Ok(())
+    }
 }
 
 fn escape_json(s: &str) -> String {
@@ -2359,6 +2525,83 @@ mod tests {
         assert_eq!(
             fin_void.profit_and_loss.total_income,
             fin_before.profit_and_loss.total_income
+        );
+    }
+
+    #[test]
+    fn dispatch_posts_freight_voucher_and_reverts_on_void() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let mut store = MemoryStore::with_sample_data(today);
+
+        let transporter = store
+            .upsert_party(
+                None,
+                PartyFormRequest {
+                    code: Some("SC".into()),
+                    name: "Speed Cargo".into(),
+                    party_type: PartyType::Transporter,
+                    village_or_city: Some("Nashik".into()),
+                    phone: Some("9800012345".into()),
+                    gstin: None,
+                    opening_balance: Decimal::ZERO,
+                    opening_side: BalanceSide::Cr,
+                    credit_limit: None,
+                    notes: None,
+                },
+            )
+            .unwrap();
+
+        let fin_before = store.load_financial_reports(today, today);
+        let d = store
+            .post_dispatch(NewDispatchRequest {
+                dispatch_date: today,
+                vehicle_no: "mh15ab1234".into(),
+                transporter_party_id: Some(transporter.id),
+                transporter_name: Some(transporter.name.clone()),
+                driver_name: "Raju".into(),
+                driver_phone: "9999988888".into(),
+                origin: "Nashik".into(),
+                destination: "Pune".into(),
+                linked_trade_id: None,
+                linked_bill_no: None,
+                pkgs_count: 80,
+                weight_kg: Decimal::from(1600),
+                freight_amount: Decimal::from(6000),
+                hamali_amount: Decimal::from(400),
+                advance_paid: Decimal::from(2000),
+                payment_mode: PaymentMode::Cash,
+                post_to_ledger: true,
+                notes: "Evening load".into(),
+                created_by: "admin".into(),
+                workstation: None,
+            })
+            .unwrap();
+        assert_eq!(d.display_number(), "LR-00001");
+        assert_eq!(d.vehicle_no, "MH15AB1234");
+        assert_eq!(d.balance_payable(), Decimal::from(4400));
+
+        // Status transitions work
+        store
+            .update_dispatch_status(d.id, DispatchStatus::InTransit)
+            .unwrap();
+        assert_eq!(
+            store.load_dispatches_range(today, today)[0].status,
+            DispatchStatus::InTransit
+        );
+
+        // Expenses increased by 6400
+        let fin_after = store.load_financial_reports(today, today);
+        assert_eq!(
+            fin_after.profit_and_loss.total_expenses,
+            fin_before.profit_and_loss.total_expenses + Decimal::from(6400)
+        );
+
+        // Voiding reverts freight expense
+        store.void_dispatch(d.id, "Cancelled trip").unwrap();
+        let fin_void = store.load_financial_reports(today, today);
+        assert_eq!(
+            fin_void.profit_and_loss.total_expenses,
+            fin_before.profit_and_loss.total_expenses
         );
     }
 }

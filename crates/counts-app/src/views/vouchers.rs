@@ -55,6 +55,7 @@ pub enum VoucherViewAction {
     VoidVoucher { voucher_id: Uuid, reason: String },
     SaveThermalEscpos(Voucher),
     SaveVoucherPdf(Voucher, PageSize),
+    ExportCsv,
 }
 
 pub struct VoucherSectionState {
@@ -259,6 +260,9 @@ pub fn show(
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Export CSV").clicked() {
+                action = VoucherViewAction::ExportCsv;
+            }
             if ui.button("Refresh").clicked() {
                 action = VoucherViewAction::Refresh;
             }

@@ -23,6 +23,7 @@ pub enum AgeingAction {
         side_filter: Option<BillSide>,
         size: PageSize,
     },
+    ExportCsv,
     SettleParty {
         party_id: Uuid,
         side: BillSide,
@@ -95,6 +96,9 @@ pub fn show(
                     side_filter,
                     size: PageSize::A5,
                 };
+            }
+            if ui.button("CSV").clicked() {
+                action = AgeingAction::ExportCsv;
             }
             if ui.button("Refresh").clicked() {
                 action = AgeingAction::Refresh;

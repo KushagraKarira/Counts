@@ -39,6 +39,8 @@ pub enum ReportsAction {
     Refresh,
     ExportPdf(PageSize),
     ExportFinancialPdf(FinancialPdfKind, PageSize),
+    ExportDaySummaryCsv,
+    ExportTrialBalanceCsv,
     SaveThermalEscpos,
 }
 
@@ -120,6 +122,9 @@ pub fn show(
                 if ui.button("A5 PDF").clicked() {
                     action = ReportsAction::ExportFinancialPdf(fk, PageSize::A5);
                 }
+                if ui.button("CSV").clicked() {
+                    action = ReportsAction::ExportTrialBalanceCsv;
+                }
             } else {
                 if ui
                     .add(crate::theme::primary_button("Export A4 PDF", p))
@@ -129,6 +134,9 @@ pub fn show(
                 }
                 if ui.button("A5 PDF").clicked() {
                     action = ReportsAction::ExportPdf(PageSize::A5);
+                }
+                if ui.button("CSV").clicked() {
+                    action = ReportsAction::ExportDaySummaryCsv;
                 }
                 if ui.button("Z-Report Slip").clicked() {
                     state.thermal_preview_open = true;

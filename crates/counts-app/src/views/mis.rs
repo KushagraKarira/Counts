@@ -17,6 +17,7 @@ pub enum MisAction {
     Refresh,
     ApplyDateRange { from: NaiveDate, to: NaiveDate },
     ExportBatchesPdf(PageSize),
+    ExportBatchesCsv,
 }
 
 pub struct MisState {
@@ -69,6 +70,9 @@ pub fn show(
             }
             if ui.button("Export A5 PDF").clicked() {
                 action = MisAction::ExportBatchesPdf(PageSize::A5);
+            }
+            if ui.button("Export CSV").clicked() {
+                action = MisAction::ExportBatchesCsv;
             }
             if ui.button("Refresh").clicked() {
                 action = MisAction::Refresh;

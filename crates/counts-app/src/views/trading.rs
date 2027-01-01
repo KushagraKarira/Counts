@@ -60,6 +60,7 @@ pub enum TradeViewAction {
     VoidTrade { trade_id: Uuid, reason: String },
     SaveThermalEscpos(Trade),
     SaveTradePdf(Trade, PageSize),
+    ExportCsv,
 }
 
 #[derive(Clone)]
@@ -325,6 +326,9 @@ pub fn show(
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Export CSV").clicked() {
+                action = TradeViewAction::ExportCsv;
+            }
             if ui.button("Refresh").clicked() {
                 action = TradeViewAction::Refresh;
             }

@@ -18,6 +18,7 @@ pub enum CratesAction {
     CreateCrateType(CrateTypeFormRequest),
     VoidMovement { movement_id: Uuid, reason: String },
     ExportBalancePdf(PageSize),
+    ExportCsv,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +142,9 @@ pub fn show(
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("CSV").clicked() {
+                action = CratesAction::ExportCsv;
+            }
             if ui.button("A5 PDF").clicked() {
                 action = CratesAction::ExportBalancePdf(PageSize::A5);
             }

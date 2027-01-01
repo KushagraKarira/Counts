@@ -2,6 +2,8 @@ pub mod ageing;
 pub mod auth;
 pub mod crates;
 pub mod credit_notes;
+pub mod csv_export;
+pub mod dispatch;
 pub mod domain;
 pub mod financials;
 pub mod ledger;
@@ -23,6 +25,15 @@ pub use crates::{
 };
 pub use credit_notes::{
     CreditNote, CreditNoteStatus, CreditNoteType, NewCreditNoteRequest, build_credit_note_entries,
+};
+pub use csv_export::{
+    CsvBuilder, export_ageing_csv, export_crate_balances_csv, export_credit_notes_csv,
+    export_day_summary_csv, export_dispatches_csv, export_mis_batches_csv,
+    export_party_statement_csv, export_trades_csv, export_trial_balance_csv, export_vouchers_csv,
+};
+pub use dispatch::{
+    Dispatch, DispatchStatus, DispatchSummary, NewDispatchRequest, build_dispatch_entries,
+    summarize_dispatches,
 };
 pub use search::{format_code_name, matches_query, rank_match, word_initials};
 pub use domain::{

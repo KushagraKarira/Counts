@@ -3,7 +3,7 @@ use crate::updater::{
     AUTHOR_URL, CURRENT_VERSION, GITHUB_REPO, RELEASES_PAGE_URL, UpdateInfo, UpdaterState,
 };
 use counts_core::Firm;
-use counts_db::config::{AppConfig, ThemeMode};
+use counts_db::config::{AppConfig, PrinterMode, ThemeMode};
 use eframe::egui::{self, RichText};
 use rust_decimal::Decimal;
 use std::str::FromStr;
@@ -14,6 +14,7 @@ pub enum SettingsAction {
     SaveFirm(Firm),
     Disconnect,
     SignOut,
+    TestThermalPrint,
     CheckForUpdates,
     InstallUpdate(UpdateInfo),
     RestartApp,
@@ -164,21 +165,109 @@ pub fn show(
                                     ui.end_row();
 
                                     ui.label("Thermal Paper");
-                                    egui::ComboBox::from_id_salt("thermal_width_sel")
+                                    ui.horizontal_wrapped(|ui| {
+                                        egui::ComboBox::from_id_salt("thermal_width_sel")
+                                            .width((input_w - 110.0).max(115.0))
+                                            .selected_text(format!("{} mm", config.thermal_width_mm))
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut config.thermal_width_mm,
+                                                    58,
+                                                    "58 mm (32 cols — Seznik DEV)",
+                                                );
+                                                ui.selectable_value(
+                                                    &mut config.thermal_width_mm,
+                                                    80,
+                                                    "80 mm (48 cols)",
+                                                );
+                                            });
+                                        if ui
+                                            .small_button("Seznik DEV")
+                                            .on_hover_text("Apply recommended preset: 58mm, manual tear, OS Queue")
+                                            .clicked()
+                                        {
+                                            config.thermal_width_mm = 58;
+                                            config.printer_mode = PrinterMode::SystemQueue;
+                                            config.printer_auto_cut = false;
+                                        }
+                                    });
+                                    ui.end_row();
+
+                                    ui.label("Printer Mode");
+                                    egui::ComboBox::from_id_salt("printer_mode_sel")
                                         .width(input_w)
-                                        .selected_text(format!("{} mm", config.thermal_width_mm))
+                                        .selected_text(config.printer_mode.label())
                                         .show_ui(ui, |ui| {
-                                            ui.selectable_value(
-                                                &mut config.thermal_width_mm,
-                                                58,
-                                                "58 mm (32 cols)",
-                                            );
-                                            ui.selectable_value(
-                                                &mut config.thermal_width_mm,
-                                                80,
-                                                "80 mm (48 cols)",
-                                            );
+                                            for m in PrinterMode::ALL {
+                                                ui.selectable_value(
+                                                    &mut config.printer_mode,
+                                                    m,
+                                                    m.label(),
+                                                );
+                                            }
                                         });
+                                    ui.end_row();
+
+                                    ui.label("Printer Target");
+                                    ui.vertical(|ui| {
+                                        let hint = match config.printer_mode {
+                                            PrinterMode::SystemQueue => {
+                                                "Blank = default, or e.g. SEZNIK DEV"
+                                            }
+                                            PrinterMode::DevicePath => {
+                                                "/dev/usb/lp0, /dev/rfcomm0, or COM3"
+                                            }
+                                            PrinterMode::RawTcp => "e.g. 192.168.1.50:9100",
+                                            PrinterMode::SaveFile => "Not needed for file export",
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut config.default_printer_target,
+                                                )
+                                                .desired_width((input_w - 64.0).max(110.0))
+                                                .hint_text(hint),
+                                            );
+                                            let detect_id = ui.make_persistent_id("detected_printers");
+                                            let mut detected: Vec<String> = ui
+                                                .data_mut(|d| d.get_temp(detect_id).unwrap_or_default());
+                                            if ui.small_button("Scan").clicked() {
+                                                detected = counts_print::discover_thermal_printers();
+                                                ui.data_mut(|d| {
+                                                    d.insert_temp(detect_id, detected.clone())
+                                                });
+                                            }
+                                            if !detected.is_empty() {
+                                                egui::ComboBox::from_id_salt("printer_detected_pick")
+                                                    .width(60.0)
+                                                    .selected_text("Pick")
+                                                    .show_ui(ui, |ui| {
+                                                        for name in &detected {
+                                                            ui.selectable_value(
+                                                                &mut config.default_printer_target,
+                                                                name.clone(),
+                                                                name,
+                                                            );
+                                                        }
+                                                    });
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new("Copies:").size(11.5).color(p.text_muted));
+                                            let mut copies = config.printer_copies.clamp(1, 5);
+                                            if ui
+                                                .add(egui::DragValue::new(&mut copies).range(1..=5))
+                                                .changed()
+                                            {
+                                                config.printer_copies = copies;
+                                            }
+                                            ui.checkbox(&mut config.printer_auto_cut, "Auto-cut")
+                                                .on_hover_text("Leave unchecked for Seznik DEV (manual tear bar)");
+                                            if ui.small_button("Test Print").clicked() {
+                                                action = SettingsAction::TestThermalPrint;
+                                            }
+                                        });
+                                    });
                                     ui.end_row();
 
                                     ui.label("Appearance");

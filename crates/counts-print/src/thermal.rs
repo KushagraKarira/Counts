@@ -1,5 +1,5 @@
 use counts_core::{
-    ChargeSide, DaySummaryReport, Firm, Trade, TradeMode, TradeStatus, Voucher,
+    ChargeSide, DaySummaryReport, Dispatch, Firm, Trade, TradeMode, TradeStatus, Voucher,
     amount_in_words_inr, format_inr_plain,
 };
 
@@ -595,6 +595,125 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
         lines.push(String::new());
     }
     lines
+}
+
+/// Renders a plain-text thermal Gate Pass / Dispatch LR slip (58mm/80mm).
+pub fn render_dispatch_text(firm: &Firm, d: &Dispatch, width: ThermalWidth) -> String {
+    let cols = width.columns();
+    let sep = "-".repeat(cols);
+    let dsep = "=".repeat(cols);
+    let mut lines = Vec::new();
+    lines.push(center(&firm.name, cols));
+    if let Some(m) = firm.mandi_name.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(center(m, cols));
+    }
+    lines.push(dsep.clone());
+    lines.push(center("DISPATCH / LR GATE PASS", cols));
+    lines.push(sep.clone());
+    lines.push(two_col(
+        &format!("LR: {}", d.display_number()),
+        &format!("Dt: {}", d.dispatch_date.format("%d-%m-%y")),
+        cols,
+    ));
+    lines.push(format!("Vehicle: {}", d.vehicle_no));
+    if let Some(t) = d.transporter_name.as_deref().filter(|s| !s.is_empty()) {
+        for l in wrap(&format!("Transporter: {t}"), cols) {
+            lines.push(l);
+        }
+    }
+    if !d.driver_name.is_empty() || !d.driver_phone.is_empty() {
+        for l in wrap(
+            &format!("Driver: {} {}", d.driver_name, d.driver_phone).trim().to_string(),
+            cols,
+        ) {
+            lines.push(l);
+        }
+    }
+    lines.push(format!(
+        "Route: {} -> {}",
+        if d.origin.is_empty() { "-" } else { &d.origin },
+        if d.destination.is_empty() { "-" } else { &d.destination }
+    ));
+    if let Some(b) = d.linked_bill_no.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(format!("Bill Ref: {b}"));
+    }
+    lines.push(sep.clone());
+    lines.push(two_col(
+        &format!("Pkgs: {}", d.pkgs_count),
+        &format!("Wt: {} kg", d.weight_kg.normalize()),
+        cols,
+    ));
+    lines.push(two_col("Freight", &format!("Rs. {}", format_inr_plain(d.freight_amount)), cols));
+    if d.hamali_amount > rust_decimal::Decimal::ZERO {
+        lines.push(two_col("Loading", &format!("Rs. {}", format_inr_plain(d.hamali_amount)), cols));
+    }
+    lines.push(two_col("Advance", &format!("Rs. {}", format_inr_plain(d.advance_paid)), cols));
+    lines.push(dsep.clone());
+    lines.push(two_col(
+        "BALANCE PAYABLE",
+        &format!("Rs. {}", format_inr_plain(d.balance_payable())),
+        cols,
+    ));
+    lines.push(dsep);
+    if !d.notes.trim().is_empty() {
+        for l in wrap(&format!("Note: {}", d.notes.trim()), cols) {
+            lines.push(l);
+        }
+    }
+    lines.push(String::new());
+    lines.push(two_col("Driver Sign", "Auth. Sign", cols));
+    lines.push(sep);
+    lines.push(center("Counts by Kushagra Karira", cols));
+    lines.join("\n")
+}
+
+/// Renders raw ESC/POS bytes for a Dispatch / LR Gate Pass slip.
+pub fn render_dispatch_escpos(firm: &Firm, d: &Dispatch, width: ThermalWidth) -> Vec<u8> {
+    let mut out = Vec::with_capacity(512);
+    out.extend_from_slice(&[0x1B, 0x40]); // init
+    out.extend_from_slice(&[0x1B, 0x61, 0x00]); // left align
+    let text = render_dispatch_text(firm, d, width);
+    for line in text.lines() {
+        push_line(&mut out, line);
+    }
+    out.extend_from_slice(b"\n\n\n");
+    out.extend_from_slice(&[0x1D, 0x56, 0x42, 0x00]); // partial cut (stripped for manual tear)
+    out
+}
+
+/// Renders a crisp ESC/POS alignment & width test slip for **Seznik DEV** / 58mm / 80mm printers.
+pub fn render_test_slip_escpos(
+    firm: &Firm,
+    width: ThermalWidth,
+    printer_label: &str,
+) -> Vec<u8> {
+    let cols = width.columns();
+    let sep = "-".repeat(cols);
+    let dsep = "=".repeat(cols);
+    let mut out = Vec::with_capacity(384);
+    out.extend_from_slice(&[0x1B, 0x40]); // init
+    out.extend_from_slice(&[0x1B, 0x61, 0x01]); // center
+    out.extend_from_slice(&[0x1B, 0x45, 0x01]); // bold on
+    push_line(&mut out, &firm.name);
+    push_line(&mut out, "THERMAL PRINTER TEST");
+    out.extend_from_slice(&[0x1B, 0x45, 0x00]); // bold off
+    push_line(&mut out, width.label());
+    out.extend_from_slice(&[0x1B, 0x61, 0x00]); // left
+    push_line(&mut out, &dsep);
+    push_line(&mut out, &format!("Printer: {}", if printer_label.trim().is_empty() { "Default" } else { printer_label.trim() }));
+    push_line(&mut out, &two_col("Left Edge", "Right Edge", cols));
+    push_line(&mut out, &sep);
+    let ruler: String = (1..=cols).map(|i| char::from_digit((i % 10) as u32, 10).unwrap()).collect();
+    push_line(&mut out, &ruler);
+    push_line(&mut out, &sep);
+    push_line(&mut out, "If edges align cleanly, your");
+    push_line(&mut out, "Seznik DEV / ESC-POS setup OK!");
+    push_line(&mut out, &dsep);
+    push_line(&mut out, &center("Counts by Kushagra Karira", cols));
+    push_line(&mut out, &center("kushagrakarira.com | JJ Fruits", cols));
+    out.extend_from_slice(b"\n\n\n");
+    out.extend_from_slice(&[0x1D, 0x56, 0x42, 0x00]);
+    out
 }
 
 #[cfg(test)]
