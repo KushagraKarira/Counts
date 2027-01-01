@@ -60,10 +60,10 @@ Install **PostgreSQL 14 or newer** on a dedicated **Windows Server / Windows 11*
 
 ### Option A: Turnkey Windows Server / Windows 11 Setup
 
-Copy [`scripts/setup-windows-postgres.ps1`](scripts/setup-windows-postgres.ps1) onto the Windows server PC, then run it from PowerShell (it automatically prompts for Administrator elevation if needed):
+Copy [`INSTALL/setup-windows-postgres.ps1`](setup-windows-postgres.ps1) onto the Windows server PC, then run it from PowerShell (it automatically prompts for Administrator elevation if needed):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-windows-postgres.ps1 -DownloadCounts
+powershell -NoProfile -ExecutionPolicy Bypass -File .\INSTALL\setup-windows-postgres.ps1 -DownloadCounts
 ```
 
 What the turnkey script does automatically (safe & idempotent to re-run):
@@ -79,7 +79,7 @@ What the turnkey script does automatically (safe & idempotent to re-run):
 
 Optional parameters:
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows-postgres.ps1 `
+powershell -NoProfile -ExecutionPolicy Bypass -File .\INSTALL\setup-windows-postgres.ps1 `
     -DbName counts_mandi `
     -DbUser counts_user `
     -LanSubnet 192.168.1.0/24 `
@@ -91,7 +91,34 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows-postgres.ps1 `
 ```
 Available switches: `-NoFirewall`, `-NoBackup`, `-NoPowerTuning`, `-DownloadCounts`.
 
-### Option B: Manual PostgreSQL Setup (Linux PC or Windows 11)
+### Option B: Turnkey Linux Server Setup (Ubuntu / Debian)
+
+Run [`INSTALL/setup-linux-postgres.sh`](setup-linux-postgres.sh) on your Linux server:
+
+```bash
+chmod +x INSTALL/setup-linux-postgres.sh
+sudo ./INSTALL/setup-linux-postgres.sh
+```
+
+What the turnkey script does automatically (safe & idempotent to re-run):
+- Installs `postgresql`, `postgresql-client`, `ufw`, and `cron`.
+- Auto-tunes memory and disk parameters in `conf.d/99-counts.conf` based on detected RAM and storage type (`--ssd` / `--hdd` override supported).
+- Creates database (`counts_mandi`), app user (`counts_user`), `GRANT ALL ON SCHEMA public`, and `pgcrypto` extension (prompts securely or auto-generates a strong password).
+- Configures `listen_addresses = '*'` and adds a `scram-sha-256` rule in `pg_hba.conf` restricted to your auto-detected local LAN subnet only.
+- Configures UFW firewall (keeps SSH allowed + opens TCP `5432` to `LAN_SUBNET` only; pass `--no-ufw` to skip).
+- Installs a nightly compressed `pg_dump` backup script at `/usr/local/bin/counts-backup.sh` with a cron job (default **02:00** daily, 30-day retention; pass `--no-backup` to skip).
+
+Optional environment overrides:
+```bash
+sudo DB_NAME=counts_mandi \
+     DB_USER=counts_user \
+     LAN_SUBNET=192.168.1.0/24 \
+     BACKUP_DIR=/var/backups/counts \
+     BACKUP_HOUR=2 \
+     ./INSTALL/setup-linux-postgres.sh
+```
+
+### Option C: Manual PostgreSQL Setup (Linux PC or Windows 11)
 
 #### 1. Install PostgreSQL
 
@@ -170,6 +197,7 @@ Workstation settings (host, port, database, username, station label, auto-connec
 ## 4. Backups & Restore
 
 - **Windows (`setup-windows-postgres.ps1`):** nightly `02:00` Scheduled Task (`Counts-PostgreSQL-Backup`) in `C:\CountsBackups\` (30-day retention).
+- **Linux (`setup-linux-postgres.sh`):** nightly `02:00` cron job (`/etc/cron.d/counts-backup`) in `/var/backups/counts/` (30-day retention).
 
 Manual backup & restore:
 ```bash
@@ -232,7 +260,7 @@ Release binaries are written to `target/release/counts` (Linux) and `target/rele
 ## 7. Troubleshooting
 
 - **`permission denied for schema public` or `permission denied to create extension "pgcrypto"`:** Re-run the `GRANT ALL ON SCHEMA public TO counts_user;` and `CREATE EXTENSION IF NOT EXISTS pgcrypto;` SQL statements as the `postgres` superuser (see Section 2C).
-- **Counter PC cannot reach server / Raspberry Pi:** Confirm PostgreSQL is listening on `*` (`listen_addresses = '*'`), `pg_hba.conf` allows your LAN subnet, firewall port `5432/tcp` is open on the server (**Private** network profile on Windows), and both devices are on the same network. On the Pi, check `sudo systemctl status postgresql` and `sudo ss -tlnp | grep 5432`. On Windows, check `Get-Service postgresql*` and `Test-NetConnection <server-ip> -Port 5432`.
-- **Static IP:** Give your server PC or Raspberry Pi a static DHCP reservation on your shop router so counter PCs always reach it at the same IP address.
+- **Counter PC cannot reach server:** Confirm PostgreSQL is listening on `*` (`listen_addresses = '*'`), `pg_hba.conf` allows your LAN subnet, firewall port `5432/tcp` is open on the server (**Private** network profile on Windows), and both devices are on the same network. On Linux, check `sudo systemctl status postgresql` and `sudo ss -tlnp | grep 5432`. On Windows, check `Get-Service postgresql*` and `Test-NetConnection <server-ip> -Port 5432`.
+- **Static IP:** Give your server PC a static DHCP reservation on your shop router so counter PCs always reach it at the same IP address.
 - **Auto-updater says "No write permission":** Move the Counts folder into a user-writable directory (`~/.local/share/counts` on Linux or `C:\CountsApp` / `C:\Users\<Name>\Apps\Counts` on Windows) or download the latest release manually.
 - **Auto-updater says "No published GitHub releases yet":** The updater checks the latest *published* (non-draft, non-prerelease) release at `https://github.com/KushagraKarira/Counts/releases/latest`.

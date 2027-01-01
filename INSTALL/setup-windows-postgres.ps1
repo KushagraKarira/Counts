@@ -15,11 +15,11 @@
     8. Optionally downloads, SHA-256 verifies, and installs Counts Desktop to C:\CountsApp (-DownloadCounts).
 
 .EXAMPLE
-  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-windows-postgres.ps1
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\INSTALL\setup-windows-postgres.ps1
 
 .EXAMPLE
   Full turnkey server + desktop client in one command:
-    powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows-postgres.ps1 -DownloadCounts
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\INSTALL\setup-windows-postgres.ps1 -DownloadCounts
 #>
 
 [CmdletBinding()]

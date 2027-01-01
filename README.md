@@ -2,7 +2,7 @@
 
 Native cross-platform wholesale fruit accounting application made by **Kushagra Karira** ([kushagrakarira.com](https://kushagrakarira.com)) for **JJ Fruits** — built in Rust with **egui** (`eframe`) and **PostgreSQL** for multi-PC setups. Runs natively on **GNOME Linux** (Wayland/X11) and **Windows 11**.
 
-> **Setup & Installation:** See **[INSTALL.md](INSTALL.md)** for prebuilt downloads, turnkey **Windows Server / Windows 11** setup ([`scripts/setup-windows-postgres.ps1`](scripts/setup-windows-postgres.ps1)), **Linux PostgreSQL server** setup, backups, first-run checklist, building from source, and troubleshooting.
+> **Setup & Installation:** See **[INSTALL/INSTALL.md](INSTALL/INSTALL.md)** for prebuilt downloads, turnkey **Windows Server / Windows 11** setup ([`INSTALL/setup-windows-postgres.ps1`](INSTALL/setup-windows-postgres.ps1)), turnkey **Linux PostgreSQL server** setup ([`INSTALL/setup-linux-postgres.sh`](INSTALL/setup-linux-postgres.sh)), backups, first-run checklist, building from source, and troubleshooting.
 
 ---
 
@@ -60,8 +60,9 @@ Native cross-platform wholesale fruit accounting application made by **Kushagra 
 
 ```text
 Counts/
-├── INSTALL.md                             # Full installation, PostgreSQL, Windows/Linux & build instructions
-├── scripts/
+├── INSTALL/
+│   ├── INSTALL.md                         # Full installation, PostgreSQL, Windows/Linux & build instructions
+│   ├── setup-linux-postgres.sh            # Turnkey Linux PostgreSQL + backup setup script
 │   └── setup-windows-postgres.ps1         # Turnkey Windows Server / Win 11 PostgreSQL + backup + app setup
 ├── migrations/
 │   ├── 001_initial_schema.sql             # Core schema (firms, FY, users, parties, COA, vouchers, trades, audit_log)
