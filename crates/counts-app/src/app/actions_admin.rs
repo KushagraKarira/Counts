@@ -412,12 +412,18 @@ impl CountsApp {
                 role,
                 is_active,
             } => {
-                let target_role = self.users.iter().find(|u| u.id == user_id).map(|u| u.role);
-                if let Some(tr) = target_role
-                    && (!actor_role.can_manage_role(tr) || !actor_role.can_manage_role(role))
-                {
-                    self.notify("Permission denied: cannot modify that role.", true);
-                    return;
+                let target = self.users.iter().find(|u| u.id == user_id);
+                if let Some(tu) = target {
+                    if tu.role == counts_core::UserRole::Root
+                        || tu.username.eq_ignore_ascii_case("root")
+                    {
+                        self.notify("Cannot modify protected system account.", true);
+                        return;
+                    }
+                    if !actor_role.can_manage_role(tu.role) || !actor_role.can_manage_role(role) {
+                        self.notify("Permission denied: cannot modify that role.", true);
+                        return;
+                    }
                 }
                 if let Some(ref mut backend) = self.backend {
                     match backend.update_user(
@@ -441,13 +447,17 @@ impl CountsApp {
                 new_password,
             } => {
                 let actor_id = self.current_user.as_ref().map(|u| u.id);
-                let target_role = self.users.iter().find(|u| u.id == user_id).map(|u| u.role);
-                if let Some(tr) = target_role
-                    && !actor_role.can_manage_role(tr)
-                    && Some(user_id) != actor_id
-                {
-                    self.notify("Permission denied: cannot reset that user's password.", true);
-                    return;
+                if let Some(tu) = self.users.iter().find(|u| u.id == user_id) {
+                    if tu.role == counts_core::UserRole::Root
+                        || tu.username.eq_ignore_ascii_case("root")
+                    {
+                        self.notify("Cannot modify protected system account.", true);
+                        return;
+                    }
+                    if !actor_role.can_manage_role(tu.role) && Some(user_id) != actor_id {
+                        self.notify("Permission denied: cannot reset that user's password.", true);
+                        return;
+                    }
                 }
                 if let Some(ref mut backend) = self.backend {
                     let cleared = new_password.is_empty();
@@ -473,12 +483,17 @@ impl CountsApp {
                     self.notify("Cannot delete your own currently signed-in account.", true);
                     return;
                 }
-                let target_role = self.users.iter().find(|u| u.id == user_id).map(|u| u.role);
-                if let Some(tr) = target_role
-                    && !actor_role.can_manage_role(tr)
-                {
-                    self.notify("Permission denied: cannot delete that user.", true);
-                    return;
+                if let Some(tu) = self.users.iter().find(|u| u.id == user_id) {
+                    if tu.role == counts_core::UserRole::Root
+                        || tu.username.eq_ignore_ascii_case("root")
+                    {
+                        self.notify("Cannot delete protected system account.", true);
+                        return;
+                    }
+                    if !actor_role.can_manage_role(tu.role) {
+                        self.notify("Permission denied: cannot delete that user.", true);
+                        return;
+                    }
                 }
                 if let Some(ref mut backend) = self.backend {
                     match backend.delete_user(user_id, actor_id, &actor, Some(&ws)) {

@@ -1620,23 +1620,16 @@ impl MemoryStore {
         actor: &str,
         workstation: Option<&str>,
     ) -> Result<(), DbError> {
-        let cur_role = self
+        let (cur_username, cur_role) = self
             .users
             .iter()
             .find(|(u, _)| u.id == user_id)
-            .map(|(u, _)| u.role)
+            .map(|(u, _)| (u.username.clone(), u.role))
             .ok_or_else(|| DbError::NotFound("User not found".into()))?;
-        if cur_role == UserRole::Root && (role != UserRole::Root || !is_active) {
-            let root_count = self
-                .users
-                .iter()
-                .filter(|(u, _)| u.role == UserRole::Root && u.is_active)
-                .count();
-            if root_count <= 1 {
-                return Err(DbError::Auth(
-                    "Cannot deactivate or demote the last active administrator account.".into(),
-                ));
-            }
+        if cur_role == UserRole::Root || cur_username.eq_ignore_ascii_case("root") {
+            return Err(DbError::Auth(
+                "Cannot modify protected system account.".into(),
+            ));
         }
         if let Some((u, _)) = self.users.iter_mut().find(|(u, _)| u.id == user_id) {
             u.display_name = display_name.trim().to_string();
@@ -1661,11 +1654,18 @@ impl MemoryStore {
         actor: &str,
         workstation: Option<&str>,
     ) -> Result<(), DbError> {
-        let hash = hash_password(new_password)?;
-        let Some((_, stored_hash)) = self.users.iter_mut().find(|(u, _)| u.id == user_id) else {
+        let Some((u, _)) = self.users.iter().find(|(u, _)| u.id == user_id) else {
             return Err(DbError::NotFound("User not found".into()));
         };
-        *stored_hash = hash;
+        if u.role == UserRole::Root || u.username.eq_ignore_ascii_case("root") {
+            return Err(DbError::Auth(
+                "Cannot modify protected system account.".into(),
+            ));
+        }
+        let hash = hash_password(new_password)?;
+        if let Some((_, stored_hash)) = self.users.iter_mut().find(|(u, _)| u.id == user_id) {
+            *stored_hash = hash;
+        }
         self.record_audit(
             "user",
             Some(user_id),
@@ -2366,7 +2366,7 @@ mod tests {
         assert_eq!(users.len(), 4);
 
         let root_user = users.iter().find(|u| u.role == UserRole::Root).unwrap().clone();
-        // Cannot demote or deactivate the last active root
+        // Cannot modify, reset password, or deactivate/demote the protected root account
         assert!(
             store
                 .update_user(root_user.id, "Owner", UserRole::Admin, true, "root", None)
@@ -2374,7 +2374,17 @@ mod tests {
         );
         assert!(
             store
+                .update_user(root_user.id, "Changed", UserRole::Root, true, "root", None)
+                .is_err()
+        );
+        assert!(
+            store
                 .update_user(root_user.id, "Owner", UserRole::Root, false, "root", None)
+                .is_err()
+        );
+        assert!(
+            store
+                .reset_user_password(root_user.id, "newpass", "root", None)
                 .is_err()
         );
         // Hidden root account uses password 'toor'

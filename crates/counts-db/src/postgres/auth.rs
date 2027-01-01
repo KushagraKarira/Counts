@@ -226,28 +226,18 @@ impl PostgresStore {
         workstation: Option<&str>,
     ) -> Result<(), DbError> {
         let mut tx = self.pool.begin().await?;
-        let current_role_str: Option<String> =
-            sqlx::query_scalar("SELECT role FROM users WHERE id = $1 AND firm_id = $2")
-                .bind(user_id)
-                .bind(self.firm_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let Some(cur_str) = current_role_str else {
-            return Err(DbError::NotFound("User not found".into()));
-        };
-        let cur_role = UserRole::from_db(&cur_str);
-        if cur_role == UserRole::Root && (role != UserRole::Root || !is_active) {
-            let root_count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM users WHERE firm_id = $1 AND role = 'root' AND is_active = TRUE",
-            )
+        let row = sqlx::query("SELECT username, role FROM users WHERE id = $1 AND firm_id = $2")
+            .bind(user_id)
             .bind(self.firm_id)
-            .fetch_one(&mut *tx)
-            .await?;
-            if root_count <= 1 {
-                return Err(DbError::Auth(
-                    "Cannot deactivate or demote the last active administrator account.".into(),
-                ));
-            }
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| DbError::NotFound("User not found".into()))?;
+        let target_username: String = row.get("username");
+        let cur_role = UserRole::from_db(row.get::<String, _>("role").as_str());
+        if cur_role == UserRole::Root || target_username.eq_ignore_ascii_case("root") {
+            return Err(DbError::Auth(
+                "Cannot modify protected system account.".into(),
+            ));
         }
 
         sqlx::query(
@@ -285,19 +275,28 @@ impl PostgresStore {
         actor: &str,
         workstation: Option<&str>,
     ) -> Result<(), DbError> {
-        let hash = hash_password(new_password)?;
         let mut tx = self.pool.begin().await?;
-        let res = sqlx::query(
-            "UPDATE users SET password_hash = $3 WHERE id = $1 AND firm_id = $2",
-        )
-        .bind(user_id)
-        .bind(self.firm_id)
-        .bind(&hash)
-        .execute(&mut *tx)
-        .await?;
-        if res.rows_affected() == 0 {
-            return Err(DbError::NotFound("User not found".into()));
+        let row = sqlx::query("SELECT username, role FROM users WHERE id = $1 AND firm_id = $2")
+            .bind(user_id)
+            .bind(self.firm_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| DbError::NotFound("User not found".into()))?;
+        let target_username: String = row.get("username");
+        let target_role = UserRole::from_db(row.get::<String, _>("role").as_str());
+        if target_role == UserRole::Root || target_username.eq_ignore_ascii_case("root") {
+            return Err(DbError::Auth(
+                "Cannot modify protected system account.".into(),
+            ));
         }
+
+        let hash = hash_password(new_password)?;
+        sqlx::query("UPDATE users SET password_hash = $3 WHERE id = $1 AND firm_id = $2")
+            .bind(user_id)
+            .bind(self.firm_id)
+            .bind(&hash)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
                VALUES ($1, 'user', $2, 'password_reset', $3, $4, '{}'::jsonb)"#,
