@@ -623,7 +623,7 @@ pub fn render_dispatch_text(firm: &Firm, d: &Dispatch, width: ThermalWidth) -> S
     }
     if !d.driver_name.is_empty() || !d.driver_phone.is_empty() {
         for l in wrap(
-            &format!("Driver: {} {}", d.driver_name, d.driver_phone).trim().to_string(),
+            format!("Driver: {} {}", d.driver_name, d.driver_phone).trim(),
             cols,
         ) {
             lines.push(l);

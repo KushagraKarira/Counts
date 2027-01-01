@@ -415,3 +415,27 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
         head
     }
 }
+
+/// Shared KPI summary card used across all dashboard and register views.
+pub fn kpi_card(
+    ui: &mut egui::Ui,
+    title: &str,
+    value: &str,
+    subtitle: &str,
+    accent: Color32,
+    p: Palette,
+) {
+    egui::Frame::new()
+        .fill(p.bg_card)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.set_min_height(66.0);
+            ui.label(RichText::new(title).size(11.0).color(p.text_muted));
+            ui.add_space(2.0);
+            ui.label(crate::theme::semibold_text(value, 17.5, accent));
+            ui.label(RichText::new(subtitle).size(10.5).color(p.text_muted));
+        });
+}

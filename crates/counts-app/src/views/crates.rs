@@ -1,4 +1,5 @@
 use crate::theme::Palette;
+use crate::widgets::kpi_card;
 use chrono::NaiveDate;
 use counts_core::{
     CrateMovement, CrateMovementStatus, CrateMovementType, CrateType, NewCrateMovementRequest,
@@ -6,7 +7,7 @@ use counts_core::{
 };
 use counts_db::{CrateSnapshot, CrateTypeFormRequest};
 use counts_print::PageSize;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use rust_decimal::Decimal;
 use uuid::Uuid;
@@ -100,6 +101,7 @@ impl CratesState {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     today: NaiveDate,
@@ -825,25 +827,4 @@ pub fn show(
     action
 }
 
-fn kpi_card(
-    ui: &mut egui::Ui,
-    title: &str,
-    value: &str,
-    subtitle: &str,
-    accent: Color32,
-    p: Palette,
-) {
-    egui::Frame::new()
-        .fill(p.bg_card)
-        .stroke(egui::Stroke::new(1.0, p.border))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_min_height(66.0);
-            ui.label(RichText::new(title).size(11.0).color(p.text_muted));
-            ui.add_space(2.0);
-            ui.label(crate::theme::semibold_text(value, 16.5, accent));
-            ui.label(RichText::new(subtitle).size(10.5).color(p.text_muted));
-        });
-}
+

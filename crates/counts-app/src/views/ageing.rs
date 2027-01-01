@@ -1,4 +1,5 @@
-use crate::theme::{Palette, semibold_text, sub_tab_button};
+use crate::theme::{Palette, sub_tab_button};
+use crate::widgets::kpi_card;
 use chrono::{Local, NaiveDate};
 use counts_core::{
     AgeingReport, BillSide, OpenBillRow, PartyAgeingRow, format_inr, whatsapp_reminder_url,
@@ -514,24 +515,4 @@ fn amt_cell(ui: &mut egui::Ui, val: Decimal, color: egui::Color32, p: Palette) {
     }
 }
 
-fn kpi_card(
-    ui: &mut egui::Ui,
-    title: &str,
-    value: &str,
-    subtitle: &str,
-    val_color: egui::Color32,
-    p: Palette,
-) {
-    egui::Frame::new()
-        .fill(p.bg_card)
-        .stroke(egui::Stroke::new(1.0, p.border))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(11.5).color(p.text_muted));
-            ui.add_space(2.0);
-            ui.label(semibold_text(value, 17.0, val_color));
-            ui.label(RichText::new(subtitle).size(10.5).color(p.text_muted));
-        });
-}
+

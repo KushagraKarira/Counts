@@ -395,7 +395,7 @@ pub fn build_financial_reports(
             },
         })
         .collect();
-    by_account.sort_by(|a, b| b.amount.cmp(&a.amount));
+    by_account.sort_by_key(|a| std::cmp::Reverse(a.amount));
 
     let total_party_expenses: Decimal = party_exp_map.values().map(|r| r.3).sum();
     let mut by_party: Vec<ExpenseBreakdownRow> = party_exp_map
@@ -412,7 +412,7 @@ pub fn build_financial_reports(
             },
         })
         .collect();
-    by_party.sort_by(|a, b| b.amount.cmp(&a.amount));
+    by_party.sort_by_key(|a| std::cmp::Reverse(a.amount));
 
     FinancialReportsBundle {
         from_date,

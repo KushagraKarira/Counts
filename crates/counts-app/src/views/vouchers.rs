@@ -1,4 +1,5 @@
 use crate::theme::Palette;
+use crate::widgets::kpi_card;
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use counts_core::{
     Account, AccountSubtype, BillAllocationInput, BillSide, Firm, NewVoucherRequest, OpenBillRow,
@@ -230,6 +231,7 @@ pub fn show(
     }
 
     let mut action = VoucherViewAction::None;
+    let rows = filter_vouchers(vouchers, state);
     let cash_bank_accs = find_cash_bank_accounts(accounts);
     if state.bank_cash_account_id.is_none() {
         state.bank_cash_account_id = cash_bank_accs.first().map(|a| a.id);
@@ -261,31 +263,7 @@ pub fn show(
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Export CSV").clicked() {
-                let q = state.search.trim().to_lowercase();
-                let exported: Vec<Voucher> = vouchers
-                    .iter()
-                    .filter(|v| state.show_voided || v.status == VoucherStatus::Posted)
-                    .filter(|v| {
-                        if q.is_empty() {
-                            return true;
-                        }
-                        v.display_number().to_lowercase().contains(&q)
-                            || v.party_name_snap
-                                .as_deref()
-                                .unwrap_or("")
-                                .to_lowercase()
-                                .contains(&q)
-                            || v.narration.to_lowercase().contains(&q)
-                            || v.notes.to_lowercase().contains(&q)
-                            || v.reference_no
-                                .as_deref()
-                                .unwrap_or("")
-                                .to_lowercase()
-                                .contains(&q)
-                    })
-                    .cloned()
-                    .collect();
-                action = VoucherViewAction::ExportCsv(exported);
+                action = VoucherViewAction::ExportCsv(rows.iter().copied().cloned().collect());
             }
             if ui.button("Refresh").clicked() {
                 action = VoucherViewAction::Refresh;
@@ -794,30 +772,6 @@ pub fn show(
     ui.add_space(6.0);
 
     // Table of previous vouchers
-    let q = state.search.trim().to_lowercase();
-    let rows: Vec<&Voucher> = vouchers
-        .iter()
-        .filter(|v| state.show_voided || v.status == VoucherStatus::Posted)
-        .filter(|v| {
-            if q.is_empty() {
-                return true;
-            }
-            v.display_number().to_lowercase().contains(&q)
-                || v.party_name_snap
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(&q)
-                || v.narration.to_lowercase().contains(&q)
-                || v.notes.to_lowercase().contains(&q)
-                || v.reference_no
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(&q)
-        })
-        .collect();
-
     egui::Frame::new()
         .fill(p.bg_card)
         .stroke(egui::Stroke::new(1.0, p.border))
@@ -1245,24 +1199,30 @@ fn build_voucher_request(
     })
 }
 
-fn kpi_card(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &str,
-    sub: &str,
-    color: egui::Color32,
-    p: Palette,
-) {
-    egui::Frame::new()
-        .fill(p.bg_card)
-        .stroke(egui::Stroke::new(1.0, p.border))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.set_min_height(66.0);
-            ui.label(RichText::new(label).size(11.5).color(p.text_muted));
-            ui.label(RichText::new(value).size(19.0).strong().color(color));
-            ui.label(RichText::new(sub).size(11.0).color(p.text_muted));
-        });
+fn filter_vouchers<'a>(vouchers: &'a [Voucher], state: &VoucherSectionState) -> Vec<&'a Voucher> {
+    let q = state.search.trim().to_lowercase();
+    vouchers
+        .iter()
+        .filter(|v| state.show_voided || v.status == VoucherStatus::Posted)
+        .filter(|v| {
+            if q.is_empty() {
+                return true;
+            }
+            v.display_number().to_lowercase().contains(&q)
+                || v.party_name_snap
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q)
+                || v.narration.to_lowercase().contains(&q)
+                || v.notes.to_lowercase().contains(&q)
+                || v.reference_no
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q)
+        })
+        .collect()
 }
+
+

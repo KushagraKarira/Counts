@@ -1,4 +1,5 @@
 use crate::theme::Palette;
+use crate::widgets::kpi_card;
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use counts_core::{
     ChargeSide, Firm, NewTradeRequest, Party, Trade, TradeCharge, TradeLine, TradeMode,
@@ -281,6 +282,7 @@ fn trade_matches_section(t: &Trade, section: TradeSection) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     firm: &Firm,
@@ -304,6 +306,7 @@ pub fn show(
         .iter()
         .filter(|t| trade_matches_section(t, state.section))
         .collect();
+    let rows = filter_trades(&section_trades, state);
 
     // Header
     ui.horizontal(|ui| {
@@ -327,38 +330,7 @@ pub fn show(
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Export CSV").clicked() {
-                let q = state.search.trim().to_lowercase();
-                let exported: Vec<Trade> = section_trades
-                    .iter()
-                    .copied()
-                    .filter(|t| state.show_voided || t.status == TradeStatus::Posted)
-                    .filter(|t| {
-                        if q.is_empty() {
-                            return true;
-                        }
-                        t.display_number().to_lowercase().contains(&q)
-                            || t.seller_name
-                                .as_deref()
-                                .unwrap_or("")
-                                .to_lowercase()
-                                .contains(&q)
-                            || t.buyer_name
-                                .as_deref()
-                                .unwrap_or("")
-                                .to_lowercase()
-                                .contains(&q)
-                            || t.notes
-                                .as_deref()
-                                .unwrap_or("")
-                                .to_lowercase()
-                                .contains(&q)
-                            || t.lines
-                                .iter()
-                                .any(|l| l.commodity_name.to_lowercase().contains(&q))
-                    })
-                    .cloned()
-                    .collect();
-                action = TradeViewAction::ExportCsv(exported);
+                action = TradeViewAction::ExportCsv(rows.iter().copied().cloned().collect());
             }
             if ui.button("Refresh").clicked() {
                 action = TradeViewAction::Refresh;
@@ -611,36 +583,6 @@ pub fn show(
     ui.add_space(6.0);
 
     // Previous trades table
-    let q = state.search.trim().to_lowercase();
-    let rows: Vec<&Trade> = section_trades
-        .into_iter()
-        .filter(|t| state.show_voided || t.status == TradeStatus::Posted)
-        .filter(|t| {
-            if q.is_empty() {
-                return true;
-            }
-            t.display_number().to_lowercase().contains(&q)
-                || t.seller_name
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(&q)
-                || t.buyer_name
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(&q)
-                || t.notes
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(&q)
-                || t.lines
-                    .iter()
-                    .any(|l| l.commodity_name.to_lowercase().contains(&q))
-        })
-        .collect();
-
     egui::Frame::new()
         .fill(p.bg_card)
         .stroke(egui::Stroke::new(1.0, p.border))
@@ -889,6 +831,7 @@ pub fn show(
     action
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_single_form(
     ui: &mut egui::Ui,
     firm: &Firm,
@@ -1586,24 +1529,37 @@ fn charge_side_label(side: ChargeSide) -> &'static str {
     }
 }
 
-fn kpi_card(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &str,
-    sub: &str,
-    color: egui::Color32,
-    p: Palette,
-) {
-    egui::Frame::new()
-        .fill(p.bg_card)
-        .stroke(egui::Stroke::new(1.0, p.border))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.set_min_height(66.0);
-            ui.label(RichText::new(label).size(11.5).color(p.text_muted));
-            ui.label(RichText::new(value).size(19.0).strong().color(color));
-            ui.label(RichText::new(sub).size(11.0).color(p.text_muted));
-        });
+fn filter_trades<'a>(section_trades: &[&'a Trade], state: &TradeSectionState) -> Vec<&'a Trade> {
+    let q = state.search.trim().to_lowercase();
+    section_trades
+        .iter()
+        .copied()
+        .filter(|t| state.show_voided || t.status == TradeStatus::Posted)
+        .filter(|t| {
+            if q.is_empty() {
+                return true;
+            }
+            t.display_number().to_lowercase().contains(&q)
+                || t.seller_name
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q)
+                || t.buyer_name
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q)
+                || t.notes
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q)
+                || t.lines
+                    .iter()
+                    .any(|l| l.commodity_name.to_lowercase().contains(&q))
+        })
+        .collect()
 }
+
+

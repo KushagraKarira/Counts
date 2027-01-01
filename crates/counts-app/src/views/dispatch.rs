@@ -1,12 +1,12 @@
 use crate::theme::{Palette, bold_text, filled_button, primary_button, semibold_text};
-use crate::widgets::searchable_party_picker;
+use crate::widgets::{kpi_card, searchable_party_picker};
 use chrono::{Duration, NaiveDate};
 use counts_core::{
     Dispatch, DispatchStatus, NewDispatchRequest, Party, PaymentMode, Trade, TradeStatus,
     format_inr, matches_query, parse_amount, summarize_dispatches,
 };
 use counts_print::PageSize;
-use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
+use eframe::egui::{self, CornerRadius, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
 use rust_decimal::Decimal;
 use std::str::FromStr;
@@ -126,6 +126,7 @@ pub fn show(
         state.void_target = None;
     }
     let mut action = DispatchAction::None;
+    let filtered = filter_dispatches(dispatches, parties, state);
 
     // Header
     ui.horizontal(|ui| {
@@ -141,31 +142,7 @@ pub fn show(
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Export CSV").clicked() {
-                let q = state.search.trim();
-                let ql = q.to_lowercase();
-                let exported: Vec<Dispatch> = dispatches
-                    .iter()
-                    .filter(|d| state.show_voided || d.status != DispatchStatus::Voided)
-                    .filter(|d| state.status_filter.is_none_or(|f| d.status == f))
-                    .filter(|d| {
-                        if q.is_empty() {
-                            return true;
-                        }
-                        let t_name = d.transporter_name.as_deref().unwrap_or("");
-                        let t_code = d
-                            .transporter_party_id
-                            .and_then(|id| parties.iter().find(|pt| pt.id == id))
-                            .and_then(|pt| pt.code.as_deref());
-                        matches_query(q, t_name, t_code)
-                            || d.display_number().to_lowercase().contains(&ql)
-                            || d.vehicle_no.to_lowercase().contains(&ql)
-                            || d.driver_name.to_lowercase().contains(&ql)
-                            || d.origin.to_lowercase().contains(&ql)
-                            || d.destination.to_lowercase().contains(&ql)
-                    })
-                    .cloned()
-                    .collect();
-                action = DispatchAction::ExportCsv(exported);
+                action = DispatchAction::ExportCsv(filtered.iter().copied().cloned().collect());
             }
             if ui.button("Refresh").clicked() {
                 action = DispatchAction::Refresh;
@@ -508,30 +485,6 @@ pub fn show(
 
     ui.add_space(6.0);
 
-    let q = state.search.trim();
-    let ql = q.to_lowercase();
-    let filtered: Vec<&Dispatch> = dispatches
-        .iter()
-        .filter(|d| state.show_voided || d.status != DispatchStatus::Voided)
-        .filter(|d| state.status_filter.is_none_or(|f| d.status == f))
-        .filter(|d| {
-            if q.is_empty() {
-                return true;
-            }
-            let t_name = d.transporter_name.as_deref().unwrap_or("");
-            let t_code = d
-                .transporter_party_id
-                .and_then(|id| parties.iter().find(|pt| pt.id == id))
-                .and_then(|pt| pt.code.as_deref());
-            matches_query(q, t_name, t_code)
-                || d.display_number().to_lowercase().contains(&ql)
-                || d.vehicle_no.to_lowercase().contains(&ql)
-                || d.driver_name.to_lowercase().contains(&ql)
-                || d.origin.to_lowercase().contains(&ql)
-                || d.destination.to_lowercase().contains(&ql)
-        })
-        .collect();
-
     egui::Frame::new()
         .fill(p.bg_card)
         .stroke(Stroke::new(1.0, p.border))
@@ -783,23 +736,34 @@ fn parse_opt_pkgs(raw: &str) -> Result<i32, String> {
     Ok(val)
 }
 
-fn kpi_card(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &str,
-    sub: &str,
-    accent: Color32,
-    p: Palette,
-) {
-    egui::Frame::new()
-        .fill(p.bg_card)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(label).size(11.5).color(p.text_muted));
-            ui.label(semibold_text(value, 20.0, accent));
-            ui.label(RichText::new(sub).size(11.0).color(p.text_muted));
-        });
+fn filter_dispatches<'a>(
+    dispatches: &'a [Dispatch],
+    parties: &[Party],
+    state: &DispatchState,
+) -> Vec<&'a Dispatch> {
+    let q = state.search.trim();
+    let ql = q.to_lowercase();
+    dispatches
+        .iter()
+        .filter(|d| state.show_voided || d.status != DispatchStatus::Voided)
+        .filter(|d| state.status_filter.is_none_or(|f| d.status == f))
+        .filter(|d| {
+            if q.is_empty() {
+                return true;
+            }
+            let t_name = d.transporter_name.as_deref().unwrap_or("");
+            let t_code = d
+                .transporter_party_id
+                .and_then(|id| parties.iter().find(|pt| pt.id == id))
+                .and_then(|pt| pt.code.as_deref());
+            matches_query(q, t_name, t_code)
+                || d.display_number().to_lowercase().contains(&ql)
+                || d.vehicle_no.to_lowercase().contains(&ql)
+                || d.driver_name.to_lowercase().contains(&ql)
+                || d.origin.to_lowercase().contains(&ql)
+                || d.destination.to_lowercase().contains(&ql)
+        })
+        .collect()
 }
+
+

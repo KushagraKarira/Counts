@@ -56,51 +56,14 @@ Replace `YOUR_USER` with your Linux username (`echo $USER`).
 
 ## 2. PostgreSQL Server Setup (Live Multi-PC Mode)
 
-Install **PostgreSQL 14 or newer** on a dedicated **Raspberry Pi 3B+/4/5**, a **Windows Server / Windows 11** main PC, or a Linux office server.
+Install **PostgreSQL 14 or newer** on a dedicated **Windows Server / Windows 11** main PC or a **Linux office server**.
 
-### Option A: Turnkey Raspberry Pi Setup (`192.168.1.31`)
+### Option A: Turnkey Windows Server / Windows 11 Setup
 
-Flash **Raspberry Pi OS Lite (64-bit)** (headless, no desktop), connect over wired **Ethernet**, and ideally boot/store data on a **USB SSD** with a small **5V UPS** to protect against sudden power loss.
-
-Copy [`scripts/setup-rpi-postgres.sh`](scripts/setup-rpi-postgres.sh) onto the Pi and run:
-
-```bash
-scp scripts/setup-rpi-postgres.sh pi@192.168.1.31:~
-ssh pi@192.168.1.31 'chmod +x ~/setup-rpi-postgres.sh && sudo ~/setup-rpi-postgres.sh'
-```
-
-*(If your Pi login user is not `pi`, replace `pi` with your username.)*
-
-What the script does automatically (safe & idempotent to re-run):
-- Installs `postgresql`, `postgresql-client`, `ufw`, and `cron`.
-- Warns if the root/data drive appears to be a MicroSD card instead of a USB SSD.
-- Auto-tunes PostgreSQL memory settings in `conf.d/99-counts-rpi.conf` based on the Pi's RAM (tuned conservatively for **1 GB RPi 3B+**, scaling up automatically on Pi 4/5).
-- Creates database (`counts_mandi`), app user (`counts_user`), `GRANT ALL ON SCHEMA public`, and `pgcrypto` extension.
-- Prompts securely for a database password (or generates a strong random one if you leave it blank / pass `DB_PASS` env var).
-- Configures `listen_addresses = '*'` and adds a `scram-sha-256` rule in `pg_hba.conf` for your local LAN subnet only (auto-detected, or pass `LAN_SUBNET=192.168.1.0/24`).
-- Configures UFW firewall (keeps SSH allowed + opens TCP `5432` to `LAN_SUBNET` only; pass `--no-ufw` to skip).
-- Installs a nightly compressed `pg_dump` backup script at `/usr/local/bin/counts-backup.sh` with a cron job (default **02:00** daily, 30-day retention).
-
-Optional environment overrides:
-```bash
-sudo DB_NAME=counts_mandi \
-     DB_USER=counts_user \
-     LAN_SUBNET=192.168.1.0/24 \
-     BACKUP_DIR=/var/backups/counts \
-     BACKUP_HOUR=2 \
-     ./setup-rpi-postgres.sh
-```
-
-Pass `--no-ufw` to skip firewall setup, or `--ssd` / `--sd` to force SSD/SD tuning (`random_page_cost`).
-
-### Option B: Turnkey Windows Server / Windows 11 Setup
-
-Copy [`scripts/setup-windows-postgres.ps1`](scripts/setup-windows-postgres.ps1) and [`scripts/setup-windows-postgres.bat`](scripts/setup-windows-postgres.bat) into a folder on the Windows server PC, then **right-click `setup-windows-postgres.bat` → Run as administrator** (or double-click to auto-elevate).
-
-Or run from an **elevated PowerShell** window (server **and** desktop client in one command):
+Copy [`scripts/setup-windows-postgres.ps1`](scripts/setup-windows-postgres.ps1) onto the Windows server PC, then run it from PowerShell (it automatically prompts for Administrator elevation if needed):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows-postgres.ps1 -DownloadCounts
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-windows-postgres.ps1 -DownloadCounts
 ```
 
 What the turnkey script does automatically (safe & idempotent to re-run):
@@ -128,7 +91,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows-postgres.ps1 `
 ```
 Available switches: `-NoFirewall`, `-NoBackup`, `-NoPowerTuning`, `-DownloadCounts`.
 
-### Option C: Manual PostgreSQL Setup (Linux PC or Windows 11)
+### Option B: Manual PostgreSQL Setup (Linux PC or Windows 11)
 
 #### 1. Install PostgreSQL
 
@@ -187,7 +150,7 @@ On the **server PC** only (skip if running everything on a single PC):
 
 On each counter PC:
 1. Launch Counts and fill in:
-   - **Host / Server IP:** `192.168.1.31` (or your Windows server's LAN IP / `127.0.0.1` on the same PC)
+   - **Host / Server IP:** `192.168.1.31` (or your server's LAN IP / `127.0.0.1` on the same PC)
    - **Port:** `5432`
    - **Database:** `counts_mandi`
    - **Username:** `counts_user`
@@ -206,16 +169,15 @@ Workstation settings (host, port, database, username, station label, auto-connec
 
 ## 4. Backups & Restore
 
-- **Raspberry Pi (`setup-rpi-postgres.sh`):** nightly `02:00` backups in `/var/backups/counts/` (30-day retention).
 - **Windows (`setup-windows-postgres.ps1`):** nightly `02:00` Scheduled Task (`Counts-PostgreSQL-Backup`) in `C:\CountsBackups\` (30-day retention).
 
 Manual backup & restore:
 ```bash
-# Linux / Raspberry Pi backup
+# Linux backup
 pg_dump -U counts_user -h 127.0.0.1 -Fc counts_mandi > counts_backup_$(date +%F).dump
 
-# Linux / Raspberry Pi restore (as postgres superuser)
-sudo -u postgres pg_restore -d counts_mandi --clean --if-exists /var/backups/counts/counts_mandi_YYYY-MM-DD.dump
+# Linux restore (as postgres superuser)
+sudo -u postgres pg_restore -d counts_mandi --clean --if-exists counts_backup_YYYY-MM-DD.dump
 ```
 
 ```powershell
@@ -223,7 +185,7 @@ sudo -u postgres pg_restore -d counts_mandi --clean --if-exists /var/backups/cou
 & "C:\Program Files\PostgreSQL\17\bin\pg_restore.exe" -h 127.0.0.1 -U postgres -d counts_mandi --clean --if-exists "C:\CountsBackups\counts_mandi_YYYY-MM-DD.dump"
 ```
 
-*(Tip)* Periodically copy backups off the server PC/Pi to a USB stick or another machine.
+*(Tip)* Periodically copy backups off the server PC to a USB drive or another machine.
 
 ---
 

@@ -105,6 +105,7 @@ fn parse_dec(raw: &str) -> Decimal {
     Decimal::from_str(&cleaned).unwrap_or(Decimal::ZERO)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     accounts: &[Account],

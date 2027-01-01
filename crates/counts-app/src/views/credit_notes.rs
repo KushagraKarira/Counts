@@ -1,12 +1,12 @@
 use crate::theme::{Palette, bold_text, filled_button, primary_button, semibold_text};
-use crate::widgets::searchable_party_picker;
+use crate::widgets::{kpi_card, searchable_party_picker};
 use chrono::{Duration, NaiveDate};
 use counts_core::{
     CreditNote, CreditNoteStatus, CreditNoteType, NewCreditNoteRequest, Party, Trade, TradeMode,
     TradeStatus, format_inr, matches_query, parse_amount,
 };
 use counts_print::PageSize;
-use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
+use eframe::egui::{self, CornerRadius, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
 use rust_decimal::Decimal;
 use uuid::Uuid;
@@ -89,6 +89,7 @@ pub fn show(
         state.void_target = None;
     }
     let mut action = CreditNotesAction::None;
+    let filtered = filter_credit_notes(notes_list, parties, state);
 
     // Header
     ui.horizontal(|ui| {
@@ -104,29 +105,7 @@ pub fn show(
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Export CSV").clicked() {
-                let q = state.search.trim();
-                let ql = q.to_lowercase();
-                let exported: Vec<CreditNote> = notes_list
-                    .iter()
-                    .filter(|n| state.show_voided || n.status != CreditNoteStatus::Voided)
-                    .filter(|n| {
-                        if q.is_empty() {
-                            return true;
-                        }
-                        let party_code = parties
-                            .iter()
-                            .find(|pt| pt.id == n.party_id)
-                            .and_then(|pt| pt.code.as_deref());
-                        matches_query(q, &n.party_name, party_code)
-                            || n.display_number().to_lowercase().contains(&ql)
-                            || n.original_bill_no
-                                .as_deref()
-                                .is_some_and(|b| b.to_lowercase().contains(&ql))
-                            || n.reason.to_lowercase().contains(&ql)
-                    })
-                    .cloned()
-                    .collect();
-                action = CreditNotesAction::ExportCsv(exported);
+                action = CreditNotesAction::ExportCsv(filtered.iter().copied().cloned().collect());
             }
             if ui.button("Refresh").clicked() {
                 action = CreditNotesAction::Refresh;
@@ -436,27 +415,6 @@ pub fn show(
 
     ui.add_space(6.0);
 
-    let filtered: Vec<&CreditNote> = notes_list
-        .iter()
-        .filter(|n| state.show_voided || n.status != CreditNoteStatus::Voided)
-        .filter(|n| {
-            let q = state.search.trim();
-            if q.is_empty() {
-                return true;
-            }
-            let party_code = parties
-                .iter()
-                .find(|pt| pt.id == n.party_id)
-                .and_then(|pt| pt.code.as_deref());
-            matches_query(q, &n.party_name, party_code)
-                || n.display_number().to_lowercase().contains(&q.to_lowercase())
-                || n.original_bill_no
-                    .as_deref()
-                    .is_some_and(|b| b.to_lowercase().contains(&q.to_lowercase()))
-                || n.reason.to_lowercase().contains(&q.to_lowercase())
-        })
-        .collect();
-
     egui::Frame::new()
         .fill(p.bg_card)
         .stroke(Stroke::new(1.0, p.border))
@@ -650,23 +608,32 @@ pub fn show(
     action
 }
 
-fn kpi_card(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &str,
-    sub: &str,
-    accent: Color32,
-    p: Palette,
-) {
-    egui::Frame::new()
-        .fill(p.bg_card)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(label).size(11.5).color(p.text_muted));
-            ui.label(semibold_text(value, 20.0, accent));
-            ui.label(RichText::new(sub).size(11.0).color(p.text_muted));
-        });
+fn filter_credit_notes<'a>(
+    notes_list: &'a [CreditNote],
+    parties: &[Party],
+    state: &CreditNotesState,
+) -> Vec<&'a CreditNote> {
+    let q = state.search.trim();
+    let ql = q.to_lowercase();
+    notes_list
+        .iter()
+        .filter(|n| state.show_voided || n.status != CreditNoteStatus::Voided)
+        .filter(|n| {
+            if q.is_empty() {
+                return true;
+            }
+            let party_code = parties
+                .iter()
+                .find(|pt| pt.id == n.party_id)
+                .and_then(|pt| pt.code.as_deref());
+            matches_query(q, &n.party_name, party_code)
+                || n.display_number().to_lowercase().contains(&ql)
+                || n.original_bill_no
+                    .as_deref()
+                    .is_some_and(|b| b.to_lowercase().contains(&ql))
+                || n.reason.to_lowercase().contains(&ql)
+        })
+        .collect()
 }
+
+

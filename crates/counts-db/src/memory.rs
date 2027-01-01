@@ -179,7 +179,7 @@ impl MemoryStore {
                     last_login_at: None,
                     created_at: now,
                 },
-                String::new(), // No hardcoded password; Preview Mode uses explicit role switcher
+                String::new(), // Blank password for test-only seeded accounts
             )
         };
 
@@ -1473,7 +1473,7 @@ impl MemoryStore {
         Ok(cloned)
     }
 
-    /// Preview Mode only: switches into a seeded role account without a hardcoded password.
+    /// Test-only: switches into a seeded role account without a hardcoded password.
     pub fn authenticate_preview_role(
         &mut self,
         role: UserRole,

@@ -15,9 +15,7 @@
     8. Optionally downloads, SHA-256 verifies, and installs Counts Desktop to C:\CountsApp (-DownloadCounts).
 
 .EXAMPLE
-  Right-click setup-windows-postgres.bat -> Run as administrator
-  OR from an elevated PowerShell window:
-    powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows-postgres.ps1
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-windows-postgres.ps1
 
 .EXAMPLE
   Full turnkey server + desktop client in one command:
@@ -147,11 +145,21 @@ function Find-PostgresInstall {
 }
 
 # ---------------------------------------------------------------------------
-# Pre-flight validation
+# Pre-flight validation & automatic UAC privilege escalation
 # ---------------------------------------------------------------------------
 if (-not (Test-IsAdmin)) {
-    Write-Error "Please run this script as Administrator (right-click setup-windows-postgres.bat -> Run as administrator)."
-    exit 1
+    Write-Host "Requesting Administrator privileges..." -ForegroundColor Yellow
+    $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"")
+    foreach ($kv in $PSBoundParameters.GetEnumerator()) {
+        if ($kv.Value -is [switch]) {
+            if ($kv.Value.IsPresent) { $argList += "-$($kv.Key)" }
+        } else {
+            $argList += "-$($kv.Key)"
+            $argList += "`"$($kv.Value)`""
+        }
+    }
+    Start-Process -FilePath "powershell.exe" -ArgumentList $argList -Verb RunAs
+    exit 0
 }
 
 if ($DbName -notmatch '^[a-zA-Z_][a-zA-Z0-9_]*$') {
