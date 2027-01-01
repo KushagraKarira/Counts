@@ -115,7 +115,52 @@ impl eframe::App for CountsApp {
                     .map(|s| format!("{}  •  Wholesale", s.firm.name))
                     .unwrap_or_else(|| "Mandi Wholesale".into());
                 brand_header(ui, 30.0, 20.0, &firm_sub, p);
-                ui.add_space(12.0);
+                ui.add_space(6.0);
+                if !self.firms.is_empty() {
+                    let active_id = self
+                        .backend
+                        .as_ref()
+                        .map(|b| b.firm_id())
+                        .or_else(|| self.snapshot.as_ref().map(|s| s.firm.id));
+                    let active_name = self
+                        .firms
+                        .iter()
+                        .find(|f| Some(f.id) == active_id)
+                        .map(|f| f.name.clone())
+                        .unwrap_or_else(|| "Select Branch".into());
+                    let mut switch_to: Option<uuid::Uuid> = None;
+                    ui.horizontal(|ui| {
+                        let combo_w = if can_manage_masters { 172.0 } else { 206.0 };
+                        egui::ComboBox::from_id_salt("firm_branch_switcher")
+                            .width(combo_w)
+                            .selected_text(RichText::new(&active_name).size(11.5).strong())
+                            .show_ui(ui, |ui| {
+                                for f in &self.firms {
+                                    let selected = Some(f.id) == active_id;
+                                    let label = match f.mandi_name.as_deref().filter(|s| !s.is_empty()) {
+                                        Some(m) => format!("{} ({m})", f.name),
+                                        None => f.name.clone(),
+                                    };
+                                    if ui.selectable_label(selected, label).clicked() && !selected {
+                                        switch_to = Some(f.id);
+                                    }
+                                }
+                            });
+                        if can_manage_masters
+                            && ui
+                                .small_button("+")
+                                .on_hover_text("Create new firm / branch")
+                                .clicked()
+                        {
+                            self.new_firm_error = None;
+                            self.new_firm_modal_open = true;
+                        }
+                    });
+                    if let Some(fid) = switch_to {
+                        self.switch_firm(fid);
+                    }
+                }
+                ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(8.0);
 
@@ -396,6 +441,7 @@ impl eframe::App for CountsApp {
                             ui,
                             &snap.firm,
                             &snap.parties,
+                            &self.party_summaries,
                             &snap.commodities,
                             &list,
                             &mut self.purchase_state,
@@ -416,6 +462,7 @@ impl eframe::App for CountsApp {
                             ui,
                             &snap.firm,
                             &snap.parties,
+                            &self.party_summaries,
                             &snap.commodities,
                             &list,
                             &mut self.sale_state,
@@ -489,6 +536,7 @@ impl eframe::App for CountsApp {
                         self.selected_date,
                         &firm_name,
                         rep.as_ref(),
+                        &self.party_summaries,
                         &mut self.ageing_state,
                         can_write,
                         p,
@@ -603,6 +651,7 @@ impl eframe::App for CountsApp {
                     }
                     let can_admin = self.can_manage_staff();
                     if let Some(ref mut firm) = self.settings_firm_draft {
+                        let backup_status = self.last_auto_backup_status.clone();
                         let action = views::settings::show(
                             ui,
                             &mut self.config,
@@ -611,6 +660,7 @@ impl eframe::App for CountsApp {
                             &mut self.settings_state,
                             &backend_label,
                             &self.updater.state,
+                            backup_status.as_deref(),
                             is_root,
                             can_admin,
                             &current_user_label,
@@ -641,6 +691,7 @@ impl eframe::App for CountsApp {
                                     let ws = self.config.workstation_label.clone();
                                     match backend.update_firm(&updated, &actor_name, Some(&ws)) {
                                         Ok(()) => {
+                                            self.firms = backend.list_firms().unwrap_or_default();
                                             self.refresh_snapshot();
                                             self.notify("Firm profile & parameters saved", false);
                                         }
@@ -704,6 +755,11 @@ impl eframe::App for CountsApp {
                                     }
                                 }
                             }
+                            SettingsAction::RunAutoBackupNow => {
+                                if can_admin {
+                                    self.run_auto_backup_now(true);
+                                }
+                            }
                             SettingsAction::RestoreDatabase(bytes) => {
                                 if can_admin && let Some(ref mut backend) = self.backend {
                                     let ws = self.config.workstation_label.clone();
@@ -736,5 +792,66 @@ impl eframe::App for CountsApp {
                 }
             }
         });
+
+        if self.new_firm_modal_open {
+            let mut open = true;
+            let mut create_now = false;
+            egui::Window::new("New Firm / Branch")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(&ctx, |ui| {
+                    ui.label("Create an isolated branch or sister firm in this database:");
+                    ui.add_space(6.0);
+                    egui::Grid::new("new_firm_grid")
+                        .num_columns(2)
+                        .spacing([10.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("Firm / Branch Name *");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_firm_name)
+                                    .desired_width(220.0)
+                                    .hint_text("e.g. Azadpur Branch"),
+                            );
+                            ui.end_row();
+
+                            ui.label("Mandi Name");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_firm_mandi)
+                                    .desired_width(220.0)
+                                    .hint_text("e.g. Azadpur Fruit Mandi"),
+                            );
+                            ui.end_row();
+                        });
+                    if let Some(ref err) = self.new_firm_error {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(err).color(p.outflow).size(12.0));
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let valid = !self.new_firm_name.trim().is_empty();
+                        if ui
+                            .add_enabled(valid, crate::theme::primary_button("Create & Switch", p))
+                            .clicked()
+                        {
+                            create_now = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.new_firm_modal_open = false;
+                            self.new_firm_error = None;
+                        }
+                    });
+                });
+            if !open {
+                self.new_firm_modal_open = false;
+                self.new_firm_error = None;
+            }
+            if create_now {
+                let name = self.new_firm_name.clone();
+                let mandi = self.new_firm_mandi.clone();
+                self.create_and_switch_firm(&name, Some(&mandi));
+            }
+        }
     }
 }

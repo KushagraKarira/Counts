@@ -2,8 +2,9 @@ use crate::theme::Palette;
 use crate::widgets::kpi_card;
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use counts_core::{
-    BalanceSide, Party, PartyBalanceSummary, PartyStatement, PartyType, VoucherStatus,
-    format_balance_inr, format_inr, format_inr_plain, parse_amount,
+    BalanceSide, CreditLimitStatus, Party, PartyBalanceSummary, PartyStatement, PartyType,
+    VoucherStatus, credit_limit_whatsapp_url, format_balance_inr, format_inr, format_inr_plain,
+    parse_amount,
 };
 use counts_db::PartyFormRequest;
 use eframe::egui::{self, Color32, RichText};
@@ -40,6 +41,7 @@ pub enum PartiesAction {
     ExportStatementCsv {
         only_purchase_sale: bool,
     },
+    OpenUrl(String),
 }
 
 pub struct PartiesState {
@@ -451,19 +453,31 @@ pub fn show(
                                                         .size(12.0)
                                                         .color(bal_color),
                                                     );
-                                                    if s.over_credit_limit {
-                                                        ui.label(
-                                                            RichText::new("OVER LIMIT")
-                                                                .size(9.5)
-                                                                .strong()
-                                                                .color(p.outflow),
-                                                        );
-                                                    } else if !s.party.is_active {
-                                                        ui.label(
-                                                            RichText::new("ARCHIVED")
-                                                                .size(9.5)
-                                                                .color(p.text_muted),
-                                                        );
+                                                    match s.credit_limit_status() {
+                                                        CreditLimitStatus::OverLimit { .. } => {
+                                                            ui.label(
+                                                                RichText::new("OVER LIMIT")
+                                                                    .size(9.5)
+                                                                    .strong()
+                                                                    .color(p.outflow),
+                                                            );
+                                                        }
+                                                        CreditLimitStatus::NearLimit { pct, .. } => {
+                                                            ui.label(
+                                                                RichText::new(format!("LIMIT {pct}%"))
+                                                                    .size(9.5)
+                                                                    .strong()
+                                                                    .color(p.warning_fg),
+                                                            );
+                                                        }
+                                                        CreditLimitStatus::Ok if !s.party.is_active => {
+                                                            ui.label(
+                                                                RichText::new("ARCHIVED")
+                                                                    .size(9.5)
+                                                                    .color(p.text_muted),
+                                                            );
+                                                        }
+                                                        CreditLimitStatus::Ok => {}
                                                     }
                                                 });
                                             },
@@ -602,25 +616,45 @@ pub fn show(
                 if let Some(limit) = party.credit_limit
                     && limit > Decimal::ZERO
                     && stmt.closing_side == BalanceSide::Dr
-                    && stmt.closing_balance > limit
+                    && stmt.closing_balance > Decimal::ZERO
                 {
-                    ui.add_space(6.0);
-                    egui::Frame::new()
-                        .fill(p.warning_bg)
-                        .corner_radius(egui::CornerRadius::same(5))
-                        .inner_margin(egui::Margin::symmetric(10, 4))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "Credit limit exceeded: {} vs limit {}",
-                                    format_inr(stmt.closing_balance),
-                                    format_inr(limit)
-                                ))
-                                .color(p.warning_fg)
-                                .size(11.5)
-                                .strong(),
-                            );
-                        });
+                    let pct = ((stmt.closing_balance * Decimal::from(100)) / limit).round_dp(0);
+                    let over = stmt.closing_balance > limit;
+                    if over || pct >= Decimal::from(80) {
+                        ui.add_space(6.0);
+                        egui::Frame::new()
+                            .fill(p.warning_bg)
+                            .corner_radius(egui::CornerRadius::same(5))
+                            .inner_margin(egui::Margin::symmetric(10, 5))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let msg = if over {
+                                        format!(
+                                            "Credit limit exceeded: {} vs limit {} (over by {})",
+                                            format_inr(stmt.closing_balance),
+                                            format_inr(limit),
+                                            format_inr((stmt.closing_balance - limit).round_dp(2)),
+                                        )
+                                    } else {
+                                        format!(
+                                            "Approaching credit limit ({pct}%): {} vs limit {}",
+                                            format_inr(stmt.closing_balance),
+                                            format_inr(limit),
+                                        )
+                                    };
+                                    ui.label(RichText::new(msg).color(p.warning_fg).size(11.5).strong());
+                                    if let Some(url) = credit_limit_whatsapp_url(
+                                        "our firm",
+                                        party,
+                                        stmt.closing_balance,
+                                        limit,
+                                    ) && ui.small_button("Send Limit Reminder (WhatsApp)").clicked()
+                                    {
+                                        action = PartiesAction::OpenUrl(url);
+                                    }
+                                });
+                            });
+                    }
                 }
 
                 ui.add_space(8.0);

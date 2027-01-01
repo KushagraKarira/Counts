@@ -50,6 +50,120 @@ impl CountsApp {
                 ctx.request_repaint_after(Duration::from_millis(200));
             }
         }
+
+        self.poll_auto_backup(ctx);
+    }
+
+    pub(super) fn poll_auto_backup(&mut self, ctx: &egui::Context) {
+        if !self.config.auto_backup_enabled || self.backend.is_none() || self.current_user.is_none()
+        {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(last_chk) = self.last_auto_backup_check
+            && now.duration_since(last_chk) < Duration::from_secs(60)
+        {
+            return;
+        }
+        self.last_auto_backup_check = Some(now);
+        ctx.request_repaint_after(Duration::from_secs(60));
+
+        let dir = self.config.effective_backup_dir();
+        let newest_age = std::fs::read_dir(&dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                let name = e.file_name();
+                let s = name.to_string_lossy();
+                s.starts_with("counts-auto-") && s.ends_with(".json")
+            })
+            .filter_map(|e| e.metadata().ok().and_then(|m| m.modified().ok()))
+            .filter_map(|mtime| mtime.elapsed().ok())
+            .min();
+
+        let due = match newest_age {
+            Some(age) => age >= Duration::from_secs(3600),
+            None => true,
+        };
+        if due {
+            self.run_auto_backup_now(false);
+        }
+    }
+
+    pub(super) fn run_auto_backup_now(&mut self, notify_user: bool) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        let bytes = match backend.export_firm_backup() {
+            Ok(b) => b,
+            Err(e) => {
+                let msg = format!("Auto-backup failed: {e}");
+                self.last_auto_backup_status = Some(msg.clone());
+                if notify_user {
+                    self.notify(msg, true);
+                }
+                return;
+            }
+        };
+        let dir = self.config.effective_backup_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            let msg = format!("Could not create backup folder {}: {e}", dir.display());
+            self.last_auto_backup_status = Some(msg.clone());
+            if notify_user {
+                self.notify(msg, true);
+            }
+            return;
+        }
+        let firm_slug = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.firm.name.as_str())
+            .unwrap_or("firm")
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>();
+        let stamp = Local::now().format("%Y%m%d-%H%M%S");
+        let file_name = format!("counts-auto-{firm_slug}-{stamp}.json");
+        let path = dir.join(&file_name);
+        if let Err(e) = std::fs::write(&path, &bytes) {
+            let msg = format!("Auto-backup write failed: {e}");
+            self.last_auto_backup_status = Some(msg.clone());
+            if notify_user {
+                self.notify(msg, true);
+            }
+            return;
+        }
+
+        // Prune older auto-backups beyond configured retention count
+        let keep = self.config.auto_backup_keep_count.max(1) as usize;
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            let mut auto_files: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+                .filter_map(|e| e.ok())
+                .filter(|e| {
+                    let s = e.file_name().to_string_lossy().to_string();
+                    s.starts_with("counts-auto-") && s.ends_with(".json")
+                })
+                .filter_map(|e| {
+                    let mtime = e.metadata().ok()?.modified().ok()?;
+                    Some((mtime, e.path()))
+                })
+                .collect();
+            auto_files.sort_by_key(|a| std::cmp::Reverse(a.0));
+            for (_, old_path) in auto_files.into_iter().skip(keep) {
+                let _ = std::fs::remove_file(old_path);
+            }
+        }
+
+        let now = Local::now();
+        self.last_auto_backup_at = Some(now);
+        let status = format!("Last backup: {} ({file_name})", now.format("%d-%m-%Y %H:%M"));
+        self.last_auto_backup_status = Some(status.clone());
+        if notify_user {
+            self.notify(format!("Backup saved to {}", path.display()), false);
+        }
     }
 
     pub(super) fn refresh_for_tables(&mut self, tables: &HashSet<String>) {

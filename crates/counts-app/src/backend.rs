@@ -18,10 +18,30 @@ pub struct DataBackend {
 }
 
 impl DataBackend {
-    pub fn connect_postgres(database_url: &str) -> Result<Self, DbError> {
+    pub fn connect_postgres_with_firm(
+        database_url: &str,
+        preferred_firm_id: Option<Uuid>,
+    ) -> Result<Self, DbError> {
         let rt = Runtime::new().map_err(DbError::Io)?;
-        let store = rt.block_on(PostgresStore::connect(database_url))?;
+        let store =
+            rt.block_on(PostgresStore::connect_with_firm(database_url, preferred_firm_id))?;
         Ok(Self { store, rt })
+    }
+
+    pub fn firm_id(&self) -> Uuid {
+        self.store.firm_id()
+    }
+
+    pub fn list_firms(&self) -> Result<Vec<Firm>, DbError> {
+        self.rt.block_on(self.store.list_firms())
+    }
+
+    pub fn create_firm(&self, name: &str, mandi_name: Option<&str>) -> Result<Firm, DbError> {
+        self.rt.block_on(self.store.create_firm(name, mandi_name))
+    }
+
+    pub fn switch_firm(&mut self, firm_id: Uuid) -> Result<(), DbError> {
+        self.rt.block_on(self.store.switch_firm(firm_id))
     }
 
     pub fn label(&self) -> &'static str {

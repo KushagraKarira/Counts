@@ -963,6 +963,7 @@ impl CountsApp {
                 );
                 self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
             }
+            PartiesAction::OpenUrl(url) => open_url(&url),
         }
     }
 

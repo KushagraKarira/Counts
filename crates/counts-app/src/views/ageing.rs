@@ -2,7 +2,8 @@ use crate::theme::{Palette, sub_tab_button};
 use crate::widgets::kpi_card;
 use chrono::{Local, NaiveDate};
 use counts_core::{
-    AgeingReport, BillSide, OpenBillRow, PartyAgeingRow, format_inr, whatsapp_reminder_url,
+    AgeingReport, BillSide, CreditLimitStatus, OpenBillRow, PartyAgeingRow, PartyBalanceSummary,
+    credit_limit_whatsapp_url, format_inr, whatsapp_reminder_url,
 };
 use eframe::egui::{self, RichText};
 use rust_decimal::Decimal;
@@ -53,11 +54,13 @@ impl Default for AgeingState {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     as_of_date: NaiveDate,
     firm_name: &str,
     report: Option<&AgeingReport>,
+    party_summaries: &[PartyBalanceSummary],
     state: &mut AgeingState,
     can_write: bool,
     p: Palette,
@@ -191,6 +194,71 @@ pub fn show(
             p,
         );
     });
+
+    let credit_alerts: Vec<(&PartyBalanceSummary, CreditLimitStatus)> = party_summaries
+        .iter()
+        .filter_map(|ps| match ps.credit_limit_status() {
+            CreditLimitStatus::Ok => None,
+            st => Some((ps, st)),
+        })
+        .collect();
+    if !credit_alerts.is_empty() {
+        ui.add_space(8.0);
+        egui::Frame::new()
+            .fill(p.warning_bg)
+            .stroke(egui::Stroke::new(1.0, p.warning_fg))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Credit Limit Reminders ({} buyer(s) near or over limit)",
+                            credit_alerts.len()
+                        ))
+                        .strong()
+                        .size(12.5)
+                        .color(p.warning_fg),
+                    );
+                });
+                ui.add_space(4.0);
+                for (ps, st) in credit_alerts.iter().take(6) {
+                    ui.horizontal(|ui| {
+                        let (desc, used, limit) = match st {
+                            CreditLimitStatus::OverLimit { used, limit, excess } => (
+                                format!(
+                                    "{}: {} / limit {} (OVER by {})",
+                                    ps.party.name,
+                                    format_inr(*used),
+                                    format_inr(*limit),
+                                    format_inr(*excess)
+                                ),
+                                *used,
+                                *limit,
+                            ),
+                            CreditLimitStatus::NearLimit { used, limit, pct } => (
+                                format!(
+                                    "{}: {} / limit {} ({pct}% used)",
+                                    ps.party.name,
+                                    format_inr(*used),
+                                    format_inr(*limit)
+                                ),
+                                *used,
+                                *limit,
+                            ),
+                            CreditLimitStatus::Ok => return,
+                        };
+                        ui.label(RichText::new(desc).size(11.5).color(p.text_primary));
+                        if let Some(url) =
+                            credit_limit_whatsapp_url(firm_name, &ps.party, used, limit)
+                            && ui.small_button("Remind (WhatsApp)").clicked()
+                        {
+                            action = AgeingAction::OpenUrl(url);
+                        }
+                    });
+                }
+            });
+    }
 
     ui.add_space(10.0);
 

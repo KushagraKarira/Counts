@@ -150,6 +150,18 @@ pub struct CountsApp {
     live_dirty_tables: HashSet<String>,
     live_last_event: Option<Instant>,
     live_last_refresh: Option<Instant>,
+
+    // Multi-firm / branch switcher
+    pub(super) firms: Vec<counts_core::Firm>,
+    pub(super) new_firm_modal_open: bool,
+    pub(super) new_firm_name: String,
+    pub(super) new_firm_mandi: String,
+    pub(super) new_firm_error: Option<String>,
+
+    // Hourly scheduled auto-backup
+    pub(super) last_auto_backup_check: Option<Instant>,
+    pub(super) last_auto_backup_at: Option<chrono::DateTime<Local>>,
+    pub(super) last_auto_backup_status: Option<String>,
 }
 
 impl CountsApp {
@@ -220,6 +232,14 @@ impl CountsApp {
             live_dirty_tables: HashSet::new(),
             live_last_event: None,
             live_last_refresh: None,
+            firms: Vec::new(),
+            new_firm_modal_open: false,
+            new_firm_name: String::new(),
+            new_firm_mandi: String::new(),
+            new_firm_error: None,
+            last_auto_backup_check: None,
+            last_auto_backup_at: None,
+            last_auto_backup_status: None,
         };
 
         // Automatically connect in the background if COUNTS_DATABASE_URL or saved credentials exist.
@@ -242,8 +262,9 @@ impl CountsApp {
             save_on_success,
         });
 
+        let preferred_firm = self.config.active_firm_id;
         thread::spawn(move || {
-            let result = DataBackend::connect_postgres(&url).map(|backend| {
+            let result = DataBackend::connect_postgres_with_firm(&url, preferred_firm).map(|backend| {
                 let needs_bootstrap = !backend.has_any_users().unwrap_or(true);
                 (backend, needs_bootstrap)
             });
@@ -271,12 +292,14 @@ impl CountsApp {
                     } else if !self.config.remember_db_password {
                         self.config.saved_db_password = None;
                     }
+                    self.config.active_firm_id = Some(backend.firm_id());
                     let _ = self.config.save();
                 }
                 let (rx, connected) = backend.spawn_live_listener(ctx.clone());
                 self.live_rx = Some(rx);
                 self.live_connected = Some(connected);
                 self.live_dirty_tables.clear();
+                self.firms = backend.list_firms().unwrap_or_default();
                 self.needs_root_bootstrap = needs_bootstrap;
                 self.backend = Some(backend);
                 self.current_user = None;
@@ -408,12 +431,87 @@ impl CountsApp {
     pub(super) fn disconnect_db(&mut self) {
         self.clear_session_data();
         self.backend = None;
+        self.firms.clear();
         self.live_rx = None;
         self.live_connected = None;
         self.live_dirty_tables.clear();
         self.live_last_event = None;
         self.live_last_refresh = None;
         self.needs_root_bootstrap = false;
+    }
+
+    pub(super) fn switch_firm(&mut self, firm_id: uuid::Uuid) {
+        let was_root = self.is_root();
+        let ws = self.config.workstation_label.clone();
+        let (firms, needs_bootstrap, root_user) = {
+            let Some(ref mut backend) = self.backend else {
+                return;
+            };
+            if backend.firm_id() == firm_id {
+                return;
+            }
+            if let Err(e) = backend.switch_firm(firm_id) {
+                self.notify(format!("Could not switch branch: {e}"), true);
+                return;
+            }
+            let firms = backend.list_firms().unwrap_or_default();
+            let needs_bootstrap = !backend.has_any_users().unwrap_or(true);
+            let root_user = if was_root {
+                backend.authenticate("root", "toor", Some(&ws)).ok()
+            } else {
+                None
+            };
+            (firms, needs_bootstrap, root_user)
+        };
+
+        self.firms = firms;
+        self.config.active_firm_id = Some(firm_id);
+        let _ = self.config.save();
+        self.clear_session_data();
+        self.needs_root_bootstrap = needs_bootstrap;
+
+        if let Some(user) = root_user {
+            self.current_user = Some(user);
+            self.refresh_snapshot();
+            let fname = self
+                .firms
+                .iter()
+                .find(|f| f.id == firm_id)
+                .map(|f| f.name.as_str())
+                .unwrap_or("Branch");
+            self.notify(format!("Switched to {fname}"), false);
+            return;
+        }
+        self.current_user = None;
+        self.login_state.clear_secrets();
+        self.notify(
+            if needs_bootstrap {
+                "Switched branch — create the initial admin account."
+            } else {
+                "Switched branch — please sign in."
+            },
+            false,
+        );
+    }
+
+    pub(super) fn create_and_switch_firm(&mut self, name: &str, mandi_name: Option<&str>) {
+        let created = match self.backend.as_ref() {
+            Some(b) => b.create_firm(name, mandi_name),
+            None => return,
+        };
+        match created {
+            Ok(firm) => {
+                self.new_firm_modal_open = false;
+                self.new_firm_name.clear();
+                self.new_firm_mandi.clear();
+                self.new_firm_error = None;
+                self.switch_firm(firm.id);
+                self.notify(format!("Created & switched to '{}'", firm.name), false);
+            }
+            Err(e) => {
+                self.new_firm_error = Some(e.to_string());
+            }
+        }
     }
 
 

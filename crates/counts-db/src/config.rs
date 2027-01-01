@@ -71,6 +71,10 @@ fn default_one_copy() -> u8 {
     1
 }
 
+fn default_backup_keep_count() -> u16 {
+    24
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub host: String,
@@ -86,6 +90,8 @@ pub struct AppConfig {
     pub remember_db_password: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_db_password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_firm_id: Option<uuid::Uuid>,
     #[serde(default)]
     pub theme_mode: ThemeMode,
     /// Legacy boolean kept optional for backwards-compatible deserialization of older config files.
@@ -103,6 +109,12 @@ pub struct AppConfig {
     pub auto_check_updates: bool,
     #[serde(default = "default_true")]
     pub auto_download_updates: bool,
+    #[serde(default = "default_true")]
+    pub auto_backup_enabled: bool,
+    #[serde(default)]
+    pub auto_backup_dir: String,
+    #[serde(default = "default_backup_keep_count")]
+    pub auto_backup_keep_count: u16,
 }
 
 impl Default for AppConfig {
@@ -121,6 +133,7 @@ impl Default for AppConfig {
             auto_connect: true,
             remember_db_password: false,
             saved_db_password: None,
+            active_firm_id: None,
             theme_mode: ThemeMode::Auto,
             dark_mode: None,
             thermal_width_mm: 58, // Seznik DEV (58mm / 2 inch, 32 cols)
@@ -130,6 +143,9 @@ impl Default for AppConfig {
             printer_auto_cut: false, // Seznik DEV uses manual tear bar
             auto_check_updates: true,
             auto_download_updates: true,
+            auto_backup_enabled: true,
+            auto_backup_dir: String::new(),
+            auto_backup_keep_count: default_backup_keep_count(),
         }
     }
 }
@@ -137,6 +153,21 @@ impl Default for AppConfig {
 impl AppConfig {
     pub fn config_path() -> Option<PathBuf> {
         ProjectDirs::from("in", "counts", "Counts").map(|d| d.config_dir().join("config.json"))
+    }
+
+    pub fn default_backup_dir() -> PathBuf {
+        ProjectDirs::from("in", "counts", "Counts")
+            .map(|d| d.data_local_dir().join("backups"))
+            .unwrap_or_else(|| std::env::temp_dir().join("counts-backups"))
+    }
+
+    pub fn effective_backup_dir(&self) -> PathBuf {
+        let trimmed = self.auto_backup_dir.trim();
+        if trimmed.is_empty() {
+            Self::default_backup_dir()
+        } else {
+            PathBuf::from(trimmed)
+        }
     }
 
     pub fn from_json_str(raw: &str) -> Self {

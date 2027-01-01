@@ -25,6 +25,7 @@ pub enum SettingsAction {
     TestThermalPrint,
     CloseFinancialYear(uuid::Uuid),
     BackupDatabase,
+    RunAutoBackupNow,
     RestoreDatabase(Vec<u8>),
     CheckForUpdates,
     InstallUpdate(UpdateInfo),
@@ -41,6 +42,7 @@ pub fn show(
     state: &mut SettingsState,
     backend_label: &str,
     updater_state: &UpdaterState,
+    last_auto_backup_status: Option<&str>,
     is_root: bool,
     can_admin: bool,
     current_user_label: &str,
@@ -608,6 +610,61 @@ pub fn show(
                         if let Some(ref err) = state.restore_error {
                             ui.add_space(6.0);
                             ui.label(RichText::new(err).color(p.outflow).size(12.0));
+                        }
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .checkbox(
+                                    &mut config.auto_backup_enabled,
+                                    "Scheduled auto-backup every hour",
+                                )
+                                .changed()
+                            {
+                                let _ = config.save();
+                            }
+                            ui.separator();
+                            ui.label(RichText::new("Keep last:").size(12.0).color(p.text_muted));
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut config.auto_backup_keep_count)
+                                        .range(1..=168)
+                                        .suffix(" backups"),
+                                )
+                                .changed()
+                            {
+                                let _ = config.save();
+                            }
+                            if ui.small_button("Backup Now").clicked() {
+                                action = SettingsAction::RunAutoBackupNow;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Auto-backup folder:").size(12.0).color(p.text_muted));
+                            let mut dir_text = if config.auto_backup_dir.trim().is_empty() {
+                                config.effective_backup_dir().to_string_lossy().to_string()
+                            } else {
+                                config.auto_backup_dir.clone()
+                            };
+                            if ui
+                                .add(egui::TextEdit::singleline(&mut dir_text).desired_width(300.0))
+                                .changed()
+                            {
+                                config.auto_backup_dir = dir_text;
+                                let _ = config.save();
+                            }
+                            if ui.small_button("Browse…").clicked()
+                                && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                            {
+                                config.auto_backup_dir = folder.to_string_lossy().to_string();
+                                let _ = config.save();
+                            }
+                        });
+                        if let Some(status) = last_auto_backup_status {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(status).size(11.5).color(p.text_muted));
                         }
                     });
             }

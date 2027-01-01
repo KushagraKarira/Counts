@@ -51,6 +51,13 @@ pub struct PostgresStore {
 impl PostgresStore {
     /// Connects to PostgreSQL, runs idempotent embedded migrations, and ensures a default firm + chart of accounts exist.
     pub async fn connect(database_url: &str) -> Result<Self, DbError> {
+        Self::connect_with_firm(database_url, None).await
+    }
+
+    pub async fn connect_with_firm(
+        database_url: &str,
+        preferred_firm_id: Option<Uuid>,
+    ) -> Result<Self, DbError> {
         let pool = PgPoolOptions::new()
             .max_connections(8)
             .acquire_timeout(Duration::from_secs(8))
@@ -58,7 +65,7 @@ impl PostgresStore {
             .await?;
 
         MIGRATOR.run(&pool).await?;
-        let firm_id = ensure_default_firm_and_accounts(&pool).await?;
+        let firm_id = ensure_default_firm_and_accounts(&pool, preferred_firm_id).await?;
         Ok(Self {
             pool,
             firm_id,
@@ -72,6 +79,98 @@ impl PostgresStore {
 
     pub fn database_url(&self) -> &str {
         &self.database_url
+    }
+
+    pub async fn list_firms(&self) -> Result<Vec<Firm>, DbError> {
+        let rows = sqlx::query(
+            r#"SELECT id, name, legal_name, mandi_name, address, city, state, phone,
+                      gstin, license_no, default_arhat_pct, default_mandi_tax_pct
+               FROM firms ORDER BY created_at ASC, name ASC"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| Firm {
+                id: row.get("id"),
+                name: row.get("name"),
+                legal_name: row.get("legal_name"),
+                mandi_name: row.get("mandi_name"),
+                address: row.get("address"),
+                city: row.get("city"),
+                state: row.get("state"),
+                phone: row.get("phone"),
+                gstin: row.get("gstin"),
+                license_no: row.get("license_no"),
+                default_arhat_pct: row.get("default_arhat_pct"),
+                default_mandi_tax_pct: row.get("default_mandi_tax_pct"),
+            })
+            .collect())
+    }
+
+    pub async fn create_firm(
+        &self,
+        name: &str,
+        mandi_name: Option<&str>,
+    ) -> Result<Firm, DbError> {
+        let clean = name.trim();
+        if clean.is_empty() {
+            return Err(DbError::Core(counts_core::CoreError::MissingField(
+                "firm / branch name",
+            )));
+        }
+        let id = Uuid::new_v4();
+        let clean_mandi = mandi_name.map(str::trim).filter(|s| !s.is_empty());
+        sqlx::query(
+            r#"INSERT INTO firms (id, name, mandi_name)
+               VALUES ($1, $2, $3)"#,
+        )
+        .bind(id)
+        .bind(clean)
+        .bind(clean_mandi)
+        .execute(&self.pool)
+        .await?;
+
+        seed_firm_defaults(&self.pool, id).await?;
+
+        let row = sqlx::query(
+            r#"SELECT id, name, legal_name, mandi_name, address, city, state, phone,
+                      gstin, license_no, default_arhat_pct, default_mandi_tax_pct
+               FROM firms WHERE id = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
+
+        Ok(Firm {
+            id: row.get("id"),
+            name: row.get("name"),
+            legal_name: row.get("legal_name"),
+            mandi_name: row.get("mandi_name"),
+            address: row.get("address"),
+            city: row.get("city"),
+            state: row.get("state"),
+            phone: row.get("phone"),
+            gstin: row.get("gstin"),
+            license_no: row.get("license_no"),
+            default_arhat_pct: row.get("default_arhat_pct"),
+            default_mandi_tax_pct: row.get("default_mandi_tax_pct"),
+        })
+    }
+
+    pub async fn switch_firm(&mut self, firm_id: Uuid) -> Result<(), DbError> {
+        let exists: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM firms WHERE id = $1")
+                .bind(firm_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        if exists.is_none() {
+            return Err(DbError::NotFound("Firm / branch not found".into()));
+        }
+        seed_firm_defaults(&self.pool, firm_id).await?;
+        self.firm_id = firm_id;
+        Ok(())
     }
 
     async fn advisory_lock_seq(
@@ -278,10 +377,27 @@ fn party_from_row(r: &sqlx::postgres::PgRow) -> Party {
     }
 }
 
-async fn ensure_default_firm_and_accounts(pool: &PgPool) -> Result<Uuid, DbError> {
-    let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM firms ORDER BY created_at LIMIT 1")
-        .fetch_optional(pool)
-        .await?;
+async fn ensure_default_firm_and_accounts(
+    pool: &PgPool,
+    preferred_firm_id: Option<Uuid>,
+) -> Result<Uuid, DbError> {
+    let existing: Option<Uuid> = if let Some(pref) = preferred_firm_id {
+        let matched: Option<Uuid> = sqlx::query_scalar("SELECT id FROM firms WHERE id = $1")
+            .bind(pref)
+            .fetch_optional(pool)
+            .await?;
+        if matched.is_some() {
+            matched
+        } else {
+            sqlx::query_scalar("SELECT id FROM firms ORDER BY created_at LIMIT 1")
+                .fetch_optional(pool)
+                .await?
+        }
+    } else {
+        sqlx::query_scalar("SELECT id FROM firms ORDER BY created_at LIMIT 1")
+            .fetch_optional(pool)
+            .await?
+    };
 
     let firm_id = match existing {
         Some(id) => id,
@@ -297,6 +413,12 @@ async fn ensure_default_firm_and_accounts(pool: &PgPool) -> Result<Uuid, DbError
             id
         }
     };
+
+    seed_firm_defaults(pool, firm_id).await?;
+    Ok(firm_id)
+}
+
+async fn seed_firm_defaults(pool: &PgPool, firm_id: Uuid) -> Result<(), DbError> {
 
     let defaults = [
         ("1001", "Cash in Hand", "asset", "cash"),
@@ -388,5 +510,5 @@ async fn ensure_default_firm_and_accounts(pool: &PgPool) -> Result<Uuid, DbError
     .execute(pool)
     .await?;
 
-    Ok(firm_id)
+    Ok(())
 }

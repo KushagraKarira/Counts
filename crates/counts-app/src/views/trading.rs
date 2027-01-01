@@ -288,6 +288,7 @@ pub fn show(
     ui: &mut egui::Ui,
     firm: &Firm,
     parties: &[Party],
+    party_summaries: &[counts_core::PartyBalanceSummary],
     commodities: &[counts_core::Commodity],
     trades: &[Trade],
     state: &mut TradeSectionState,
@@ -532,6 +533,7 @@ pub fn show(
                             ui,
                             firm,
                             parties,
+                            party_summaries,
                             commodities,
                             state,
                             operator_name,
@@ -847,6 +849,7 @@ fn show_single_form(
     ui: &mut egui::Ui,
     firm: &Firm,
     parties: &[Party],
+    party_summaries: &[counts_core::PartyBalanceSummary],
     commodities: &[counts_core::Commodity],
     state: &mut TradeSectionState,
     operator_name: &str,
@@ -889,6 +892,56 @@ fn show_single_form(
             );
         }
     });
+
+    if matches!(trade_mode, TradeMode::DirectSale | TradeMode::CommissionAgency)
+        && let Some(buyer_id) = state.buyer_party_id
+        && let Some(ps) = party_summaries.iter().find(|s| s.party.id == buyer_id)
+    {
+        match ps.credit_limit_status() {
+            counts_core::CreditLimitStatus::OverLimit { used, limit, excess } => {
+                ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(p.warning_bg)
+                    .corner_radius(egui::CornerRadius::same(5))
+                    .inner_margin(egui::Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Credit Limit Reminder: {} owes {} against limit {} (OVER by {})",
+                                ps.party.name,
+                                format_inr(used),
+                                format_inr(limit),
+                                format_inr(excess)
+                            ))
+                            .color(p.outflow)
+                            .strong()
+                            .size(11.5),
+                        );
+                    });
+            }
+            counts_core::CreditLimitStatus::NearLimit { used, limit, pct } => {
+                ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(p.warning_bg)
+                    .corner_radius(egui::CornerRadius::same(5))
+                    .inner_margin(egui::Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Credit Limit Reminder: {} is at {pct}% of limit ({} / {})",
+                                ps.party.name,
+                                format_inr(used),
+                                format_inr(limit)
+                            ))
+                            .color(p.warning_fg)
+                            .strong()
+                            .size(11.5),
+                        );
+                    });
+            }
+            counts_core::CreditLimitStatus::Ok => {}
+        }
+    }
 
     ui.add_space(8.0);
 

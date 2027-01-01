@@ -87,6 +87,95 @@ impl PartyBalanceSummary {
             over_credit_limit,
         }
     }
+
+    pub fn credit_limit_status(&self) -> CreditLimitStatus {
+        let Some(limit) = self.party.credit_limit else {
+            return CreditLimitStatus::Ok;
+        };
+        if limit <= Decimal::ZERO || self.closing_side != BalanceSide::Dr || self.closing_balance <= Decimal::ZERO {
+            return CreditLimitStatus::Ok;
+        }
+        if self.closing_balance > limit {
+            return CreditLimitStatus::OverLimit {
+                used: self.closing_balance,
+                limit,
+                excess: (self.closing_balance - limit).round_dp(2),
+            };
+        }
+        let pct = ((self.closing_balance * Decimal::from(100)) / limit).round_dp(0);
+        if pct >= Decimal::from(80) {
+            CreditLimitStatus::NearLimit {
+                used: self.closing_balance,
+                limit,
+                pct,
+            }
+        } else {
+            CreditLimitStatus::Ok
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreditLimitStatus {
+    Ok,
+    NearLimit {
+        used: Decimal,
+        limit: Decimal,
+        pct: Decimal,
+    },
+    OverLimit {
+        used: Decimal,
+        limit: Decimal,
+        excess: Decimal,
+    },
+}
+
+/// Builds a `https://wa.me/...` reminder URL for a party approaching or exceeding their credit limit.
+pub fn credit_limit_whatsapp_url(
+    firm_name: &str,
+    party: &Party,
+    used: Decimal,
+    limit: Decimal,
+) -> Option<String> {
+    let raw_phone = party.phone.as_deref()?.trim();
+    let digits: String = raw_phone.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() < 10 {
+        return None;
+    }
+    let phone = if digits.len() == 10 {
+        format!("91{digits}")
+    } else {
+        digits
+    };
+    let msg = if used > limit {
+        format!(
+            "Namaste {},\nFrom {}: Your current receivable balance is {} against your credit limit of {} (exceeded by {}). Please arrange payment at your earliest convenience.",
+            party.name,
+            firm_name,
+            crate::money::format_inr(used),
+            crate::money::format_inr(limit),
+            crate::money::format_inr((used - limit).round_dp(2)),
+        )
+    } else {
+        format!(
+            "Namaste {},\nFrom {}: Gentle reminder that your current receivable balance is {}, approaching your credit limit of {}.",
+            party.name,
+            firm_name,
+            crate::money::format_inr(used),
+            crate::money::format_inr(limit),
+        )
+    };
+    let encoded: String = msg
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            b' ' => "%20".to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    Some(format!("https://wa.me/{phone}?text={encoded}"))
 }
 
 use crate::trade::{TradeCharge, TradeLine, TradeMode};
