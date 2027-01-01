@@ -472,21 +472,13 @@ pub fn show(
             ui.separator();
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Made by Kushagra Karira (")
-                        .size(12.0)
-                        .color(p.text_muted),
-                );
                 ui.hyperlink_to(
-                    RichText::new("kushagrakarira.com").size(12.0).color(p.accent),
+                    RichText::new("Made by Kushagra Karira")
+                        .size(12.0)
+                        .color(p.accent),
                     AUTHOR_URL,
                 );
-                ui.label(
-                    RichText::new(") for JJ Fruits")
-                        .size(12.0)
-                        .color(p.text_muted),
-                );
-                });
+            });
             });
         });
 

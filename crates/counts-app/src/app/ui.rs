@@ -172,13 +172,10 @@ impl eframe::App for CountsApp {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(6.0);
                     ui.hyperlink_to(
-                        RichText::new("kushagrakarira.com").size(10.5).color(p.accent),
-                        AUTHOR_URL,
-                    );
-                    ui.label(
-                        RichText::new(format!("By Kushagra Karira  •  v{CURRENT_VERSION}"))
+                        RichText::new("Made by Kushagra Karira")
                             .size(10.5)
-                            .color(p.text_muted),
+                            .color(p.accent),
+                        AUTHOR_URL,
                     );
                     ui.add_space(4.0);
                     ui.separator();

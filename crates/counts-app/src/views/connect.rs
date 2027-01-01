@@ -210,24 +210,16 @@ pub fn show(
                         ui.separator();
                         ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new("Made by Kushagra Karira (")
-                                    .size(11.0)
-                                    .color(p.text_muted),
-                            );
                             ui.hyperlink_to(
-                                RichText::new("kushagrakarira.com")
+                                RichText::new("Made by Kushagra Karira")
                                     .size(11.0)
                                     .color(p.accent),
                                 crate::updater::AUTHOR_URL,
                             );
                             ui.label(
-                                RichText::new(format!(
-                                    ") for JJ Fruits  •  v{}",
-                                    crate::updater::CURRENT_VERSION
-                                ))
-                                .size(11.0)
-                                .color(p.text_muted),
+                                RichText::new(format!("  •  v{}", crate::updater::CURRENT_VERSION))
+                                    .size(11.0)
+                                    .color(p.text_muted),
                             );
                         });
                     });

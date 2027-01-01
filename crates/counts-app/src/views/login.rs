@@ -201,7 +201,7 @@ pub fn show(
                                             .color(p.text_muted),
                                     );
                                     ui.hyperlink_to(
-                                        RichText::new("kushagrakarira.com")
+                                        RichText::new("Made by Kushagra Karira")
                                             .size(10.5)
                                             .color(p.accent),
                                         AUTHOR_URL,
