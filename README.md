@@ -2,29 +2,34 @@
 
 Native cross-platform wholesale fruit accounting application made by **Kushagra Karira** ([kushagrakarira.com](https://kushagrakarira.com)) for **JJ Fruits** — built in Rust with **egui** (`eframe`) and **PostgreSQL** for multi-PC setups. Runs natively on **GNOME Linux** (Wayland/X11) and **Windows 11**.
 
-> **Setup & Installation:** See **[INSTALL.md](INSTALL.md)** for prebuilt downloads, Preview Mode, PostgreSQL server setup, Raspberry Pi 3B+ automated script ([`scripts/setup-rpi-postgres.sh`](scripts/setup-rpi-postgres.sh)), backups, first-run checklist, building from source, and troubleshooting.
+> **Setup & Installation:** See **[INSTALL.md](INSTALL.md)** for prebuilt downloads, turnkey **Raspberry Pi** setup ([`scripts/setup-rpi-postgres.sh`](scripts/setup-rpi-postgres.sh)), turnkey **Windows Server / Windows 11** setup ([`scripts/setup-windows-postgres.ps1`](scripts/setup-windows-postgres.ps1) & [`scripts/setup-windows-postgres.bat`](scripts/setup-windows-postgres.bat)), backups, first-run checklist, building from source, and troubleshooting.
 
 ---
 
 ## Features & Modules
 
-- **Receipts (`F1`):** View previous receipts across date presets (`Today`, `7 Days`, `This Month`, `This FY`, `All Time`) and add new receipts with party name (or quick **+ Party** for `admin`/`root`), **Bank / Cash** selector, date, narration, notes, reference #, and amount. Includes thermal slip preview, A5 PDF export, and void-with-reason audit trail.
-- **Payments (`F2`):** View previous payments & advances across date presets and add new entries with party name (or quick **+ Party** for `admin`/`root`), **Bank / Cash** selector, date, narration, note, reference #, amount, and optional **Payment / Advance** toggle. Includes thermal slip preview, A5 PDF export, and void-with-reason audit trail.
-- **Purchase (`F3`):** View previous purchase bills and create either a **Single Purchase** (one vendor, multiple fruits, optional charges), a **Bulk Purchase** (spreadsheet grid for multiple fruits and multiple vendors, auto-grouped by vendor into balanced bills on post), or a **Commission Bill**. Live fruit chips pull from the Fruits catalog (prefilling default rates). Includes thermal slip preview, A4/A5 PDF export, and void.
-- **Sale (`F4`):** View previous sale bills and create either a **Single Sale** (one customer, multiple fruits, optional charges), a **Bulk Sale** (spreadsheet grid for multiple fruits and multiple customers, auto-grouped by customer into balanced bills on post), or a **Commission Bill**. Live fruit chips pull from the Fruits catalog (prefilling default rates). Includes thermal slip preview, A4/A5 PDF export, and void.
-- **Journal (`F5`):** View previous manual journal vouchers with expandable Dr/Cr line breakdowns and manually enter balanced multi-line journal entries (`Account`, optional `Party`, `Memo`, `Debit`, `Credit`, `Narration`, `Notes`). Posts only when `Total Dr == Total Cr`.
+- **Receipts (`F1`):** View previous receipts across date presets (`Today`, `7 Days`, `This Month`, `This FY`, `All Time`) and add new receipts with party name (or quick **+ Party** for `admin`), **Bank / Cash** selector, date, narration, notes, reference #, amount, and optional **bill-wise allocation** (`Auto-Fill Oldest First`, per-bill `Full`, live allocated / on-account readout). Includes thermal slip preview, A5 PDF export, and void-with-reason audit trail.
+- **Payments (`F2`):** View previous payments & advances across date presets and add new entries with party name (or quick **+ Party** for `admin`), **Bank / Cash** selector, date, narration, note, reference #, amount, optional **Payment / Advance** toggle, and optional **bill-wise allocation**. Includes thermal slip preview, A5 PDF export, and void-with-reason audit trail.
+- **Purchase (`F3`):** View previous purchase bills and create a **Single Purchase** (one vendor, multiple fruits, optional charges), **Bulk Purchase** (spreadsheet grid for multiple fruits and vendors, auto-grouped into balanced bills), or **Commission Bill**. Live fruit chips pull from the Fruits catalog (prefilling default rates). Includes thermal slip preview, A4/A5 PDF export, and void.
+- **Sale (`F4`):** View previous sale bills and create a **Single Sale** (one customer, multiple fruits, optional charges), **Bulk Sale** (spreadsheet grid for multiple fruits and customers, auto-grouped into balanced bills), or **Commission Bill**. Live fruit chips pull from the Fruits catalog (prefilling default rates). Includes thermal slip preview, A4/A5 PDF export, and void.
+- **Journal (`F5`):** View previous manual journal vouchers with expandable Dr/Cr line breakdowns and enter balanced multi-line journal entries (`Account`, optional `Party`, `Memo`, `Debit`, `Credit`, `Narration`, `Notes`). Posts only when `Total Dr == Total Cr`.
 - **Ledger (`F6`):** Unified parties with opening balances (`Dr`/`Cr`), credit-limit alerts, date-range presets (including Indian FY Apr–Mar), **All Entries / Purchase & Sale Only** filter, **Detailed View** toggle (expands items, charges & notes), **Export PDF** (A4/A5), **Print** (system printer or viewer fallback), and **WhatsApp** (saves PDF and opens chat with summary).
+- **Ageing & Bills (`F12`):** Bill-wise open obligations and overdue ageing (`0–7d`, `8–15d`, `16–30d`, `31–60d`, `60+d`) across **Receivables**, **Payables**, and **All Open Bills**. One-click **Receive / Pay / Settle** prefills Receipts/Payments with bill allocation, **WhatsApp** reminder opens a ready-to-send overdue summary, and **A4/A5 PDF export**.
 - **Crates & Boxes (`F7`):** Track returnable plastic crates, wooden fruit boxes, cartons, and gunny bags per party (opening, issued, returned, lost/damaged), deposit valuation, one-click **Return** prefill, custom crate types, and multi-page A4/A5 PDF outstanding reports.
-- **MIS Dashboard (`F8`, `admin` & `root` only):** Full tracking of all batches/lots, crate & box movements, receivables/payables, voided bills, and user/workstation audit trail across date presets (including Indian FY), with multi-page A4/A5 PDF batch export.
-- **Staff & Roles (`F9`, `admin` & `root` only):** Role-based access control using Argon2id password hashing and a first-run **Create Root Account** setup (no hardcoded default passwords).
+- **MIS Dashboard (`F8`, `admin` only):** Full tracking of all batches/lots, crate & box movements, receivables/payables, voided bills, and user/workstation audit trail across date presets (including Indian FY), with multi-page A4/A5 PDF batch export.
+- **Staff & Roles (`F9`, `admin` only):** Role-based access control with optional login passwords (blank password supported; set passwords stored as Argon2id hashes):
   - `emp`: read-only access (view & print/export PDFs only).
-  - `accountant`: read & write access across Receipts, Payments, Purchase, Sale, Journal, Ledger (view/export), and Crates & Boxes.
-  - `admin`: read & write + **MIS Dashboard (`F8`)** + **Reports & Day Summary (`F10`)** + **Parties & Fruits (`F11`)** + manage `emp` and `accountant` accounts only.
-  - `root`: unrestricted control — manages all staff roles, **database pointer** (host/port/db/switch/disconnect), firm parameters (default commission %, market fee %), workstation settings, and updates.
-- **Reports & Day Summary (`F10`, `admin` & `root` only):** All purchases (Direct + Commission Seller) and sales (Direct + Commission Buyer) for the day, commodity-wise breakdown, commission & direct spreads, cash reconciliation, crate totals, 58/80mm thermal **Z-Report**, and multi-page A4/A5 PDF export.
-- **Parties & Fruits (`F11`, `admin` & `root` only):** Manage all party categories (**Customer**, **Supplier**, **Transporter**, **Expenses**, plus Farmer/Buyer/Trader/Staff/Bank/Other) and the **Fruits** catalog (default unit, default rate, HSN, GST %, notes, archive/restore). Active fruits power the live quick-pick chips in Purchase & Sale.
-- **Auto-Updates:** Checks [GitHub Releases](https://github.com/KushagraKarira/Counts/releases) (`KushagraKarira/Counts`) in the background, verifies `.sha256` checksums, safely replaces the running executable, and prompts to restart. Toggle or trigger manually under **Settings & Updates** (`root` installs updates).
-- **UI & Theme:** Bundled **Inter** font family (Regular, Medium, SemiBold, Bold with native `₹` glyph), responsive aligned layouts, and **Auto (Follow OS) / Light / Dark** appearance syncing live with GNOME Linux and Windows 11.
+  - `accountant`: read & write access across Receipts, Payments, Purchase, Sale, Journal, Ageing settlements, and Crates & Boxes.
+  - `admin`: read & write + **MIS Dashboard (`F8`)** + **Reports & Financials (`F10`)** + **Parties & Fruits (`F11`)** + Staff management.
+- **Reports & Financials (`F10`, `admin` only):**
+  - **Day Summary:** All purchases and sales for the day, commodity-wise breakdown, commission & direct spreads, cash reconciliation, crate totals, 58/80mm thermal **Z-Report**, and A4/A5 PDF export.
+  - **Profit & Loss:** Income, Direct Purchases, Gross Profit, Operating Expenses, and Net Profit / Loss with A4/A5 PDF export.
+  - **Balance Sheet:** Assets vs Liabilities + Equity + Retained Profit with balance check and A4/A5 PDF export.
+  - **Trial Balance:** Opening, Period, and Closing Dr/Cr per account with balanced check and A4/A5 PDF export.
+  - **Expense Breakdown:** Grouped by Expense Account and by Expense / Transporter Party with share bars and A4/A5 PDF export.
+- **Parties & Fruits (`F11`, `admin` only):** Manage all party categories (**Customer**, **Supplier**, **Transporter**, **Expenses**, plus Farmer/Buyer/Trader/Staff/Bank/Other) and the **Fruits** catalog (default unit, default rate, HSN, GST %, notes, archive/restore).
+- **Nightly Auto-Updates:** Checks [GitHub Releases](https://github.com/KushagraKarira/Counts/releases) (`KushagraKarira/Counts`) in the background, auto-downloads updates by default, verifies `.sha256` checksums, safely replaces the running executable, and prompts to **Restart Now**. Toggle under **Settings & Updates**.
+- **UI & Theme:** Bundled **Inter** font family (with native `₹` glyph), Rupee note logo & taskbar icon, left-aligned high-contrast sidebar with right-aligned shortcut hints, and **Auto (Follow OS) / Light / Dark** theme syncing with GNOME Linux and Windows 11.
 - **Exact Accounting:** All monetary math uses `rust_decimal` and PostgreSQL `NUMERIC(14,2)` with strict balanced double-entry postings (`debit = credit`) and an immutable `audit_log` table.
 
 ---
@@ -40,10 +45,11 @@ Native cross-platform wholesale fruit accounting application made by **Kushagra 
 | `F5` | Switch to Journal (Manual Dr/Cr) |
 | `F6` | Switch to Ledger (Filter, Detail, PDF, Print, WhatsApp) |
 | `F7` | Switch to Crates & Boxes |
-| `F8` | Switch to MIS Dashboard *(`admin` & `root` only)* |
-| `F9` | Switch to Staff & Roles *(`admin` & `root` only)* |
-| `F10` | Switch to Reports & Day Summary *(`admin` & `root` only)* |
-| `F11` | Switch to Parties & Fruits Masters *(`admin` & `root` only)* |
+| `F8` | Switch to MIS Dashboard *(`admin` only)* |
+| `F9` | Switch to Staff & Roles *(`admin` only)* |
+| `F10` | Switch to Reports & Financials *(`admin` only)* |
+| `F11` | Switch to Parties & Fruits Masters *(`admin` only)* |
+| `F12` | Switch to Ageing & Open Bills |
 
 ---
 
@@ -51,20 +57,23 @@ Native cross-platform wholesale fruit accounting application made by **Kushagra 
 
 ```text
 Counts/
-├── INSTALL.md                        # Full installation, PostgreSQL, RPi & build instructions
+├── INSTALL.md                         # Full installation, PostgreSQL, RPi, Windows & build instructions
 ├── scripts/
-│   └── setup-rpi-postgres.sh         # Automated Raspberry Pi PostgreSQL + backup setup script
+│   ├── setup-rpi-postgres.sh          # Turnkey Raspberry Pi PostgreSQL + backup setup script
+│   ├── setup-windows-postgres.ps1     # Turnkey Windows Server / Win 11 PostgreSQL + backup + app setup
+│   └── setup-windows-postgres.bat     # Auto-elevating launcher for the Windows setup script
 ├── migrations/
-│   ├── 001_initial_schema.sql        # PostgreSQL schema (firms, FY, users, parties, COA, vouchers, trades, audit_log)
-│   ├── 002_crates_bardana.sql        # Crate/box types and movement ledger
-│   ├── 003_staff_roles_mis.sql       # RBAC role CHECK (emp/accountant/admin/root), last_login_at, MIS index
-│   ├── 004_voucher_notes.sql         # Adds vouchers.notes and updates default seeded account/crate names to English
-│   └── 005_masters_fruits_parties.sql # Expands party_type (customer/supplier/transporter/expenses) & commodity rate/notes
+│   ├── 001_initial_schema.sql         # Core schema (firms, FY, users, parties, COA, vouchers, trades, audit_log)
+│   ├── 002_crates_bardana.sql         # Crate/box types and movement ledger
+│   ├── 003_staff_roles_mis.sql        # RBAC role CHECK, last_login_at, MIS index
+│   ├── 004_voucher_notes.sql          # Adds vouchers.notes and English default account/crate names
+│   ├── 005_masters_fruits_parties.sql # Expands party_type & commodity rate/notes
+│   └── 006_bill_allocations.sql       # Bill-wise payment/receipt allocations for overdue ageing
 └── crates/
-    ├── counts-core/                  # Exact INR math/formatting, ledger, trade, manual journal, crate, RBAC/MIS & day summary rules
-    ├── counts-db/                    # Cross-platform AppConfig (auto-connect), Argon2id auth & sqlx PostgreSQL store
-    ├── counts-print/                 # ESC/POS 58/80mm thermal slips & Z-Report + pure-Rust A4/A5 PDF 1.4 generator
-    └── counts-app/                   # Native eframe/egui desktop UI + GitHub Releases auto-updater
+    ├── counts-core/                   # Exact INR math, ledger, trade, journal, ageing, financials, crates & RBAC
+    ├── counts-db/                     # Cross-platform AppConfig (auto-connect), auth & sqlx PostgreSQL store
+    ├── counts-print/                  # ESC/POS 58/80mm thermal slips & Z-Report + pure-Rust A4/A5 PDF generator
+    └── counts-app/                    # Native eframe/egui desktop UI + background auto-updater
 ```
 
 ---
@@ -72,9 +81,7 @@ Counts/
 ## GitHub Actions & Releases
 
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): Runs `cargo test` and `cargo check` on **Ubuntu 24.04 (GNOME/Wayland/X11)** and **Windows 11 (MSVC)** on every push and pull request to `main`.
-- **Build & Manual Release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): Open **Actions → Build & Manual Release → Run workflow** to compile release binaries (`counts-<version>-linux-x86_64.tar.gz` and `counts-<version>-windows-x86_64.zip` with `.sha256` checksums) and create a GitHub Release (`publish_release` defaults to **checked**).
-  - Uncheck `publish_release` to download executables as workflow artifacts only.
-  - Uncheck `draft` (and `prerelease`) to publish the release live — existing installs then pick it up automatically via the in-app updater.
+- **Nightly & Manual Release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): Runs daily at **`00:00 UTC`** (and supports manual **Run workflow**). If code changed in `crates/`, `migrations/`, `Cargo.toml`, or `Cargo.lock` since the last release, it compiles Linux & Windows archives with `.sha256` checksums stamped with the UTC date version (`vYYYY.MM.DD`) and publishes live so installed apps auto-download the update.
 - **Dependabot** ([`.github/dependabot.yml`](.github/dependabot.yml)): Opens weekly PRs (Monday 06:00 IST) for Cargo dependencies (grouping `egui`/`eframe`/`egui_extras` together) and GitHub Actions updates. `Cargo.lock` is tracked for reproducible builds.
 
 ## License

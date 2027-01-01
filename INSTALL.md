@@ -6,7 +6,7 @@ Complete setup instructions for **Counts** (by Kushagra Karira, [kushagrakarira.
 
 ## 1. Install Prebuilt Executables (Recommended for Shop Counters)
 
-Download the latest archive from **[GitHub Releases](https://github.com/KushagraKarira/Counts/releases)** (or from **Actions → Build & Manual Release** artifacts if no release is published yet).
+Download the latest archive from **[GitHub Releases](https://github.com/KushagraKarira/Counts/releases)**.
 
 ### GNOME Linux (`x86_64`)
 
@@ -44,17 +44,19 @@ Replace `YOUR_USER` with your Linux username (`echo $USER`).
    - If Windows SmartScreen warns about an unsigned app, click **More info → Run anyway**.
 3. Optional: right-click `counts.exe` → **Show more options → Send to → Desktop (create shortcut)**.
 
+*(Tip)* If you are also making that Windows PC your database server, pass `-DownloadCounts` to the turnkey Windows setup script in Option B below — it installs both PostgreSQL **and** Counts in one step.
+
 ---
 
 ## 2. PostgreSQL Server Setup (Live Multi-PC Mode)
 
-Install **PostgreSQL 14 or newer** on a dedicated **Raspberry Pi 3B+/4/5**, the main counter PC, or a local office server.
+Install **PostgreSQL 14 or newer** on a dedicated **Raspberry Pi 3B+/4/5**, a **Windows Server / Windows 11** main PC, or a Linux office server.
 
-### Option A: Automated Raspberry Pi Setup (Recommended for RPi 3B+)
+### Option A: Turnkey Raspberry Pi Setup (`192.168.1.31`)
 
 Flash **Raspberry Pi OS Lite (64-bit)** (headless, no desktop), connect over wired **Ethernet**, and ideally boot/store data on a **USB SSD** with a small **5V UPS** to protect against sudden power loss.
 
-Copy [`scripts/setup-rpi-postgres.sh`](scripts/setup-rpi-postgres.sh) onto the Pi (`192.168.1.31`) and run:
+Copy [`scripts/setup-rpi-postgres.sh`](scripts/setup-rpi-postgres.sh) onto the Pi and run:
 
 ```bash
 scp scripts/setup-rpi-postgres.sh pi@192.168.1.31:~
@@ -83,9 +85,44 @@ sudo DB_NAME=counts_mandi \
      ./setup-rpi-postgres.sh
 ```
 
-Pass `--no-ufw` if you manage firewall rules separately, or `--ssd` / `--sd` to force SSD/SD tuning (`random_page_cost`).
+Pass `--no-ufw` to skip firewall setup, or `--ssd` / `--sd` to force SSD/SD tuning (`random_page_cost`).
 
-### Option B: Manual PostgreSQL Setup (Linux PC or Windows 11)
+### Option B: Turnkey Windows Server / Windows 11 Setup
+
+Copy [`scripts/setup-windows-postgres.ps1`](scripts/setup-windows-postgres.ps1) and [`scripts/setup-windows-postgres.bat`](scripts/setup-windows-postgres.bat) into a folder on the Windows server PC, then **right-click `setup-windows-postgres.bat` → Run as administrator** (or double-click to auto-elevate).
+
+Or run from an **elevated PowerShell** window (server **and** desktop client in one command):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows-postgres.ps1 -DownloadCounts
+```
+
+What the turnkey script does automatically (safe & idempotent to re-run):
+- Detects an existing PostgreSQL 14+ install, **or** automatically installs PostgreSQL 17 via `winget` (or Chocolatey fallback).
+- Auto-tunes `postgresql.conf` inside a managed block based on detected RAM (sets `listen_addresses = '*'`, port `5432`, SSD tuning, `scram-sha-256`, `Asia/Kolkata` timezone).
+- Adds a `scram-sha-256` rule in `pg_hba.conf` restricted to your auto-detected local LAN subnet only.
+- Sets the PostgreSQL Windows service to **Automatic** startup and restarts it cleanly.
+- Creates database (`counts_mandi`), app user (`counts_user`), `GRANT ALL ON SCHEMA public`, and `pgcrypto` extension (prompts securely or auto-generates strong passwords).
+- Configures **Windows Defender Firewall** (`TCP/5432`, **Private** profile, local LAN subnet only).
+- Disables AC sleep/hibernate (`powercfg`) so the server never sleeps during shop hours.
+- Sets up a **nightly 02:00 Windows Scheduled Task** (`Counts-PostgreSQL-Backup`) storing compressed `.dump` backups in `C:\CountsBackups\` (30-day retention, locked-down ACL + `.pgpass`), and runs an immediate smoke-test backup.
+- With `-DownloadCounts`, downloads the latest published Windows release from GitHub, verifies its **SHA-256** checksum, installs to `C:\CountsApp` (user-writable so auto-updates need no UAC prompt), and adds a **Counts** Desktop shortcut.
+
+Optional parameters:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows-postgres.ps1 `
+    -DbName counts_mandi `
+    -DbUser counts_user `
+    -LanSubnet 192.168.1.0/24 `
+    -BackupDir C:\CountsBackups `
+    -BackupHour 2 `
+    -RetentionDays 30 `
+    -PgVersion 17 `
+    -DownloadCounts
+```
+Available switches: `-NoFirewall`, `-NoBackup`, `-NoPowerTuning`, `-DownloadCounts`.
+
+### Option C: Manual PostgreSQL Setup (Linux PC or Windows 11)
 
 #### 1. Install PostgreSQL
 
@@ -144,11 +181,11 @@ On the **server PC** only (skip if running everything on a single PC):
 
 On each counter PC:
 1. Launch Counts and fill in:
-   - **Host / Server IP:** `192.168.1.31` (your Raspberry Pi) or `127.0.0.1` (if running on the same PC)
+   - **Host / Server IP:** `192.168.1.31` (or your Windows server's LAN IP / `127.0.0.1` on the same PC)
    - **Port:** `5432`
    - **Database:** `counts_mandi`
    - **Username:** `counts_user`
-   - **Password:** the password you created above
+   - **Password:** the password created by your setup script
    - **Station / Counter:** a unique label like `counter-1`, `cash-desk`, or `auction-yard` (recorded in `audit_log`)
 2. Optionally check **Save password & auto-connect on startup** (file permissions are restricted to `0600` on Linux; you can clear it anytime in **Settings & Updates**).
 3. Click **Connect to PostgreSQL**.
@@ -157,39 +194,46 @@ On each counter PC:
 ```bash
 export COUNTS_DATABASE_URL="postgres://counts_user:YOUR_PASSWORD@192.168.1.31:5432/counts_mandi?sslmode=prefer"
 ```
-Workstation settings (host, port, database, username, station label, auto-connect, theme, thermal paper width, auto-update toggle) are saved to your OS config folder when you connect or save in **Settings & Updates**.
+Workstation settings (host, port, database, username, station label, auto-connect, theme, thermal paper width, auto-update & auto-download toggles) are saved to your OS config folder.
 
 ---
 
 ## 4. Backups & Restore
 
-If you used [`scripts/setup-rpi-postgres.sh`](scripts/setup-rpi-postgres.sh), nightly backups are already scheduled to `/var/backups/counts/` (30-day retention).
+- **Raspberry Pi (`setup-rpi-postgres.sh`):** nightly `02:00` backups in `/var/backups/counts/` (30-day retention).
+- **Windows (`setup-windows-postgres.ps1`):** nightly `02:00` Scheduled Task (`Counts-PostgreSQL-Backup`) in `C:\CountsBackups\` (30-day retention).
 
 Manual backup & restore:
 ```bash
-# Backup
+# Linux / Raspberry Pi backup
 pg_dump -U counts_user -h 127.0.0.1 -Fc counts_mandi > counts_backup_$(date +%F).dump
 
-# Restore into a fresh database (run on server as postgres superuser)
+# Linux / Raspberry Pi restore (as postgres superuser)
 sudo -u postgres pg_restore -d counts_mandi --clean --if-exists /var/backups/counts/counts_mandi_YYYY-MM-DD.dump
 ```
 
-*(Tip)* Periodically copy backups off the Raspberry Pi to a USB stick or another PC.
+```powershell
+# Windows restore (run in elevated PowerShell)
+& "C:\Program Files\PostgreSQL\17\bin\pg_restore.exe" -h 127.0.0.1 -U postgres -d counts_mandi --clean --if-exists "C:\CountsBackups\counts_mandi_YYYY-MM-DD.dump"
+```
+
+*(Tip)* Periodically copy backups off the server PC/Pi to a USB stick or another machine.
 
 ---
 
 ## 5. First-Run Checklist (JJ Fruits)
 
-1. When connecting to a fresh PostgreSQL database with no users, create your **`root`** account on the **First-Run Setup** screen *(no default password is used; passwords are stored as Argon2id hashes)*.
-2. Open **Settings & Updates** *(as `root`)*:
+1. When connecting to a fresh PostgreSQL database with no users, create your initial **Admin** account on the **First-Run Setup** screen *(login passwords are optional; if set, they are stored as Argon2id hashes)*.
+2. Open **Settings & Updates**:
    - Fill in **Firm & Default Parameters** (address, city, phone, license no., GSTIN, default commission %, default market fee %) and click **Save Firm Profile**.
-   - Set **Counter / PC Label**, **Thermal Paper** (`58 mm` or `80 mm`), **Appearance** (`Auto`, `Light`, or `Dark`), **Auto-connect on startup**, and **Auto-check on startup**, then click **Save Workstation Settings**.
-3. Open **Staff & Roles (`F9`)** to create accounts for your team (`emp`, `accountant`, `admin`, or additional `root` users).
-4. Open **Parties & Fruits (`F11`)** *(as `admin` or `root`)*:
+   - Set **Counter / PC Label**, **Thermal Paper** (`58 mm` or `80 mm`), **Appearance** (`Auto`, `Light`, or `Dark`), **Auto-connect on startup**, **Auto-check on startup**, and **Auto-download updates in background**, then click **Save Workstation Settings**.
+3. Open **Staff & Roles (`F9`)** to create accounts for your team (`emp`, `accountant`, `admin`).
+4. Open **Parties & Fruits (`F11`)**:
    - Add or edit **Parties** (**Customer**, **Supplier**, **Transporter**, **Expenses**, etc.) with opening `Dr`/`Cr` balances and optional credit limits.
    - Review or add **Fruits** (default unit, default rate, HSN, GST %) — active fruits appear automatically in **Purchase** and **Sale** quick-pick chips.
 5. Start recording daily **Receipts (`F1`)**, **Payments (`F2`)**, **Purchase (`F3`)**, **Sale (`F4`)**, and **Journal (`F5`)** entries.
-6. For thermal slips, click **Slip → Save ESC/POS (`.bin`)** to save raw printer bytes (or export **A4/A5 PDF**).
+6. Track unpaid bills & overdue balances in **Ageing & Bills (`F12`)**, and review **Profit & Loss**, **Balance Sheet**, **Trial Balance**, and **Expense Breakdown** under **Reports & Fin. (`F10`)**.
+7. For thermal slips, click **Slip → Save ESC/POS (`.bin`)** to save raw printer bytes (or export **A4/A5 PDF**).
 
 ---
 
@@ -219,8 +263,8 @@ Release binaries are written to `target/release/counts` (Linux) and `target/rele
 
 ## 7. Troubleshooting
 
-- **`permission denied for schema public` or `permission denied to create extension "pgcrypto"`:** Re-run the `GRANT ALL ON SCHEMA public TO counts_user;` and `CREATE EXTENSION IF NOT EXISTS pgcrypto;` SQL statements as the `postgres` superuser (see Section 2B).
-- **Counter PC cannot reach server / Raspberry Pi:** Confirm PostgreSQL is listening on `*` (`listen_addresses = '*'`), `pg_hba.conf` allows your LAN subnet, firewall port `5432/tcp` is open on the server, and both devices are on the same network. On the Pi, check `sudo systemctl status postgresql` and `sudo ss -tlnp | grep 5432`.
-- **Raspberry Pi static IP:** Give your Pi a static DHCP reservation on your shop router so counter PCs always reach it at the same IP address.
-- **Auto-updater says "No write permission":** Move the Counts folder into a user-writable directory (`~/.local/share/counts` on Linux or `C:\Users\<Name>\Apps\Counts` on Windows) or download the latest release manually.
+- **`permission denied for schema public` or `permission denied to create extension "pgcrypto"`:** Re-run the `GRANT ALL ON SCHEMA public TO counts_user;` and `CREATE EXTENSION IF NOT EXISTS pgcrypto;` SQL statements as the `postgres` superuser (see Section 2C).
+- **Counter PC cannot reach server / Raspberry Pi:** Confirm PostgreSQL is listening on `*` (`listen_addresses = '*'`), `pg_hba.conf` allows your LAN subnet, firewall port `5432/tcp` is open on the server (**Private** network profile on Windows), and both devices are on the same network. On the Pi, check `sudo systemctl status postgresql` and `sudo ss -tlnp | grep 5432`. On Windows, check `Get-Service postgresql*` and `Test-NetConnection <server-ip> -Port 5432`.
+- **Static IP:** Give your server PC or Raspberry Pi a static DHCP reservation on your shop router so counter PCs always reach it at the same IP address.
+- **Auto-updater says "No write permission":** Move the Counts folder into a user-writable directory (`~/.local/share/counts` on Linux or `C:\CountsApp` / `C:\Users\<Name>\Apps\Counts` on Windows) or download the latest release manually.
 - **Auto-updater says "No published GitHub releases yet":** The updater checks the latest *published* (non-draft, non-prerelease) release at `https://github.com/KushagraKarira/Counts/releases/latest`.
