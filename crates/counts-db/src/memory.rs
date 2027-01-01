@@ -941,7 +941,37 @@ impl MemoryStore {
             }
         };
         self.parties.sort_by_key(|a| a.name.to_lowercase());
+        self.sync_control_account_openings();
         Ok(party)
+    }
+
+    fn sync_control_account_openings(&mut self) {
+        let mut recv_net = Decimal::ZERO;
+        let mut pay_net = Decimal::ZERO;
+        for p in &self.parties {
+            let signed = signed_amount(p.opening_balance, p.opening_side);
+            if matches!(
+                p.party_type,
+                PartyType::Buyer | PartyType::Customer | PartyType::Trader
+            ) {
+                recv_net += signed;
+            } else {
+                pay_net += signed;
+            }
+        }
+        for acc in &mut self.accounts {
+            let net = match acc.subtype {
+                AccountSubtype::Receivable => recv_net,
+                AccountSubtype::Payable => pay_net,
+                _ => continue,
+            };
+            acc.opening_balance = net.abs().round_dp(2);
+            acc.opening_side = if net >= Decimal::ZERO {
+                BalanceSide::Dr
+            } else {
+                BalanceSide::Cr
+            };
+        }
     }
 
     pub fn set_party_active(&mut self, party_id: Uuid, active: bool) -> Result<(), DbError> {
@@ -1722,11 +1752,20 @@ impl MemoryStore {
             audit_event_count: audit_logs.len(),
         };
 
+        let trades_to_date: Vec<Trade> = self
+            .trades
+            .iter()
+            .filter(|t| t.trade_date <= to_date)
+            .cloned()
+            .collect();
+        let fruit_stock = counts_core::build_fruit_stock(&trades_to_date, &self.commodities);
+
         MisSnapshot {
             from_date,
             to_date,
             summary,
             batches,
+            fruit_stock,
             crate_movements,
             audit_logs,
         }

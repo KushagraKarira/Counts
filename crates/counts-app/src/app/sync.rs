@@ -116,6 +116,18 @@ impl CountsApp {
         if (parties_changed || commodities_changed) && self.can_manage_masters() {
             self.refresh_masters();
         }
+        if has("financial_years") || firms_changed {
+            self.refresh_financial_years();
+        }
+    }
+
+    pub(super) fn refresh_financial_years(&mut self) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        if let Ok(list) = backend.list_financial_years() {
+            self.financial_years = list;
+        }
     }
 
     pub(super) fn refresh_daybook(&mut self) {
@@ -157,6 +169,7 @@ impl CountsApp {
         self.refresh_parties();
         self.refresh_ageing();
         self.refresh_crates();
+        self.refresh_financial_years();
         if self.can_view_mis() {
             self.refresh_mis();
         }

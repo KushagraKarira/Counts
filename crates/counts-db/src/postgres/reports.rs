@@ -134,11 +134,21 @@ impl PostgresStore {
             audit_event_count: audit_logs.len(),
         };
 
+        let all_trades_to_date = self
+            .load_trades_range(
+                NaiveDate::from_ymd_opt(2000, 1, 1).unwrap_or(to_date),
+                to_date,
+            )
+            .await?;
+        let commodities = self.list_commodities(false).await?;
+        let fruit_stock = counts_core::build_fruit_stock(&all_trades_to_date, &commodities);
+
         Ok(MisSnapshot {
             from_date,
             to_date,
             summary,
             batches,
+            fruit_stock,
             crate_movements,
             audit_logs,
         })

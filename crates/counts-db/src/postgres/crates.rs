@@ -126,6 +126,8 @@ impl PostgresStore {
         }
 
         let mut tx = self.pool.begin().await?;
+        self.assert_date_in_open_fy(&mut tx, req.movement_date)
+            .await?;
         self.advisory_lock_seq(&mut tx, "crate:CR").await?;
         let next_no: i64 = sqlx::query_scalar(
             r#"SELECT COALESCE(MAX(movement_no), 0) + 1
@@ -221,6 +223,18 @@ impl PostgresStore {
         workstation: Option<&str>,
     ) -> Result<(), DbError> {
         let mut tx = self.pool.begin().await?;
+        let Some(m_date) = sqlx::query_scalar::<_, NaiveDate>(
+            r#"SELECT movement_date FROM crate_movements WHERE id = $1 AND firm_id = $2 AND status = 'posted'"#,
+        )
+        .bind(movement_id)
+        .bind(self.firm_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Err(DbError::NotFound("Posted crate movement not found".into()));
+        };
+        self.assert_date_in_open_fy(&mut tx, m_date).await?;
+
         let res = sqlx::query(
             r#"UPDATE crate_movements SET status = 'voided', void_reason = $3
                WHERE id = $1 AND firm_id = $2 AND status = 'posted'"#,

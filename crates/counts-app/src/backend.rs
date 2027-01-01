@@ -367,6 +367,34 @@ impl DataBackend {
         )
     }
 
+    pub fn list_financial_years(&self) -> Result<Vec<counts_core::FinancialYear>, DbError> {
+        self.rt.block_on(self.store.list_financial_years())
+    }
+
+    pub fn close_financial_year(
+        &mut self,
+        fy_id: Uuid,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<counts_core::FinancialYear, DbError> {
+        self.rt
+            .block_on(self.store.close_financial_year(fy_id, actor, workstation))
+    }
+
+    pub fn export_firm_backup(&self) -> Result<Vec<u8>, DbError> {
+        self.rt.block_on(self.store.export_firm_backup())
+    }
+
+    pub fn restore_firm_backup(
+        &mut self,
+        bytes: &[u8],
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<String, DbError> {
+        self.rt
+            .block_on(self.store.restore_firm_backup(bytes, actor, workstation))
+    }
+
     /// Spawns a background PostgreSQL `LISTEN counts_changes` thread for live multi-PC auto-refresh.
     /// Drops cleanly when the returned receiver is dropped.
     pub fn spawn_live_listener(

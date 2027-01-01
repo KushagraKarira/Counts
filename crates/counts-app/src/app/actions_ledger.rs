@@ -298,6 +298,36 @@ impl CountsApp {
                     }
                 }
             }
+            VoucherViewAction::PostBulkVouchers(reqs) => {
+                if !self.require_write() {
+                    return;
+                }
+                let count = reqs.len();
+                let mut posted = 0usize;
+                let mut last_err = None;
+                if let Some(ref mut backend) = self.backend {
+                    for mut req in reqs {
+                        req.created_by = actor.clone();
+                        req.workstation = Some(ws.clone());
+                        match backend.post_voucher(req) {
+                            Ok(_) => posted += 1,
+                            Err(e) => {
+                                last_err = Some(e.to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
+                if posted > 0 {
+                    let default_acc = self.receipts_state.bank_cash_account_id;
+                    self.receipts_state.clear_bulk(self.selected_date, default_acc);
+                    self.refresh_snapshot();
+                    self.notify(format!("Posted {posted}/{count} bulk receipts"), false);
+                }
+                if let Some(err) = last_err {
+                    self.receipts_state.form_error = Some(err);
+                }
+            }
             VoucherViewAction::CreateParty(req) => {
                 if !self.require_masters() {
                     return;

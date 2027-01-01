@@ -28,14 +28,17 @@ use uuid::Uuid;
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
 
 mod auth;
+mod backup;
 mod crates;
 mod credit_notes;
 mod dispatches;
+mod fy;
 mod masters;
 mod reports;
 mod trades;
 mod vouchers;
 
+pub use backup::{BackupSummaryInfo, inspect_backup_bytes};
 pub use vouchers::summarize_daybook;
 
 #[derive(Clone)]

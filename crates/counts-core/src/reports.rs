@@ -1,4 +1,5 @@
 use crate::crates::{CrateMovement, CrateMovementStatus, CrateMovementType};
+use crate::domain::Commodity;
 use crate::trade::{Trade, TradeMode, TradeStatus};
 use crate::voucher::CashbookSummary;
 use chrono::NaiveDate;
@@ -446,4 +447,213 @@ mod tests {
         assert_eq!(report.sales.len(), 2); // patti + voided sale shown in register
         assert_eq!(report.commodities.len(), 2);
     }
+
+    #[test]
+    fn builds_live_fruit_stock_from_direct_trades() {
+        let firm_id = Uuid::new_v4();
+        let d = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let pur = Trade {
+            id: Uuid::new_v4(),
+            firm_id,
+            bill_no: 1,
+            bill_prefix: "PUR".into(),
+            trade_date: d,
+            trade_mode: TradeMode::DirectPurchase,
+            seller_party_id: None,
+            seller_name: Some("Vendor".into()),
+            buyer_party_id: None,
+            buyer_name: None,
+            gross_amount: Decimal::from(14000),
+            total_charges: Decimal::ZERO,
+            net_amount: Decimal::from(14000),
+            voucher_id: None,
+            status: TradeStatus::Posted,
+            notes: None,
+            created_at: chrono::Utc::now(),
+            lines: vec![TradeLine::compute(
+                "Alphonso Mango".into(),
+                None,
+                10,
+                Decimal::from(100),
+                Decimal::ZERO,
+                Decimal::from(100),
+                Decimal::from(140),
+            )],
+            charges: Vec::new(),
+        };
+        let sale = Trade {
+            id: Uuid::new_v4(),
+            firm_id,
+            bill_no: 1,
+            bill_prefix: "INV".into(),
+            trade_date: d,
+            trade_mode: TradeMode::DirectSale,
+            seller_party_id: None,
+            seller_name: None,
+            buyer_party_id: None,
+            buyer_name: Some("Buyer".into()),
+            gross_amount: Decimal::from(6800),
+            total_charges: Decimal::ZERO,
+            net_amount: Decimal::from(6800),
+            voucher_id: None,
+            status: TradeStatus::Posted,
+            notes: None,
+            created_at: chrono::Utc::now(),
+            lines: vec![TradeLine::compute(
+                "alphonso mango".into(),
+                None,
+                4,
+                Decimal::from(40),
+                Decimal::ZERO,
+                Decimal::from(40),
+                Decimal::from(170),
+            )],
+            charges: Vec::new(),
+        };
+        let rows = build_fruit_stock(&[pur, sale], &[]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].purchased_pkgs, 10);
+        assert_eq!(rows[0].sold_pkgs, 4);
+        assert_eq!(rows[0].balance_pkgs, 6);
+        assert_eq!(rows[0].balance_weight, Decimal::from(60));
+        assert_eq!(rows[0].est_stock_value, Decimal::from(8400));
+    }
+}
+
+/// Live shop inventory balance for a fruit across posted Direct Purchases and Direct Sales.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FruitStockRow {
+    pub commodity_name: String,
+    pub unit: String,
+    pub purchased_pkgs: i64,
+    pub purchased_weight: Decimal,
+    pub purchased_value: Decimal,
+    pub sold_pkgs: i64,
+    pub sold_weight: Decimal,
+    pub sold_value: Decimal,
+    pub commission_pkgs: i64,
+    pub commission_weight: Decimal,
+    pub balance_pkgs: i64,
+    pub balance_weight: Decimal,
+    pub avg_purchase_rate: Decimal,
+    pub avg_sale_rate: Decimal,
+    pub est_stock_value: Decimal,
+}
+
+/// Computes live fruit stock from posted Direct Purchase (inward) and Direct Sale (outward) trades.
+pub fn build_fruit_stock(trades: &[Trade], commodities: &[Commodity]) -> Vec<FruitStockRow> {
+    #[derive(Default)]
+    struct Acc {
+        display_name: String,
+        unit: String,
+        pur_pkgs: i64,
+        pur_wt: Decimal,
+        pur_val: Decimal,
+        sale_pkgs: i64,
+        sale_wt: Decimal,
+        sale_val: Decimal,
+        comm_pkgs: i64,
+        comm_wt: Decimal,
+    }
+
+    let mut map: BTreeMap<String, Acc> = BTreeMap::new();
+    for c in commodities {
+        if !c.is_active {
+            continue;
+        }
+        let key = c.name.trim().to_lowercase();
+        map.entry(key).or_insert_with(|| Acc {
+            display_name: c.name.clone(),
+            unit: c.unit.as_str().to_string(),
+            ..Default::default()
+        });
+    }
+
+    for t in trades {
+        if t.status != TradeStatus::Posted {
+            continue;
+        }
+        for l in &t.lines {
+            let name = l.commodity_name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let key = name.to_lowercase();
+            let entry = map.entry(key).or_insert_with(|| Acc {
+                display_name: name.to_string(),
+                unit: "kg".to_string(),
+                ..Default::default()
+            });
+            match t.trade_mode {
+                TradeMode::DirectPurchase => {
+                    entry.pur_pkgs += l.bags_or_crates as i64;
+                    entry.pur_wt += l.net_weight;
+                    entry.pur_val += l.amount;
+                }
+                TradeMode::DirectSale => {
+                    entry.sale_pkgs += l.bags_or_crates as i64;
+                    entry.sale_wt += l.net_weight;
+                    entry.sale_val += l.amount;
+                }
+                TradeMode::CommissionAgency => {
+                    entry.comm_pkgs += l.bags_or_crates as i64;
+                    entry.comm_wt += l.net_weight;
+                }
+            }
+        }
+    }
+
+    let mut out: Vec<FruitStockRow> = map
+        .into_values()
+        .filter(|a| a.pur_pkgs > 0 || a.pur_wt > Decimal::ZERO || a.sale_pkgs > 0 || a.sale_wt > Decimal::ZERO || a.comm_pkgs > 0 || a.comm_wt > Decimal::ZERO)
+        .map(|a| {
+            let balance_pkgs = a.pur_pkgs - a.sale_pkgs;
+            let balance_weight = (a.pur_wt - a.sale_wt).round_dp(3);
+            let avg_purchase_rate = if a.pur_wt > Decimal::ZERO {
+                (a.pur_val / a.pur_wt).round_dp(2)
+            } else if a.pur_pkgs > 0 {
+                (a.pur_val / Decimal::from(a.pur_pkgs)).round_dp(2)
+            } else {
+                Decimal::ZERO
+            };
+            let avg_sale_rate = if a.sale_wt > Decimal::ZERO {
+                (a.sale_val / a.sale_wt).round_dp(2)
+            } else if a.sale_pkgs > 0 {
+                (a.sale_val / Decimal::from(a.sale_pkgs)).round_dp(2)
+            } else {
+                Decimal::ZERO
+            };
+            let est_stock_value = if balance_weight > Decimal::ZERO && avg_purchase_rate > Decimal::ZERO {
+                (balance_weight * avg_purchase_rate).round_dp(2)
+            } else if balance_pkgs > 0 && a.pur_wt == Decimal::ZERO && avg_purchase_rate > Decimal::ZERO {
+                (Decimal::from(balance_pkgs) * avg_purchase_rate).round_dp(2)
+            } else {
+                Decimal::ZERO
+            };
+            FruitStockRow {
+                commodity_name: a.display_name,
+                unit: a.unit,
+                purchased_pkgs: a.pur_pkgs,
+                purchased_weight: a.pur_wt.round_dp(3),
+                purchased_value: a.pur_val.round_dp(2),
+                sold_pkgs: a.sale_pkgs,
+                sold_weight: a.sale_wt.round_dp(3),
+                sold_value: a.sale_val.round_dp(2),
+                commission_pkgs: a.comm_pkgs,
+                commission_weight: a.comm_wt.round_dp(3),
+                balance_pkgs,
+                balance_weight,
+                avg_purchase_rate,
+                avg_sale_rate,
+                est_stock_value,
+            }
+        })
+        .collect();
+
+    out.sort_by(|a, b| {
+        b.est_stock_value
+            .cmp(&a.est_stock_value)
+            .then_with(|| a.commodity_name.to_lowercase().cmp(&b.commodity_name.to_lowercase()))
+    });
+    out
 }

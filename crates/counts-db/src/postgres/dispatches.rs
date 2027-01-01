@@ -107,6 +107,8 @@ impl PostgresStore {
         };
 
         let mut tx = self.pool.begin().await?;
+        self.assert_date_in_open_fy(&mut tx, req.dispatch_date)
+            .await?;
         self.advisory_lock_seq(&mut tx, "dispatch:LR").await?;
         if voucher_id.is_some() {
             self.advisory_lock_seq(&mut tx, "voucher:LR").await?;
@@ -327,6 +329,18 @@ impl PostgresStore {
         workstation: Option<&str>,
     ) -> Result<(), DbError> {
         let mut tx = self.pool.begin().await?;
+        let Some(d_date) = sqlx::query_scalar::<_, NaiveDate>(
+            r#"SELECT dispatch_date FROM dispatches WHERE id = $1 AND firm_id = $2 AND status <> 'voided'"#,
+        )
+        .bind(dispatch_id)
+        .bind(self.firm_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Err(DbError::NotFound("Active dispatch not found".into()));
+        };
+        self.assert_date_in_open_fy(&mut tx, d_date).await?;
+
         let row: Option<Option<Uuid>> = sqlx::query_scalar(
             r#"UPDATE dispatches
                SET status = 'voided', void_reason = $3

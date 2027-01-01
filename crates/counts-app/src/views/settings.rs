@@ -2,11 +2,19 @@ use crate::theme::Palette;
 use crate::updater::{
     AUTHOR_URL, CURRENT_VERSION, GITHUB_REPO, RELEASES_PAGE_URL, UpdateInfo, UpdaterState,
 };
-use counts_core::Firm;
+use counts_core::{FinancialYear, Firm};
 use counts_db::config::{AppConfig, PrinterMode, ThemeMode};
+use counts_db::postgres::{BackupSummaryInfo, inspect_backup_bytes};
 use eframe::egui::{self, RichText};
 use rust_decimal::Decimal;
 use std::str::FromStr;
+
+#[derive(Default)]
+pub struct SettingsState {
+    pub confirm_close_fy: Option<FinancialYear>,
+    pub confirm_restore: Option<(BackupSummaryInfo, Vec<u8>)>,
+    pub restore_error: Option<String>,
+}
 
 pub enum SettingsAction {
     None,
@@ -15,6 +23,9 @@ pub enum SettingsAction {
     Disconnect,
     SignOut,
     TestThermalPrint,
+    CloseFinancialYear(uuid::Uuid),
+    BackupDatabase,
+    RestoreDatabase(Vec<u8>),
     CheckForUpdates,
     InstallUpdate(UpdateInfo),
     RestartApp,
@@ -26,9 +37,12 @@ pub fn show(
     ui: &mut egui::Ui,
     config: &mut AppConfig,
     firm: &mut Firm,
+    financial_years: &[FinancialYear],
+    state: &mut SettingsState,
     backend_label: &str,
     updater_state: &UpdaterState,
     is_root: bool,
+    can_admin: bool,
     current_user_label: &str,
     os_theme: &str,
     p: Palette,
@@ -480,7 +494,212 @@ pub fn show(
                 );
             });
             });
+
+            if can_admin {
+                ui.add_space(14.0);
+
+                // Financial Years (1 April - 31 March)
+                egui::Frame::new()
+                    .fill(p.bg_card)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(16))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(crate::theme::semibold_text(
+                            "Financial Years (1 April – 31 March)",
+                            15.0,
+                            p.text_primary,
+                        ));
+                        ui.label(
+                            RichText::new(
+                                "Closing a financial year locks all entries in that year and opens the next year starting 1 April.",
+                            )
+                            .size(12.0)
+                            .color(p.text_muted),
+                        );
+                        ui.add_space(8.0);
+                        egui::Grid::new("settings_fy_grid")
+                            .striped(true)
+                            .spacing([18.0, 6.0])
+                            .show(ui, |ui| {
+                                for h in ["Financial Year", "Start Date", "End Date", "Status", "Action"] {
+                                    ui.label(RichText::new(h).strong().size(11.5).color(p.text_muted));
+                                }
+                                ui.end_row();
+                                for fy in financial_years {
+                                    ui.label(RichText::new(&fy.label).strong().size(12.5));
+                                    ui.label(fy.start_date.format("%d-%m-%Y").to_string());
+                                    ui.label(fy.end_date.format("%d-%m-%Y").to_string());
+                                    let (st_lbl, st_col) = if fy.is_closed {
+                                        ("Closed (Locked)", p.text_muted)
+                                    } else {
+                                        ("Open", p.inflow)
+                                    };
+                                    ui.label(RichText::new(st_lbl).strong().color(st_col));
+                                    if !fy.is_closed
+                                        && ui.small_button("Close FY & Open 1 April").clicked()
+                                    {
+                                        state.confirm_close_fy = Some(fy.clone());
+                                    } else if fy.is_closed {
+                                        ui.label(RichText::new("—").color(p.text_muted));
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+
+                ui.add_space(14.0);
+
+                // One-Click Backup & Confirmed Restore
+                egui::Frame::new()
+                    .fill(p.bg_card)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(16))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(crate::theme::semibold_text(
+                                    "Database Backup & Restore",
+                                    15.0,
+                                    p.text_primary,
+                                ));
+                                ui.label(
+                                    RichText::new(
+                                        "Export a complete snapshot of all parties, bills, vouchers, crates, and dispatches, or restore from a saved backup.",
+                                    )
+                                    .size(12.0)
+                                    .color(p.text_muted),
+                                );
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Restore from Backup…").clicked() {
+                                    state.restore_error = None;
+                                    if let Some(path) = rfd::FileDialog::new()
+                                        .add_filter("Counts Backup JSON", &["json"])
+                                        .pick_file()
+                                    {
+                                        match std::fs::read(&path) {
+                                            Ok(bytes) => match inspect_backup_bytes(&bytes) {
+                                                Ok(info) => {
+                                                    state.confirm_restore = Some((info, bytes));
+                                                }
+                                                Err(e) => {
+                                                    state.restore_error = Some(e.to_string());
+                                                }
+                                            },
+                                            Err(e) => {
+                                                state.restore_error =
+                                                    Some(format!("Could not read file: {e}"));
+                                            }
+                                        }
+                                    }
+                                }
+                                if ui
+                                    .add(crate::theme::primary_button("One-Click Backup", p))
+                                    .clicked()
+                                {
+                                    action = SettingsAction::BackupDatabase;
+                                }
+                            });
+                        });
+                        if let Some(ref err) = state.restore_error {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(err).color(p.outflow).size(12.0));
+                        }
+                    });
+            }
         });
+
+    // Confirmation modal for closing Financial Year
+    if let Some(fy) = state.confirm_close_fy.clone() {
+        let mut open = true;
+        egui::Window::new("Confirm Close Financial Year")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Close Financial Year {} ({} to {})?",
+                        fy.label,
+                        fy.start_date.format("%d-%m-%Y"),
+                        fy.end_date.format("%d-%m-%Y")
+                    ))
+                    .strong(),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    "This will lock all postings and voids inside this year and open the next financial year starting 1 April.",
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(crate::theme::filled_button("Confirm Close FY", p.outflow))
+                        .clicked()
+                    {
+                        action = SettingsAction::CloseFinancialYear(fy.id);
+                        state.confirm_close_fy = None;
+                    }
+                    if ui.button("Cancel").clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        state.confirm_close_fy = None;
+                    }
+                });
+            });
+        if !open {
+            state.confirm_close_fy = None;
+        }
+    }
+
+    // Confirmation modal BEFORE restoring backup
+    if let Some((info, bytes)) = state.confirm_restore.clone() {
+        let mut open = true;
+        egui::Window::new("Confirm Database Restore")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                ui.label(
+                    RichText::new("WARNING: This will replace ALL current firm data!")
+                        .strong()
+                        .color(p.outflow),
+                );
+                ui.add_space(6.0);
+                ui.label(format!("Backup Firm: {}", info.firm_name));
+                ui.label(format!(
+                    "Exported At: {}",
+                    info.exported_at.format("%d-%m-%Y %H:%M UTC")
+                ));
+                ui.label(format!(
+                    "Contents: {} parties, {} vouchers, {} bills",
+                    info.parties_count, info.vouchers_count, info.trades_count
+                ));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(crate::theme::filled_button("Confirm Restore", p.outflow))
+                        .clicked()
+                    {
+                        action = SettingsAction::RestoreDatabase(bytes);
+                        state.confirm_restore = None;
+                    }
+                    if ui.button("Cancel").clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        state.confirm_restore = None;
+                    }
+                });
+            });
+        if !open {
+            state.confirm_restore = None;
+        }
+    }
 
     action
 }

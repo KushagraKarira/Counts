@@ -126,6 +126,8 @@ impl PostgresStore {
 
         let prefix = req.trade_mode.prefix();
         let mut tx = self.pool.begin().await?;
+        self.assert_date_in_open_fy(&mut tx, req.trade_date)
+            .await?;
         self.advisory_lock_seq(&mut tx, &format!("trade:{prefix}"))
             .await?;
         self.advisory_lock_seq(&mut tx, &format!("voucher:{prefix}"))
@@ -325,6 +327,18 @@ impl PostgresStore {
                 format!("Void credit/debit note {prefix}-{no:05} before voiding this trade."),
             )));
         }
+        let Some(t_date) = sqlx::query_scalar::<_, NaiveDate>(
+            r#"SELECT trade_date FROM trades WHERE id = $1 AND firm_id = $2 AND status = 'posted'"#,
+        )
+        .bind(trade_id)
+        .bind(self.firm_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Err(DbError::NotFound("Posted trade not found".into()));
+        };
+        self.assert_date_in_open_fy(&mut tx, t_date).await?;
+
         let voucher_id: Option<Option<Uuid>> = sqlx::query_scalar(
             r#"UPDATE trades SET status = 'voided'
                WHERE id = $1 AND firm_id = $2 AND status = 'posted'

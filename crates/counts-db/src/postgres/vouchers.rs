@@ -91,6 +91,8 @@ impl PostgresStore {
         }
 
         let mut tx = self.pool.begin().await?;
+        self.assert_date_in_open_fy(&mut tx, req.voucher_date)
+            .await?;
         self.advisory_lock_seq(&mut tx, &format!("voucher:{prefix}"))
             .await?;
 
@@ -310,6 +312,8 @@ impl PostgresStore {
         let prefix = VoucherType::Journal.prefix();
 
         let mut tx = self.pool.begin().await?;
+        self.assert_date_in_open_fy(&mut tx, req.voucher_date)
+            .await?;
         self.advisory_lock_seq(&mut tx, &format!("voucher:{prefix}"))
             .await?;
         let next_no: i64 = sqlx::query_scalar(
@@ -453,6 +457,18 @@ impl PostgresStore {
                 "This voucher belongs to a Vehicle Dispatch. Void it from the Dispatch screen.".into(),
             )));
         }
+        let Some(v_date) = sqlx::query_scalar::<_, NaiveDate>(
+            r#"SELECT voucher_date FROM vouchers WHERE id = $1 AND firm_id = $2 AND status = 'posted'"#,
+        )
+        .bind(voucher_id)
+        .bind(self.firm_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Err(DbError::NotFound("Posted voucher not found".into()));
+        };
+        self.assert_date_in_open_fy(&mut tx, v_date).await?;
+
         let updated = sqlx::query(
             r#"UPDATE vouchers
                SET status = 'voided', void_reason = $3, updated_at = now()

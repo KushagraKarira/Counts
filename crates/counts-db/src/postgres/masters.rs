@@ -500,6 +500,8 @@ impl PostgresStore {
             }
         };
 
+        self.sync_control_account_openings(&mut tx).await?;
+
         sqlx::query(
             r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
                VALUES ($1, 'party', $2, $3, $4, $5, $6)"#,
@@ -572,4 +574,48 @@ impl PostgresStore {
         Ok(())
     }
 
+    async fn sync_control_account_openings(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<(), DbError> {
+        let rows = sqlx::query(
+            r#"SELECT party_type, opening_balance, opening_side
+               FROM parties
+               WHERE firm_id = $1"#,
+        )
+        .bind(self.firm_id)
+        .fetch_all(&mut **tx)
+        .await?;
+
+        let mut recv_net = Decimal::ZERO;
+        let mut pay_net = Decimal::ZERO;
+        for r in rows {
+            let ptype = PartyType::from_db(r.get::<String, _>("party_type").as_str());
+            let bal: Decimal = r.get("opening_balance");
+            let side = BalanceSide::from_db(r.get::<String, _>("opening_side").as_str());
+            let signed = signed_amount(bal, side);
+            if matches!(ptype, PartyType::Buyer | PartyType::Customer | PartyType::Trader) {
+                recv_net += signed;
+            } else {
+                pay_net += signed;
+            }
+        }
+
+        for (subtype, net) in [("receivable", recv_net), ("payable", pay_net)] {
+            let abs_val = net.abs().round_dp(2);
+            let side = if net >= Decimal::ZERO { "dr" } else { "cr" };
+            sqlx::query(
+                r#"UPDATE accounts
+                   SET opening_balance = $3, opening_side = $4
+                   WHERE firm_id = $1 AND subtype = $2"#,
+            )
+            .bind(self.firm_id)
+            .bind(subtype)
+            .bind(abs_val)
+            .bind(side)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Ok(())
+    }
 }

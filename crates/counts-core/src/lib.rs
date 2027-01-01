@@ -28,7 +28,7 @@ pub use credit_notes::{
 };
 pub use csv_export::{
     CsvBuilder, export_ageing_csv, export_crate_balances_csv, export_credit_notes_csv,
-    export_day_summary_csv, export_dispatches_csv, export_mis_batches_csv,
+    export_day_summary_csv, export_dispatches_csv, export_fruit_stock_csv, export_mis_batches_csv,
     export_party_statement_csv, export_trades_csv, export_trial_balance_csv, export_vouchers_csv,
 };
 pub use dispatch::{
@@ -37,8 +37,8 @@ pub use dispatch::{
 };
 pub use search::{format_code_name, matches_query, rank_match, word_initials};
 pub use domain::{
-    Account, AccountSubtype, AccountType, BalanceSide, Commodity, CommodityUnit, Firm, Party,
-    PartyType,
+    Account, AccountSubtype, AccountType, BalanceSide, Commodity, CommodityUnit, FinancialYear,
+    Firm, Party, PartyType, indian_fy_for_date,
 };
 pub use financials::{
     AccountBalanceRow, BalanceSheetReport, ExpenseBreakdownReport, ExpenseBreakdownRow,
@@ -52,7 +52,8 @@ pub use ledger::{
 };
 pub use money::{amount_in_words_inr, format_inr, format_inr_plain, parse_amount};
 pub use reports::{
-    CommodityDayRow, DayPurchaseSaleSummary, DaySummaryReport, DayTradeRow, build_day_summary,
+    CommodityDayRow, DayPurchaseSaleSummary, DaySummaryReport, DayTradeRow, FruitStockRow,
+    build_day_summary, build_fruit_stock,
 };
 pub use trade::{
     ChargeMode, ChargeSide, NewTradeRequest, Trade, TradeAccounts, TradeCharge, TradeLine,

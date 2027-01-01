@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -305,4 +305,28 @@ pub struct Account {
     pub opening_side: BalanceSide,
     pub is_system: bool,
     pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FinancialYear {
+    pub id: Uuid,
+    pub firm_id: Uuid,
+    pub label: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    pub is_closed: bool,
+}
+
+/// Returns `(label, start_date, end_date)` for the Indian financial year (1 April – 31 March) containing `date`.
+pub fn indian_fy_for_date(date: NaiveDate) -> (String, NaiveDate, NaiveDate) {
+    let start_year = if date.month() >= 4 {
+        date.year()
+    } else {
+        date.year() - 1
+    };
+    let end_year = start_year + 1;
+    let label = format!("{start_year}-{:02}", end_year % 100);
+    let start = NaiveDate::from_ymd_opt(start_year, 4, 1).unwrap_or(date);
+    let end = NaiveDate::from_ymd_opt(end_year, 3, 31).unwrap_or(date);
+    (label, start, end)
 }

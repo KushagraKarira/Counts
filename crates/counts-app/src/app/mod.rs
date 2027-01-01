@@ -18,7 +18,7 @@ use crate::views::masters::{MastersAction, MastersState};
 use crate::views::mis::{MisAction, MisState};
 use crate::views::parties::{PartiesAction, PartiesState};
 use crate::views::reports::{ReportsAction, ReportsState};
-use crate::views::settings::SettingsAction;
+use crate::views::settings::{SettingsAction, SettingsState};
 use crate::views::staff::{StaffAction, StaffState};
 use crate::views::trading::{TradeSection, TradeSectionState, TradeViewAction};
 use crate::views::vouchers::{VoucherSection, VoucherSectionState, VoucherViewAction};
@@ -133,7 +133,9 @@ pub struct CountsApp {
     users: Vec<UserAccount>,
     masters_state: MastersState,
     all_commodities: Vec<Commodity>,
+    financial_years: Vec<counts_core::FinancialYear>,
     settings_firm_draft: Option<counts_core::Firm>,
+    settings_state: SettingsState,
     updater: Updater,
     update_banner_dismissed: bool,
     toast: Option<Toast>,
@@ -205,7 +207,9 @@ impl CountsApp {
             users: Vec::new(),
             masters_state: MastersState::default(),
             all_commodities: Vec::new(),
+            financial_years: Vec::new(),
             settings_firm_draft: None,
+            settings_state: SettingsState::default(),
             updater,
             update_banner_dismissed: false,
             toast: None,
@@ -387,7 +391,9 @@ impl CountsApp {
         self.staff_state = StaffState::default();
         self.masters_state = MastersState::default();
         self.all_commodities.clear();
+        self.financial_years.clear();
         self.settings_firm_draft = None;
+        self.settings_state = SettingsState::default();
         self.active_tab = NavTab::Receipts;
     }
 

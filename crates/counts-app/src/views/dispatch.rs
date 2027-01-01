@@ -389,6 +389,7 @@ pub fn show(
                     ui.vertical(|ui| {
                         ui.label(RichText::new(" ").size(11.5));
                         if ui.add_sized([155.0, 28.0], primary_button("Save Dispatch (LR)", p)).clicked()
+                            || ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S))
                         {
                             let vno = state.vehicle_no.trim();
                             let d_res = NaiveDate::parse_from_str(

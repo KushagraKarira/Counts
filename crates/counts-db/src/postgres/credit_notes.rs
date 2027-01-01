@@ -77,6 +77,7 @@ impl PostgresStore {
             build_credit_note_entries(voucher_id, &req, sales_acc, recv_acc, pur_acc, pay_acc)?;
 
         let mut tx = self.pool.begin().await?;
+        self.assert_date_in_open_fy(&mut tx, req.note_date).await?;
         self.advisory_lock_seq(&mut tx, &format!("credit_note:{prefix}"))
             .await?;
         self.advisory_lock_seq(&mut tx, &format!("voucher:{prefix}"))
@@ -358,6 +359,18 @@ impl PostgresStore {
         workstation: Option<&str>,
     ) -> Result<(), DbError> {
         let mut tx = self.pool.begin().await?;
+        let Some(n_date) = sqlx::query_scalar::<_, NaiveDate>(
+            r#"SELECT note_date FROM credit_notes WHERE id = $1 AND firm_id = $2 AND status = 'posted'"#,
+        )
+        .bind(note_id)
+        .bind(self.firm_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Err(DbError::NotFound("Posted credit/debit note not found".into()));
+        };
+        self.assert_date_in_open_fy(&mut tx, n_date).await?;
+
         let row: Option<Option<Uuid>> = sqlx::query_scalar(
             r#"UPDATE credit_notes
                SET status = 'voided', void_reason = $3

@@ -457,6 +457,47 @@ pub fn export_trial_balance_csv(fin: &FinancialReportsBundle) -> Vec<u8> {
     c.finish()
 }
 
+pub fn export_fruit_stock_csv(rows: &[crate::FruitStockRow]) -> Vec<u8> {
+    let mut c = CsvBuilder::new();
+    c.row([
+        "Fruit",
+        "Unit",
+        "Purchased Pkgs",
+        "Purchased Wt (kg)",
+        "Purchased Value (INR)",
+        "Sold Pkgs",
+        "Sold Wt (kg)",
+        "Sold Value (INR)",
+        "Commission Pkgs",
+        "Commission Wt (kg)",
+        "Live Balance Pkgs",
+        "Live Balance Wt (kg)",
+        "Avg Buy Rate",
+        "Avg Sale Rate",
+        "Est. Stock Value (INR)",
+    ]);
+    for r in rows {
+        c.row([
+            r.commodity_name.clone(),
+            r.unit.clone(),
+            r.purchased_pkgs.to_string(),
+            r.purchased_weight.normalize().to_string(),
+            format!("{:.2}", r.purchased_value),
+            r.sold_pkgs.to_string(),
+            r.sold_weight.normalize().to_string(),
+            format!("{:.2}", r.sold_value),
+            r.commission_pkgs.to_string(),
+            r.commission_weight.normalize().to_string(),
+            r.balance_pkgs.to_string(),
+            r.balance_weight.normalize().to_string(),
+            format!("{:.2}", r.avg_purchase_rate),
+            format!("{:.2}", r.avg_sale_rate),
+            format!("{:.2}", r.est_stock_value),
+        ]);
+    }
+    c.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

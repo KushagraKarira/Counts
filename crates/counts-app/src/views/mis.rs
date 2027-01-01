@@ -8,6 +8,7 @@ use eframe::egui::{self, RichText};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MisSubTab {
+    FruitStock,
     Batches,
     Crates,
     AuditTrail,
@@ -19,6 +20,7 @@ pub enum MisAction {
     ApplyDateRange { from: NaiveDate, to: NaiveDate },
     ExportBatchesPdf(PageSize),
     ExportBatchesCsv,
+    ExportFruitStockCsv,
 }
 
 pub struct MisState {
@@ -73,7 +75,10 @@ pub fn show(
                 action = MisAction::ExportBatchesPdf(PageSize::A5);
             }
             if ui.button("Export CSV").clicked() {
-                action = MisAction::ExportBatchesCsv;
+                action = match state.active_sub_tab {
+                    MisSubTab::FruitStock => MisAction::ExportFruitStockCsv,
+                    _ => MisAction::ExportBatchesCsv,
+                };
             }
             if ui.button("Refresh").clicked() {
                 action = MisAction::Refresh;
@@ -182,6 +187,10 @@ pub fn show(
     ui.horizontal(|ui| {
         for (tab, label) in [
             (
+                MisSubTab::FruitStock,
+                format!("Live Fruit Stock ({})", snap.fruit_stock.len()),
+            ),
+            (
                 MisSubTab::Batches,
                 format!("All Batches / Lots ({})", snap.batches.len()),
             ),
@@ -206,6 +215,112 @@ pub fn show(
     let q = state.search.trim().to_lowercase();
 
     match state.active_sub_tab {
+        MisSubTab::FruitStock => {
+            ui.label(
+                RichText::new(format!(
+                    "Live inventory as of {} (Direct Purchase Inward - Direct Sale Outward; Commission Agency pass-through shown for reference).",
+                    snap.to_date.format("%d-%m-%Y")
+                ))
+                .size(11.5)
+                .color(p.text_muted),
+            );
+            ui.add_space(6.0);
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::Grid::new("mis_fruit_stock_grid")
+                        .striped(true)
+                        .min_col_width(64.0)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            for h in [
+                                "Fruit",
+                                "Unit",
+                                "Bought Pkg",
+                                "Bought Wt",
+                                "Sold Pkg",
+                                "Sold Wt",
+                                "Live Bal Pkg",
+                                "Live Bal Wt",
+                                "Avg Buy",
+                                "Avg Sale",
+                                "Est. Stock Value",
+                                "Patti Vol (Pkg/Wt)",
+                            ] {
+                                ui.label(RichText::new(h).strong().size(11.5).color(p.text_muted));
+                            }
+                            ui.end_row();
+
+                            for r in &snap.fruit_stock {
+                                if !q.is_empty()
+                                    && !r.commodity_name.to_lowercase().contains(&q)
+                                {
+                                    continue;
+                                }
+                                let bal_color = if r.balance_pkgs > 0
+                                    || r.balance_weight > rust_decimal::Decimal::ZERO
+                                {
+                                    p.inflow
+                                } else if r.balance_pkgs < 0
+                                    || r.balance_weight < rust_decimal::Decimal::ZERO
+                                {
+                                    p.outflow
+                                } else {
+                                    p.text_muted
+                                };
+                                ui.label(RichText::new(&r.commodity_name).strong().size(12.0));
+                                ui.label(RichText::new(&r.unit).color(p.text_muted).size(11.5));
+                                ui.label(RichText::new(r.purchased_pkgs.to_string()).size(12.0));
+                                ui.label(
+                                    RichText::new(r.purchased_weight.normalize().to_string())
+                                        .size(12.0),
+                                );
+                                ui.label(RichText::new(r.sold_pkgs.to_string()).size(12.0));
+                                ui.label(
+                                    RichText::new(r.sold_weight.normalize().to_string())
+                                        .size(12.0),
+                                );
+                                ui.label(
+                                    RichText::new(r.balance_pkgs.to_string())
+                                        .strong()
+                                        .color(bal_color)
+                                        .size(12.0),
+                                );
+                                ui.label(
+                                    RichText::new(r.balance_weight.normalize().to_string())
+                                        .strong()
+                                        .color(bal_color)
+                                        .size(12.0),
+                                );
+                                ui.label(
+                                    RichText::new(format_inr(r.avg_purchase_rate))
+                                        .color(p.text_muted)
+                                        .size(11.5),
+                                );
+                                ui.label(
+                                    RichText::new(format_inr(r.avg_sale_rate))
+                                        .color(p.text_muted)
+                                        .size(11.5),
+                                );
+                                ui.label(
+                                    RichText::new(format_inr(r.est_stock_value))
+                                        .strong()
+                                        .size(12.0),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} / {} kg",
+                                        r.commission_pkgs,
+                                        r.commission_weight.normalize()
+                                    ))
+                                    .color(p.text_muted)
+                                    .size(11.5),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
+        }
         MisSubTab::Batches => {
             egui::ScrollArea::both()
                 .auto_shrink([false, false])

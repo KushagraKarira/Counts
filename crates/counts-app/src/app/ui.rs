@@ -596,14 +596,18 @@ impl eframe::App for CountsApp {
                     if self.settings_firm_draft.is_none() {
                         self.settings_firm_draft = self.snapshot.as_ref().map(|s| s.firm.clone());
                     }
+                    let can_admin = self.can_manage_staff();
                     if let Some(ref mut firm) = self.settings_firm_draft {
                         let action = views::settings::show(
                             ui,
                             &mut self.config,
                             firm,
+                            &self.financial_years,
+                            &mut self.settings_state,
                             &backend_label,
                             &self.updater.state,
                             is_root,
+                            can_admin,
                             &current_user_label,
                             os_theme_label(&ctx),
                             p,
@@ -654,6 +658,58 @@ impl eframe::App for CountsApp {
                                         &self.config.default_printer_target,
                                     );
                                     self.send_thermal_escpos("counts-test-slip.bin", &bytes);
+                                }
+                            }
+                            SettingsAction::CloseFinancialYear(fy_id) => {
+                                if can_admin && let Some(ref mut backend) = self.backend {
+                                    let ws = self.config.workstation_label.clone();
+                                    match backend.close_financial_year(fy_id, &actor_name, Some(&ws))
+                                    {
+                                        Ok(next_fy) => {
+                                            self.refresh_financial_years();
+                                            self.notify(
+                                                format!(
+                                                    "Closed FY & opened {} starting {}",
+                                                    next_fy.label,
+                                                    next_fy.start_date.format("%d-%m-%Y")
+                                                ),
+                                                false,
+                                            );
+                                        }
+                                        Err(e) => self.notify(format!("FY close failed: {e}"), true),
+                                    }
+                                }
+                            }
+                            SettingsAction::BackupDatabase => {
+                                if can_admin && let Some(ref backend) = self.backend {
+                                    match backend.export_firm_backup() {
+                                        Ok(bytes) => {
+                                            let fname = format!(
+                                                "counts-backup-{}.json",
+                                                self.selected_date.format("%Y-%m-%d")
+                                            );
+                                            self.save_bytes_dialog(
+                                                &fname,
+                                                &bytes,
+                                                "Counts Backup JSON",
+                                                "json",
+                                            );
+                                        }
+                                        Err(e) => self.notify(format!("Backup failed: {e}"), true),
+                                    }
+                                }
+                            }
+                            SettingsAction::RestoreDatabase(bytes) => {
+                                if can_admin && let Some(ref mut backend) = self.backend {
+                                    let ws = self.config.workstation_label.clone();
+                                    match backend.restore_firm_backup(&bytes, &actor_name, Some(&ws))
+                                    {
+                                        Ok(msg) => {
+                                            self.refresh_snapshot();
+                                            self.notify(msg, false);
+                                        }
+                                        Err(e) => self.notify(format!("Restore failed: {e}"), true),
+                                    }
                                 }
                             }
                             SettingsAction::CheckForUpdates => {

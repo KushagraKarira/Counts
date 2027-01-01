@@ -52,11 +52,37 @@ pub enum VoucherViewAction {
     ChangeDateRange { from: NaiveDate, to: NaiveDate },
     Refresh,
     PostVoucher(NewVoucherRequest),
+    PostBulkVouchers(Vec<NewVoucherRequest>),
     CreateParty(NewPartyRequest),
     VoidVoucher { voucher_id: Uuid, reason: String },
     SaveThermalEscpos(Voucher),
     SaveVoucherPdf(Voucher, PageSize),
     ExportCsv(Vec<Voucher>),
+}
+
+#[derive(Clone)]
+pub struct BulkReceiptRow {
+    pub party_id: Option<Uuid>,
+    pub bank_cash_account_id: Option<Uuid>,
+    pub date_text: String,
+    pub amount_text: String,
+    pub reference_no: String,
+    pub narration: String,
+    pub notes: String,
+}
+
+impl BulkReceiptRow {
+    pub fn new(today: NaiveDate, default_acc: Option<Uuid>) -> Self {
+        Self {
+            party_id: None,
+            bank_cash_account_id: default_acc,
+            date_text: today.format("%Y-%m-%d").to_string(),
+            amount_text: String::new(),
+            reference_no: String::new(),
+            narration: String::new(),
+            notes: String::new(),
+        }
+    }
 }
 
 pub struct VoucherSectionState {
@@ -71,6 +97,8 @@ pub struct VoucherSectionState {
 
     // Add New form
     pub entry_open: bool,
+    pub bulk_mode: bool,
+    pub bulk_rows: Vec<BulkReceiptRow>,
     pub entry_date_text: String,
     pub is_advance: bool,
     pub party_id: Option<Uuid>,
@@ -110,6 +138,12 @@ impl VoucherSectionState {
             search: String::new(),
             show_voided: true,
             entry_open: true,
+            bulk_mode: false,
+            bulk_rows: vec![
+                BulkReceiptRow::new(today, None),
+                BulkReceiptRow::new(today, None),
+                BulkReceiptRow::new(today, None),
+            ],
             entry_date_text: today.format("%Y-%m-%d").to_string(),
             is_advance: false,
             party_id: None,
@@ -149,6 +183,15 @@ impl VoucherSectionState {
         self.narration.clear();
         self.notes.clear();
         self.alloc_drafts.clear();
+        self.form_error = None;
+    }
+
+    pub fn clear_bulk(&mut self, today: NaiveDate, default_acc: Option<Uuid>) {
+        self.bulk_rows = vec![
+            BulkReceiptRow::new(today, default_acc),
+            BulkReceiptRow::new(today, default_acc),
+            BulkReceiptRow::new(today, default_acc),
+        ];
         self.form_error = None;
     }
 
@@ -421,20 +464,25 @@ pub fn show(
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let heading = match state.section {
-                        VoucherSection::Receipts => "Add New Receipt",
-                        VoucherSection::Payments => "Add New Payment / Advance",
+                    let heading = match (state.section, state.bulk_mode) {
+                        (VoucherSection::Receipts, false) => "Add New Receipt",
+                        (VoucherSection::Receipts, true) => "Bulk Receipts Entry",
+                        (VoucherSection::Payments, _) => "Add New Payment / Advance",
                     };
                     ui.label(RichText::new(heading).size(15.0).strong());
-                    if state.section == VoucherSection::Payments {
+                    if state.section == VoucherSection::Receipts {
+                        ui.separator();
+                        ui.selectable_value(&mut state.bulk_mode, false, "Single Receipt");
+                        ui.selectable_value(&mut state.bulk_mode, true, "Bulk Receipts");
+                    } else {
                         ui.separator();
                         ui.selectable_value(&mut state.is_advance, false, "Payment");
                         ui.selectable_value(&mut state.is_advance, true, "Advance");
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let shortcut = match state.section {
-                            VoucherSection::Receipts => "F1 Receipts",
-                            VoucherSection::Payments => "F2 Payments",
+                            VoucherSection::Receipts => "F1 Receipts  •  Ctrl+S Save",
+                            VoucherSection::Payments => "F2 Payments  •  Ctrl+S Save",
                         };
                         ui.label(
                             RichText::new(shortcut)
@@ -444,6 +492,163 @@ pub fn show(
                     });
                 });
                 ui.add_space(8.0);
+
+                let ctrl_s = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S));
+
+                if state.section == VoucherSection::Receipts && state.bulk_mode {
+                    let default_acc = state.bank_cash_account_id;
+                    for row in &mut state.bulk_rows {
+                        if row.bank_cash_account_id.is_none() {
+                            row.bank_cash_account_id = default_acc;
+                        }
+                    }
+                    let mut remove_idx: Option<usize> = None;
+                    egui::ScrollArea::horizontal()
+                        .id_salt("bulk_receipts_scroll")
+                        .show(ui, |ui| {
+                            egui::Grid::new("bulk_receipts_grid")
+                                .striped(true)
+                                .spacing([8.0, 6.0])
+                                .show(ui, |ui| {
+                                    for h in [
+                                        "#",
+                                        "Party Name *",
+                                        "Bank / Cash *",
+                                        "Date *",
+                                        "Amount (₹) *",
+                                        "Ref #",
+                                        "Narration",
+                                        "Notes",
+                                        "",
+                                    ] {
+                                        ui.label(
+                                            RichText::new(h).strong().size(11.5).color(p.text_muted),
+                                        );
+                                    }
+                                    ui.end_row();
+
+                                    for (idx, row) in state.bulk_rows.iter_mut().enumerate() {
+                                        ui.label(
+                                            RichText::new(format!("{}", idx + 1))
+                                                .size(11.5)
+                                                .color(p.text_muted),
+                                        );
+                                        crate::widgets::searchable_party_picker(
+                                            ui,
+                                            &format!("bulk_rcp_party_{idx}"),
+                                            &mut row.party_id,
+                                            parties,
+                                            true,
+                                            "-- Walk-in / General --",
+                                            200.0,
+                                            p,
+                                        );
+                                        let acc_lbl = row
+                                            .bank_cash_account_id
+                                            .and_then(|id| {
+                                                cash_bank_accs.iter().find(|a| a.id == id)
+                                            })
+                                            .map(|a| a.name.as_str())
+                                            .unwrap_or("Account...");
+                                        egui::ComboBox::from_id_salt(("bulk_rcp_acc", idx))
+                                            .width(150.0)
+                                            .selected_text(acc_lbl)
+                                            .show_ui(ui, |ui| {
+                                                for acc in &cash_bank_accs {
+                                                    ui.selectable_value(
+                                                        &mut row.bank_cash_account_id,
+                                                        Some(acc.id),
+                                                        format!("{} ({})", acc.name, acc.code),
+                                                    );
+                                                }
+                                            });
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut row.date_text)
+                                                .desired_width(92.0)
+                                                .hint_text("YYYY-MM-DD"),
+                                        );
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut row.amount_text)
+                                                .desired_width(100.0)
+                                                .hint_text("0.00"),
+                                        );
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut row.reference_no)
+                                                .desired_width(95.0)
+                                                .hint_text("UTR/Ref"),
+                                        );
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut row.narration)
+                                                .desired_width(160.0)
+                                                .hint_text("Narration"),
+                                        );
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut row.notes)
+                                                .desired_width(130.0)
+                                                .hint_text("Notes"),
+                                        );
+                                        if ui.small_button("✕").clicked() {
+                                            remove_idx = Some(idx);
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+
+                    if let Some(i) = remove_idx
+                        && state.bulk_rows.len() > 1
+                    {
+                        state.bulk_rows.remove(i);
+                    }
+
+                    let bulk_total: Decimal = state
+                        .bulk_rows
+                        .iter()
+                        .filter_map(|r| parse_amount(&r.amount_text).ok())
+                        .filter(|a| *a > Decimal::ZERO)
+                        .sum();
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("+ Add Row").clicked() {
+                            state.bulk_rows.push(BulkReceiptRow::new(today, default_acc));
+                        }
+                        if ui.button("Clear Rows").clicked() {
+                            state.clear_bulk(today, default_acc);
+                        }
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new(format!("Total: {}", format_inr(bulk_total)))
+                                .strong()
+                                .color(p.inflow),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    crate::theme::filled_button("Post All Receipts", accent_color)
+                                        .min_size(egui::vec2(140.0, 28.0)),
+                                )
+                                .clicked()
+                                || ctrl_s
+                            {
+                                match build_bulk_receipt_requests(
+                                    &state.bulk_rows,
+                                    accounts,
+                                    parties,
+                                    &cash_bank_accs,
+                                    operator_name,
+                                    workstation,
+                                ) {
+                                    Ok(reqs) => {
+                                        state.form_error = None;
+                                        action = VoucherViewAction::PostBulkVouchers(reqs);
+                                    }
+                                    Err(err) => state.form_error = Some(err),
+                                }
+                            }
+                        });
+                    });
+                } else {
 
                 // Row 1: Party, Bank/Cash, Date, Amount
                 ui.horizontal_wrapped(|ui| {
@@ -558,6 +763,7 @@ pub fn show(
                                         .min_size(egui::vec2(120.0, 28.0)),
                                 )
                                 .clicked()
+                                || ctrl_s
                             {
                                 match build_voucher_request(
                                     state,
@@ -742,6 +948,7 @@ pub fn show(
                                 ui.label(RichText::new(summary_txt).size(11.5).strong().color(col));
                             }
                         });
+                }
                 }
 
                 if let Some(ref err) = state.form_error {
@@ -1197,6 +1404,74 @@ fn build_voucher_request(
         created_by: operator_name.to_string(),
         workstation: Some(workstation.to_string()),
     })
+}
+
+fn build_bulk_receipt_requests(
+    rows: &[BulkReceiptRow],
+    accounts: &[Account],
+    parties: &[Party],
+    cash_bank_accs: &[&Account],
+    operator_name: &str,
+    workstation: &str,
+) -> Result<Vec<NewVoucherRequest>, String> {
+    let counter_account_id = find_account_id(accounts, AccountSubtype::Receivable)
+        .ok_or_else(|| "System Receivables account (1100) is missing.".to_string())?;
+    let mut out = Vec::new();
+    for (idx, row) in rows.iter().enumerate() {
+        let amt_str = row.amount_text.trim();
+        if amt_str.is_empty() && row.party_id.is_none() && row.narration.trim().is_empty() {
+            continue;
+        }
+        let row_num = idx + 1;
+        let date = NaiveDate::parse_from_str(row.date_text.trim(), "%Y-%m-%d")
+            .map_err(|_| format!("Row {row_num}: enter a valid date (YYYY-MM-DD)."))?;
+        let amount = parse_amount(amt_str)
+            .map_err(|_| format!("Row {row_num}: enter a valid receipt amount."))?;
+        if amount <= Decimal::ZERO {
+            return Err(format!("Row {row_num}: receipt amount must be greater than zero."));
+        }
+        let bank_cash_id = row
+            .bank_cash_account_id
+            .ok_or_else(|| format!("Row {row_num}: select a Bank / Cash account."))?;
+        let bank_cash_acc = cash_bank_accs
+            .iter()
+            .find(|a| a.id == bank_cash_id)
+            .copied()
+            .ok_or_else(|| format!("Row {row_num}: selected Bank / Cash account not found."))?;
+        let party_name = row
+            .party_id
+            .and_then(|id| parties.iter().find(|pt| pt.id == id))
+            .map(|pt| pt.name.clone());
+        let reference_no = {
+            let t = row.reference_no.trim();
+            if t.is_empty() { None } else { Some(t.to_string()) }
+        };
+        let narration = if row.narration.trim().is_empty() {
+            format!("Receipt — {}", party_name.as_deref().unwrap_or("General"))
+        } else {
+            row.narration.trim().to_string()
+        };
+        out.push(NewVoucherRequest {
+            voucher_date: date,
+            voucher_type: VoucherType::Receipt,
+            payment_mode: payment_mode_for_account(bank_cash_acc),
+            party_id: row.party_id,
+            party_name,
+            cash_or_bank_account_id: bank_cash_id,
+            counter_account_id,
+            amount,
+            reference_no,
+            narration,
+            notes: row.notes.trim().to_string(),
+            allocations: Vec::new(),
+            created_by: operator_name.to_string(),
+            workstation: Some(workstation.to_string()),
+        });
+    }
+    if out.is_empty() {
+        return Err("Enter at least one receipt row with an amount.".into());
+    }
+    Ok(out)
 }
 
 fn filter_vouchers<'a>(vouchers: &'a [Voucher], state: &VoucherSectionState) -> Vec<&'a Voucher> {

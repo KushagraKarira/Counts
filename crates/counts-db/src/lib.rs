@@ -45,6 +45,7 @@ pub struct MisSnapshot {
     pub to_date: NaiveDate,
     pub summary: MisSummary,
     pub batches: Vec<BatchRecord>,
+    pub fruit_stock: Vec<counts_core::FruitStockRow>,
     pub crate_movements: Vec<CrateMovement>,
     pub audit_logs: Vec<AuditLogEntry>,
 }

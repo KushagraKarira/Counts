@@ -349,6 +349,14 @@ impl CountsApp {
                 let name = format!("mis-batches-{}.csv", mis.to_date.format("%Y-%m-%d"));
                 self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
             }
+            MisAction::ExportFruitStockCsv => {
+                let Some(mis) = self.mis_snapshot.as_ref() else {
+                    return;
+                };
+                let bytes = counts_core::export_fruit_stock_csv(&mis.fruit_stock);
+                let name = format!("fruit-stock-{}.csv", mis.to_date.format("%Y-%m-%d"));
+                self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
+            }
         }
     }
 
@@ -974,6 +982,21 @@ impl CountsApp {
         if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
             self.active_tab = NavTab::Ageing;
             self.refresh_ageing();
+        }
+        if self.can_write() && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::N)) {
+            match self.active_tab {
+                NavTab::Receipts => self.receipts_state.entry_open = !self.receipts_state.entry_open,
+                NavTab::Payments => self.payments_state.entry_open = !self.payments_state.entry_open,
+                NavTab::Purchase => self.purchase_state.entry_open = !self.purchase_state.entry_open,
+                NavTab::Sale => self.sale_state.entry_open = !self.sale_state.entry_open,
+                NavTab::Journal => self.journal_state.entry_open = !self.journal_state.entry_open,
+                NavTab::Crates => self.crates_state.entry_open = !self.crates_state.entry_open,
+                _ => {}
+            }
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::R)) {
+            self.refresh_snapshot();
+            self.notify("Refreshed", false);
         }
     }
 }
