@@ -43,11 +43,12 @@ pub fn show(
                 .show(ui, |ui| {
                     ui.set_width(460.0);
                     ui.vertical(|ui| {
-                        ui.label(crate::theme::bold_text("Counts", 28.0, p.accent));
-                        ui.label(
-                            RichText::new("Wholesale Fruit Accounting for JJ Fruits")
-                                .size(13.0)
-                                .color(p.text_muted),
+                        crate::theme::brand_header(
+                            ui,
+                            38.0,
+                            26.0,
+                            "Wholesale Fruit Accounting for JJ Fruits",
+                            p,
                         );
                         ui.add_space(16.0);
                         ui.separator();

@@ -80,6 +80,26 @@ impl UserRole {
         }
     }
 
+    /// Role name shown in the UI — hides the internal privileged role.
+    pub fn visible_str(&self) -> &'static str {
+        match self {
+            Self::Emp => "emp",
+            Self::Accountant => "accountant",
+            Self::Admin | Self::Root => "admin",
+        }
+    }
+
+    /// Role dropdown label shown in the UI — hides the internal privileged role.
+    pub fn visible_label(&self) -> &'static str {
+        match self {
+            Self::Emp => "emp (Read Only)",
+            Self::Accountant => "accountant (Read & Write)",
+            Self::Admin | Self::Root => "admin (R/W + MIS)",
+        }
+    }
+
+    pub const VISIBLE_ALL: [UserRole; 3] = [Self::Emp, Self::Accountant, Self::Admin];
+    #[allow(dead_code)]
     pub const ALL: [UserRole; 4] = [Self::Emp, Self::Accountant, Self::Admin, Self::Root];
 }
 

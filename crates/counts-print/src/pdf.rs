@@ -730,7 +730,7 @@ pub fn render_trade_pdf(firm: &Firm, trade: &Trade, size: PageSize) -> Vec<u8> {
         8.5,
         &format!("In Words: {}", truncate(&amount_in_words_inr(totals.net_amount), 82)),
     );
-    if let Some(ref notes) = trade.notes.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(notes) = trade.notes.as_deref().filter(|s| !s.trim().is_empty()) {
         c.text(margin, y - 14.0, 8.2, &format!("Notes: {}", truncate(notes, 76)));
     }
 
@@ -1460,12 +1460,13 @@ fn truncate(s: &str, max_chars: usize) -> String {
 
 /// Assembles a minimal, standards-compliant PDF 1.4 file with Type1 Helvetica & Helvetica-Bold.
 fn build_pdf(pages: Vec<(f32, f32, String)>) -> Vec<u8> {
-    let mut objects: Vec<String> = Vec::new();
-    // 1: Catalog, 2: Pages, 3: F1 Helvetica, 4: F2 Helvetica-Bold
-    objects.push(String::new());
-    objects.push(String::new());
-    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
-    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".into());
+    let mut objects: Vec<String> = vec![
+        // 1: Catalog, 2: Pages, 3: F1 Helvetica, 4: F2 Helvetica-Bold
+        String::new(),
+        String::new(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".into(),
+    ];
 
     let mut page_ids = Vec::new();
     for (w, h, stream) in pages {

@@ -177,11 +177,11 @@ fn build_style(dark: bool) -> egui::Style {
     visuals.window_fill = p.bg_panel;
     visuals.faint_bg_color = p.bg_subtle;
     visuals.extreme_bg_color = p.bg_card;
-    visuals.override_text_color = Some(p.text_primary);
     visuals.window_corner_radius = CornerRadius::same(10);
     visuals.window_stroke = Stroke::new(1.0, p.border);
     visuals.widgets.noninteractive.bg_fill = p.bg_panel;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_primary);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
     visuals.widgets.inactive.bg_fill = if dark {
         Color32::from_rgb(36, 44, 58)
@@ -190,14 +190,21 @@ fn build_style(dark: bool) -> egui::Style {
     };
     visuals.widgets.inactive.weak_bg_fill = visuals.widgets.inactive.bg_fill;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
     visuals.widgets.hovered.bg_fill = p.bg_subtle;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text_primary);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.text_primary);
     visuals.widgets.active.corner_radius = CornerRadius::same(6);
+    visuals.widgets.open.bg_fill = p.bg_subtle;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.accent);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0, p.text_primary);
+    visuals.widgets.open.corner_radius = CornerRadius::same(6);
     visuals.selection.bg_fill = p.accent;
-    visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.selection.stroke = Stroke::new(1.0, contrast_fg(p.accent));
 
     let mut style = egui::Style {
         visuals,
@@ -269,4 +276,209 @@ pub fn filled_button(label: impl Into<String>, bg: Color32) -> egui::Button<'sta
 /// Primary filled action button with readable contrast in both Light and Dark modes.
 pub fn primary_button(label: impl Into<String>, p: Palette) -> egui::Button<'static> {
     filled_button(label, p.accent)
+}
+
+/// Subtle translucent accent surface fill with guaranteed readable contrast against `p.accent` or `p.text_primary`.
+fn accent_tint(bg_accent: Color32, dark: bool) -> Color32 {
+    let alpha = if dark { 46 } else { 28 };
+    Color32::from_rgba_unmultiplied(bg_accent.r(), bg_accent.g(), bg_accent.b(), alpha)
+}
+
+/// Renders a crisp vector Indian Rupee banknote logo (scalable at any DPI, no external image asset).
+pub fn draw_rupee_note_logo(ui: &mut egui::Ui, width: f32, height: f32, p: Palette) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+
+    let dark = p.bg_canvas.r() < 60;
+    let note_bg = if dark {
+        Color32::from_rgb(19, 148, 102)
+    } else {
+        Color32::from_rgb(15, 128, 88)
+    };
+    let note_back = if dark {
+        Color32::from_rgb(11, 92, 63)
+    } else {
+        Color32::from_rgb(9, 86, 59)
+    };
+    let border_mint = Color32::from_rgba_unmultiplied(236, 253, 245, 200);
+    let medallion_bg = Color32::from_rgba_unmultiplied(236, 253, 245, 42);
+    let ink = Color32::from_rgb(248, 253, 250);
+
+    // Subtle offset backing note to give a crisp stacked-banknote silhouette
+    let offset = (height * 0.08).clamp(2.0, 3.5);
+    let back_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + offset, rect.top()),
+        egui::pos2(rect.right(), rect.bottom() - offset),
+    );
+    let front_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), rect.top() + offset),
+        egui::pos2(rect.right() - offset, rect.bottom()),
+    );
+    let radius = CornerRadius::same((height * 0.14).round().clamp(3.0, 6.0) as u8);
+
+    painter.rect_filled(back_rect, radius, note_back);
+    painter.rect_filled(front_rect, radius, note_bg);
+
+    // Inner security border frame
+    let inset = (height * 0.11).clamp(2.5, 4.0);
+    let inner = front_rect.shrink(inset);
+    painter.rect_stroke(
+        inner,
+        CornerRadius::same(2),
+        Stroke::new(1.0, border_mint),
+        egui::StrokeKind::Inside,
+    );
+
+    // Side security dashes / dots (classic currency note detail)
+    let dot_r = (height * 0.045).clamp(1.1, 2.0);
+    painter.circle_filled(
+        egui::pos2(inner.left() + dot_r * 2.2, inner.center().y),
+        dot_r,
+        border_mint,
+    );
+    painter.circle_filled(
+        egui::pos2(inner.right() - dot_r * 2.2, inner.center().y),
+        dot_r,
+        border_mint,
+    );
+
+    // Center watermark medallion circle + crisp ₹ glyph
+    let med_r = inner.height() * 0.42;
+    painter.circle_filled(front_rect.center(), med_r, medallion_bg);
+    painter.text(
+        front_rect.center() + egui::vec2(0.0, 0.5),
+        egui::Align2::CENTER_CENTER,
+        "₹",
+        FontId::new(front_rect.height() * 0.62, FontFamily::Name(FONT_BOLD.into())),
+        ink,
+    );
+
+    response
+}
+
+/// Shared brand header showing the Rupee note logo, Counts wordmark, and subtitle.
+pub fn brand_header(
+    ui: &mut egui::Ui,
+    logo_height: f32,
+    title_size: f32,
+    subtitle: &str,
+    p: Palette,
+) {
+    let logo_width = (logo_height * 1.58).round();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        draw_rupee_note_logo(ui, logo_width, logo_height, p);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(bold_text("Counts", title_size, p.text_primary));
+            ui.label(
+                RichText::new(subtitle)
+                    .size((title_size * 0.48).clamp(11.0, 13.0))
+                    .color(p.text_muted),
+            );
+        });
+    });
+}
+
+/// Left-aligned sidebar navigation item with high-contrast active state and right-aligned shortcut hint.
+pub fn sidebar_nav_button(
+    ui: &mut egui::Ui,
+    width: f32,
+    selected: bool,
+    label: &str,
+    shortcut: Option<&str>,
+    p: Palette,
+) -> egui::Response {
+    let height = 32.0;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let painter = ui.painter_at(rect);
+    let dark = p.bg_canvas.r() < 60;
+    let radius = CornerRadius::same(7);
+
+    if selected {
+        let fill = accent_tint(p.accent, dark);
+        painter.rect_filled(rect, radius, fill);
+        // Crisp left accent indicator bar
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + 5.0),
+            egui::pos2(rect.left() + 3.0, rect.bottom() - 5.0),
+        );
+        painter.rect_filled(bar, CornerRadius::same(2), p.accent);
+    } else if response.hovered() {
+        painter.rect_filled(rect, radius, p.bg_subtle);
+    }
+
+    let text_color = if selected {
+        if dark {
+            Color32::from_rgb(147, 197, 253)
+        } else {
+            Color32::from_rgb(29, 78, 216)
+        }
+    } else {
+        p.text_primary
+    };
+    let font_family = if selected {
+        FontFamily::Name(FONT_SEMIBOLD.into())
+    } else {
+        FontFamily::Name(FONT_MEDIUM.into())
+    };
+    painter.text(
+        egui::pos2(rect.left() + 12.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::new(13.0, font_family),
+        text_color,
+    );
+
+    if let Some(key) = shortcut {
+        let hint_color = if selected {
+            text_color.gamma_multiply(0.8)
+        } else {
+            p.text_muted
+        };
+        painter.text(
+            egui::pos2(rect.right() - 10.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            key,
+            FontId::new(10.5, FontFamily::Proportional),
+            hint_color,
+        );
+    }
+
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// High-contrast selectable sub-tab pill (avoids unreadable accent-on-accent `selectable_label`).
+pub fn sub_tab_button(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: &str,
+    p: Palette,
+) -> egui::Response {
+    let bg = if selected {
+        p.accent
+    } else {
+        Color32::TRANSPARENT
+    };
+    let fg = if selected {
+        contrast_fg(p.accent)
+    } else {
+        p.text_primary
+    };
+    let font = if selected {
+        FontFamily::Name(FONT_SEMIBOLD.into())
+    } else {
+        FontFamily::Name(FONT_MEDIUM.into())
+    };
+    let btn = egui::Button::new(RichText::new(label).font(FontId::new(12.5, font)).color(fg))
+        .fill(bg)
+        .stroke(if selected {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0, Color32::TRANSPARENT)
+        })
+        .corner_radius(CornerRadius::same(6));
+    ui.add(btn)
 }

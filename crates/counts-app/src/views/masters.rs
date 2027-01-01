@@ -178,7 +178,7 @@ pub fn show(
             ui.label(RichText::new("Parties & Fruits").size(22.0).strong());
             ui.label(
                 RichText::new(
-                    "Admin & root only — add, edit, or archive customers, suppliers, transporters, expenses, and fruits",
+                    "Admin only — add, edit, or archive customers, suppliers, transporters, expenses, and fruits",
                 )
                 .size(12.0)
                 .color(p.text_muted),

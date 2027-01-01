@@ -56,7 +56,7 @@ pub fn show(
             ui.label(RichText::new("Reports & Day Summary").size(22.0).strong());
             ui.label(
                 RichText::new(format!(
-                    "All purchases & sales for {}  •  Admin & root only",
+                    "All purchases & sales for {}  •  Admin only",
                     date.format("%d %b %Y")
                 ))
                 .size(12.0)
@@ -192,12 +192,7 @@ pub fn show(
             (ReportsSubTab::CashAndBardana, "Cash & Crates Recap".into()),
         ] {
             let selected = state.active_sub_tab == tab;
-            let txt = if selected {
-                RichText::new(label).strong().color(p.accent)
-            } else {
-                RichText::new(label)
-            };
-            if ui.selectable_label(selected, txt).clicked() {
+            if crate::theme::sub_tab_button(ui, selected, &label, p).clicked() {
                 state.active_sub_tab = tab;
             }
         }

@@ -1663,7 +1663,7 @@ impl PostgresStore {
             )));
         }
         let dname = if display_name.trim().is_empty() {
-            "Root Administrator".to_string()
+            "Administrator".to_string()
         } else {
             display_name.trim().to_string()
         };
@@ -1873,7 +1873,7 @@ impl PostgresStore {
             .await?;
             if root_count <= 1 {
                 return Err(DbError::Auth(
-                    "Cannot deactivate or demote the last active root user.".into(),
+                    "Cannot deactivate or demote the last active administrator account.".into(),
                 ));
             }
         }

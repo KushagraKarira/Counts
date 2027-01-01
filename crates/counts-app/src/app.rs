@@ -1,5 +1,7 @@
 use crate::backend::DataBackend;
-use crate::theme::{Palette, apply_theme, bold_text, install_fonts, os_theme_label};
+use crate::theme::{
+    Palette, apply_theme, brand_header, install_fonts, os_theme_label, sidebar_nav_button,
+};
 use crate::updater::{
     AUTHOR_URL, CURRENT_VERSION, UpdateEvent, Updater, UpdaterState, open_url,
     restart_application,
@@ -181,9 +183,9 @@ impl CountsApp {
         });
 
         thread::spawn(move || {
-            let result = DataBackend::connect_postgres(&url).and_then(|backend| {
+            let result = DataBackend::connect_postgres(&url).map(|backend| {
                 let needs_bootstrap = !backend.has_any_users().unwrap_or(true);
-                Ok((backend, needs_bootstrap))
+                (backend, needs_bootstrap)
             });
             let _ = tx.send(result);
             ctx.request_repaint();
@@ -217,7 +219,7 @@ impl CountsApp {
                 self.login_state.clear_secrets();
                 self.connect_state.status_error = None;
                 if needs_bootstrap {
-                    self.notify("Connected — create the first `root` account.", false);
+                    self.notify("Connected — create the initial admin account.", false);
                 } else {
                     self.notify("Connected to PostgreSQL — please sign in.", false);
                 }
@@ -285,7 +287,7 @@ impl CountsApp {
             true
         } else {
             self.notify(
-                "Permission denied: only `admin` and `root` can edit parties or fruits.",
+                "Permission denied: only admin accounts can edit parties or fruits.",
                 true,
             );
             false
@@ -296,7 +298,7 @@ impl CountsApp {
         if self.is_root() {
             true
         } else {
-            self.notify("Permission denied: only `root` can perform this action.", true);
+            self.notify("Permission denied: restricted system setting.", true);
             false
         }
     }
@@ -842,7 +844,7 @@ impl CountsApp {
                         self.active_tab = NavTab::Receipts;
                         self.refresh_snapshot();
                         self.notify(
-                            format!("Created root account '{}' & signed in.", user.username),
+                            format!("Created account '{}' & signed in.", user.username),
                             false,
                         );
                     }
@@ -863,7 +865,11 @@ impl CountsApp {
                         self.active_tab = NavTab::Receipts;
                         self.refresh_snapshot();
                         self.notify(
-                            format!("Signed in as {} ({})", user.username, user.role.as_str()),
+                            format!(
+                                "Signed in as {} ({})",
+                                user.username,
+                                user.role.visible_str()
+                            ),
                             false,
                         );
                     }
@@ -947,7 +953,7 @@ impl CountsApp {
                             self.staff_state.clear_add_form();
                             self.refresh_users();
                             self.notify(
-                                format!("Created user '{}' ({})", u.username, u.role.as_str()),
+                                format!("Created user '{}' ({})", u.username, u.role.visible_str()),
                                 false,
                             );
                         }
@@ -997,12 +1003,18 @@ impl CountsApp {
                     return;
                 }
                 if let Some(ref mut backend) = self.backend {
+                    let cleared = new_password.is_empty();
                     match backend.reset_user_password(user_id, &new_password, &actor, Some(&ws)) {
                         Ok(()) => {
                             self.refresh_users();
-                            self.notify("Password reset successfully", false);
+                            let msg = if cleared {
+                                "Password cleared (no password required)"
+                            } else {
+                                "Password updated successfully"
+                            };
+                            self.notify(msg, false);
                         }
-                        Err(e) => self.notify(format!("Reset failed: {e}"), true),
+                        Err(e) => self.notify(format!("Update failed: {e}"), true),
                     }
                 }
             }
@@ -1645,7 +1657,7 @@ impl eframe::App for CountsApp {
         let is_root = self.is_root();
         let actor_name = self.current_actor();
         let user_role = self.current_role().unwrap_or(UserRole::Emp);
-        let current_user_label = format!("{} ({})", actor_name, user_role.as_str());
+        let current_user_label = format!("{} ({})", actor_name, user_role.visible_str());
 
         // Guard against stale tab if user switched role
         if (self.active_tab == NavTab::Mis && !can_view_mis)
@@ -1661,54 +1673,42 @@ impl eframe::App for CountsApp {
         // Sidebar navigation
         egui::Panel::left("counts_nav")
             .resizable(false)
-            .exact_size(220.0)
+            .exact_size(228.0)
             .show(ui, |ui| {
                 ui.add_space(10.0);
-                ui.label(bold_text("Counts", 22.0, p.accent));
-                ui.label(
-                    RichText::new("JJ Fruits  •  Wholesale")
-                        .size(11.5)
-                        .color(p.text_muted),
-                );
-                ui.add_space(14.0);
+                brand_header(ui, 30.0, 20.0, "JJ Fruits  •  Wholesale", p);
+                ui.add_space(12.0);
                 ui.separator();
                 ui.add_space(8.0);
 
-                let mut items: Vec<(NavTab, &str)> = vec![
-                    (NavTab::Receipts, "Receipts (F1)"),
-                    (NavTab::Payments, "Payments (F2)"),
-                    (NavTab::Purchase, "Purchase (F3)"),
-                    (NavTab::Sale, "Sale (F4)"),
-                    (NavTab::Journal, "Journal (F5)"),
-                    (NavTab::Ledger, "Ledger (F6)"),
-                    (NavTab::Crates, "Crates & Boxes (F7)"),
+                let mut items: Vec<(NavTab, &str, Option<&str>)> = vec![
+                    (NavTab::Receipts, "Receipts", Some("F1")),
+                    (NavTab::Payments, "Payments", Some("F2")),
+                    (NavTab::Purchase, "Purchase", Some("F3")),
+                    (NavTab::Sale, "Sale", Some("F4")),
+                    (NavTab::Journal, "Journal", Some("F5")),
+                    (NavTab::Ledger, "Ledger", Some("F6")),
+                    (NavTab::Crates, "Crates & Boxes", Some("F7")),
                 ];
                 if can_view_mis {
-                    items.push((NavTab::Mis, "MIS Dashboard (F8)"));
+                    items.push((NavTab::Mis, "MIS Dashboard", Some("F8")));
                 }
                 if can_manage_staff {
-                    items.push((NavTab::Staff, "Staff & Roles (F9)"));
+                    items.push((NavTab::Staff, "Staff & Roles", Some("F9")));
                 }
                 if can_view_reports {
-                    items.push((NavTab::Reports, "Reports & Day (F10)"));
+                    items.push((NavTab::Reports, "Reports & Day", Some("F10")));
                 }
                 if can_manage_masters {
-                    items.push((NavTab::Masters, "Parties & Fruits (F11)"));
+                    items.push((NavTab::Masters, "Parties & Fruits", Some("F11")));
                 }
-                items.push((NavTab::Settings, "Settings & Updates"));
+                items.push((NavTab::Settings, "Settings & Updates", None));
 
+                ui.spacing_mut().item_spacing.y = 3.0;
                 let btn_w = ui.available_width();
-                for (tab, label) in items {
+                for (tab, label, shortcut) in items {
                     let selected = self.active_tab == tab;
-                    let text = if selected {
-                        RichText::new(label).strong().color(p.accent)
-                    } else {
-                        RichText::new(label)
-                    };
-                    if ui
-                        .add_sized([btn_w, 30.0], egui::Button::selectable(selected, text))
-                        .clicked()
-                    {
+                    if sidebar_nav_button(ui, btn_w, selected, label, shortcut, p).clicked() {
                         self.active_tab = tab;
                         match tab {
                             NavTab::Receipts => self.refresh_receipts(),
@@ -1749,13 +1749,12 @@ impl eframe::App for CountsApp {
                             .color(p.text_muted),
                     );
                     let role_color = match user_role {
-                        UserRole::Root => p.udhaar,
-                        UserRole::Admin => p.inflow,
+                        UserRole::Admin | UserRole::Root => p.inflow,
                         UserRole::Accountant => p.accent,
                         UserRole::Emp => p.text_muted,
                     };
                     ui.label(
-                        RichText::new(format!("{}  [{}]", actor_name, user_role.as_str()))
+                        RichText::new(format!("{}  [{}]", actor_name, user_role.visible_str()))
                             .size(11.5)
                             .strong()
                             .color(role_color),

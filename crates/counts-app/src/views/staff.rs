@@ -81,9 +81,9 @@ pub fn show(
         ui.vertical(|ui| {
             ui.label(RichText::new("Staff & Roles").size(22.0).strong());
             let scope_note = if actor_role == UserRole::Root {
-                "root can manage all roles (emp, accountant, admin, root)."
+                "Manage emp, accountant, and admin accounts."
             } else {
-                "admin can manage emp and accountant accounts only."
+                "Manage emp and accountant accounts."
             };
             ui.label(RichText::new(scope_note).size(12.0).color(p.text_muted));
         });
@@ -103,7 +103,7 @@ pub fn show(
 
     ui.add_space(10.0);
 
-    // Role legend card
+    // Role legend card (only visible roles: emp, accountant, admin)
     egui::Frame::new()
         .fill(p.bg_card)
         .stroke(egui::Stroke::new(1.0, p.border))
@@ -113,8 +113,7 @@ pub fn show(
             ui.horizontal_wrapped(|ui| {
                 role_pill(ui, "emp", "Read-only", p.text_muted);
                 role_pill(ui, "accountant", "Read & Write", p.accent);
-                role_pill(ui, "admin", "R/W + MIS + Staff (emp/acct)", p.inflow);
-                role_pill(ui, "root", "Full control + DB pointer + Settings", p.udhaar);
+                role_pill(ui, "admin", "R/W + MIS + Reports + Masters + Staff", p.inflow);
             });
         });
 
@@ -150,11 +149,15 @@ pub fn show(
 
                         ui.label("Role");
                         egui::ComboBox::from_id_salt("new_user_role_sel")
-                            .selected_text(state.new_role.label())
+                            .selected_text(state.new_role.visible_label())
                             .show_ui(ui, |ui| {
-                                for r in UserRole::ALL {
+                                for r in UserRole::VISIBLE_ALL {
                                     if actor_role.can_manage_role(r) {
-                                        ui.selectable_value(&mut state.new_role, r, r.label());
+                                        ui.selectable_value(
+                                            &mut state.new_role,
+                                            r,
+                                            r.visible_label(),
+                                        );
                                     }
                                 }
                             });
@@ -163,7 +166,7 @@ pub fn show(
                             egui::TextEdit::singleline(&mut state.new_password)
                                 .password(true)
                                 .desired_width(190.0)
-                                .hint_text("Min 4 characters"),
+                                .hint_text("Optional (or min 4 chars)"),
                         );
                         ui.end_row();
                     });
@@ -184,9 +187,9 @@ pub fn show(
                         {
                             state.form_error =
                                 Some("Username and display name are required.".into());
-                        } else if state.new_password.len() < 4 {
+                        } else if !state.new_password.is_empty() && state.new_password.len() < 4 {
                             state.form_error =
-                                Some("Password must be at least 4 characters.".into());
+                                Some("Password must be empty or at least 4 characters.".into());
                         } else if !actor_role.can_manage_role(state.new_role) {
                             state.form_error = Some("You cannot assign that role.".into());
                         } else {
@@ -207,7 +210,7 @@ pub fn show(
         ui.add_space(10.0);
     }
 
-    // Users table
+    // Users table — only displays emp, accountant, and admin accounts.
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -221,16 +224,19 @@ pub fn show(
                     }
                     ui.end_row();
 
-                    for u in users {
+                    for u in users.iter().filter(|u| u.role != UserRole::Root) {
                         let role_color = match u.role {
-                            UserRole::Root => p.udhaar,
-                            UserRole::Admin => p.inflow,
+                            UserRole::Admin | UserRole::Root => p.inflow,
                             UserRole::Accountant => p.accent,
                             UserRole::Emp => p.text_muted,
                         };
                         ui.label(RichText::new(&u.username).strong());
                         ui.label(&u.display_name);
-                        ui.label(RichText::new(u.role.as_str()).strong().color(role_color));
+                        ui.label(
+                            RichText::new(u.role.visible_str())
+                                .strong()
+                                .color(role_color),
+                        );
                         ui.label(
                             RichText::new(if u.is_active { "Active" } else { "Disabled" }).color(
                                 if u.is_active { p.inflow } else { p.outflow },
@@ -251,13 +257,13 @@ pub fn show(
                                     state.edit_role = u.role;
                                     state.edit_active = u.is_active;
                                 }
-                                if ui.small_button("Reset Password").clicked() {
+                                if ui.small_button("Password").clicked() {
                                     state.reset_target = Some(u.clone());
                                     state.reset_password.clear();
                                 }
                             } else {
                                 ui.label(
-                                    RichText::new("Locked (root only)")
+                                    RichText::new("Restricted")
                                         .size(11.0)
                                         .color(p.text_muted),
                                 );
@@ -287,11 +293,15 @@ pub fn show(
 
                         ui.label("Role");
                         egui::ComboBox::from_id_salt("edit_user_role_sel")
-                            .selected_text(state.edit_role.label())
+                            .selected_text(state.edit_role.visible_label())
                             .show_ui(ui, |ui| {
-                                for r in UserRole::ALL {
+                                for r in UserRole::VISIBLE_ALL {
                                     if actor_role.can_manage_role(r) {
-                                        ui.selectable_value(&mut state.edit_role, r, r.label());
+                                        ui.selectable_value(
+                                            &mut state.edit_role,
+                                            r,
+                                            r.visible_label(),
+                                        );
                                     }
                                 }
                             });
@@ -322,30 +332,44 @@ pub fn show(
             });
     }
 
-    // Reset password modal
+    // Set / clear password modal
     if let Some(target) = state.reset_target.clone() {
-        egui::Window::new(format!("Reset Password for '{}'", target.username))
+        egui::Window::new(format!("Set Password for '{}'", target.username))
             .collapsible(false)
             .resizable(false)
             .show(ui.ctx(), |ui| {
-                ui.label("Enter new password (min 4 characters):");
+                ui.label("New password (min 4 characters), or leave blank for no password:");
                 ui.add(
                     egui::TextEdit::singleline(&mut state.reset_password)
                         .password(true)
-                        .desired_width(240.0),
+                        .desired_width(240.0)
+                        .hint_text("Optional (leave blank to clear)"),
                 );
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
+                    let valid = state.reset_password.is_empty() || state.reset_password.len() >= 4;
+                    let save_label = if state.reset_password.is_empty() {
+                        "Clear Password"
+                    } else {
+                        "Save Password"
+                    };
                     if ui
-                        .add_enabled(
-                            state.reset_password.len() >= 4,
-                            crate::theme::primary_button("Set New Password", p),
-                        )
+                        .add_enabled(valid, crate::theme::primary_button(save_label, p))
                         .clicked()
                     {
                         action = StaffAction::ResetPassword {
                             user_id: target.id,
                             new_password: state.reset_password.clone(),
+                        };
+                        state.reset_target = None;
+                        state.reset_password.clear();
+                    }
+                    if !state.reset_password.is_empty()
+                        && ui.button("Remove Password").clicked()
+                    {
+                        action = StaffAction::ResetPassword {
+                            user_id: target.id,
+                            new_password: String::new(),
                         };
                         state.reset_target = None;
                         state.reset_password.clear();

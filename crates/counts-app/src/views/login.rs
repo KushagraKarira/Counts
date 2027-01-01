@@ -53,25 +53,21 @@ pub fn show(
                 .show(ui, |ui| {
                     ui.set_width(460.0);
                     ui.vertical(|ui| {
-                        ui.label(crate::theme::bold_text("Counts", 28.0, p.accent));
-                        ui.label(
-                            RichText::new(format!("JJ Fruits  •  {backend_label}"))
-                                .size(12.5)
-                                .color(p.text_muted),
-                        );
+                        let subtitle = format!("JJ Fruits  •  {backend_label}");
+                        crate::theme::brand_header(ui, 38.0, 26.0, &subtitle, p);
                         ui.add_space(14.0);
                         ui.separator();
                         ui.add_space(12.0);
 
                         if needs_root_bootstrap {
                             ui.label(crate::theme::semibold_text(
-                                "First-Run Setup: Create Root Account",
+                                "First-Run Setup: Create Admin Account",
                                 15.0,
                                 p.text_primary,
                             ));
                             ui.label(
                                 RichText::new(
-                                    "No users exist in this database yet. Create the `root` owner account (no default password is used).",
+                                    "No users exist in this database yet. Create the initial account to get started (password is optional).",
                                 )
                                 .size(12.0)
                                 .color(p.text_muted),
@@ -80,40 +76,56 @@ pub fn show(
 
                             let mut submitted = false;
                             let input_w = 296.0;
-                            egui::Grid::new("bootstrap_root_grid")
+                            egui::Grid::new("bootstrap_admin_grid")
                                 .num_columns(2)
                                 .spacing([14.0, 10.0])
                                 .show(ui, |ui| {
                                     ui.label("Username");
-                                    ui.add(
+                                    let u_resp = ui.add(
                                         egui::TextEdit::singleline(&mut state.username)
                                             .desired_width(input_w)
-                                            .hint_text("root"),
+                                            .hint_text("admin"),
                                     );
+                                    if u_resp.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    {
+                                        submitted = true;
+                                    }
                                     ui.end_row();
 
                                     ui.label("Display Name");
-                                    ui.add(
+                                    let d_resp = ui.add(
                                         egui::TextEdit::singleline(&mut state.display_name)
                                             .desired_width(input_w)
                                             .hint_text("Owner / JJ Fruits"),
                                     );
+                                    if d_resp.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    {
+                                        submitted = true;
+                                    }
                                     ui.end_row();
 
                                     ui.label("Password");
-                                    ui.add(
+                                    let p_resp = ui.add(
                                         egui::TextEdit::singleline(&mut state.password)
                                             .password(true)
                                             .desired_width(input_w)
-                                            .hint_text("Min 4 characters"),
+                                            .hint_text("Optional (or min 4 chars)"),
                                     );
+                                    if p_resp.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    {
+                                        submitted = true;
+                                    }
                                     ui.end_row();
 
                                     ui.label("Confirm Password");
                                     let resp = ui.add(
                                         egui::TextEdit::singleline(&mut state.confirm_password)
                                             .password(true)
-                                            .desired_width(input_w),
+                                            .desired_width(input_w)
+                                            .hint_text("Leave blank if no password"),
                                     );
                                     if resp.lost_focus()
                                         && ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -132,16 +144,17 @@ pub fn show(
                             if ui
                                 .add_sized(
                                     [ui.available_width(), 36.0],
-                                    crate::theme::primary_button("Create Root & Sign In", p),
+                                    crate::theme::primary_button("Create Account & Sign In", p),
                                 )
                                 .clicked()
                                 || submitted
                             {
                                 if state.username.trim().is_empty() {
-                                    state.error = Some("Enter a root username.".into());
-                                } else if state.password.len() < 4 {
-                                    state.error =
-                                        Some("Password must be at least 4 characters.".into());
+                                    state.error = Some("Enter a username.".into());
+                                } else if !state.password.is_empty() && state.password.len() < 4 {
+                                    state.error = Some(
+                                        "Password must be empty or at least 4 characters.".into(),
+                                    );
                                 } else if state.password != state.confirm_password {
                                     state.error = Some("Passwords do not match.".into());
                                 } else {
@@ -161,7 +174,7 @@ pub fn show(
                             ));
                             ui.label(
                                 RichText::new(
-                                    "Sign in with your assigned JJ Fruits account to continue.",
+                                    "Sign in with your assigned JJ Fruits account (leave password blank if none).",
                                 )
                                 .size(12.0)
                                 .color(p.text_muted),
@@ -215,18 +228,22 @@ fn sign_in_form(
         .spacing([14.0, 10.0])
         .show(ui, |ui| {
             ui.label("Username");
-            ui.add(
+            let user_resp = ui.add(
                 egui::TextEdit::singleline(&mut state.username)
                     .desired_width(input_w)
-                    .hint_text("e.g. root, admin, rajesh"),
+                    .hint_text("e.g. admin, rajesh"),
             );
+            if user_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                submitted = true;
+            }
             ui.end_row();
 
             ui.label("Password");
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut state.password)
                     .password(true)
-                    .desired_width(input_w),
+                    .desired_width(input_w)
+                    .hint_text("Optional (leave blank if none)"),
             );
             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 submitted = true;
@@ -248,8 +265,8 @@ fn sign_in_form(
         .clicked()
         || submitted
     {
-        if state.username.trim().is_empty() || state.password.is_empty() {
-            state.error = Some("Enter both username and password.".into());
+        if state.username.trim().is_empty() {
+            state.error = Some("Enter your username.".into());
         } else {
             state.error = None;
             return Some(LoginAction::SignIn {

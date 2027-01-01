@@ -172,7 +172,7 @@ pub fn show(
                 ui.label(RichText::new("Ledger").size(22.0).strong());
                 if !can_manage_masters {
                     ui.label(
-                        RichText::new("  •  View / Export (party edits: admin & root)")
+                        RichText::new("  •  View / Export (party edits: admin only)")
                             .size(11.5)
                             .color(p.text_muted),
                     );

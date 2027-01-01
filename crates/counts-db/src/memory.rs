@@ -794,8 +794,7 @@ impl MemoryStore {
                 p.clone()
             }
         };
-        self.parties
-            .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        self.parties.sort_by_key(|a| a.name.to_lowercase());
         Ok(party)
     }
 
@@ -1090,8 +1089,7 @@ impl MemoryStore {
             is_active: true,
         };
         self.crate_types.push(ct.clone());
-        self.crate_types
-            .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        self.crate_types.sort_by_key(|a| a.name.to_lowercase());
         Ok(ct)
     }
 
@@ -1253,7 +1251,7 @@ impl MemoryStore {
             )));
         }
         let dname = if display_name.trim().is_empty() {
-            "Root Administrator".to_string()
+            "Administrator".to_string()
         } else {
             display_name.trim().to_string()
         };
@@ -1298,7 +1296,7 @@ impl MemoryStore {
         if !user.is_active {
             return Err(DbError::Auth("This user account is deactivated.".into()));
         }
-        if hash.is_empty() || !verify_password(password, hash) {
+        if !verify_password(password, hash) {
             return Err(DbError::Auth("Invalid username or password.".into()));
         }
         user.last_login_at = Some(Utc::now());
@@ -1425,7 +1423,7 @@ impl MemoryStore {
                 .count();
             if root_count <= 1 {
                 return Err(DbError::Auth(
-                    "Cannot deactivate or demote the last active root user.".into(),
+                    "Cannot deactivate or demote the last active administrator account.".into(),
                 ));
             }
         }

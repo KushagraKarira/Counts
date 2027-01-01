@@ -66,7 +66,7 @@ pub fn show(
                 ui.set_width(ui.available_width());
                 ui.label(
                     RichText::new(
-                        "Locked — only `root` can change the database pointer, software settings, default tax/commission parameters, or install updates.",
+                        "Locked — contact the system administrator to change the database pointer, software settings, default tax/commission parameters, or install updates.",
                     )
                     .color(p.warning_fg)
                     .size(12.0),
