@@ -289,7 +289,7 @@ async fn ensure_default_firm_and_accounts(pool: &PgPool) -> Result<Uuid, DbError
             let id = Uuid::new_v4();
             sqlx::query(
                 r#"INSERT INTO firms (id, name, mandi_name)
-                   VALUES ($1, 'JJ Fruits', 'Wholesale Fruit Mandi')"#,
+                   VALUES ($1, 'My Mandi Firm', 'Wholesale Fruit Mandi')"#,
             )
             .bind(id)
             .execute(pool)

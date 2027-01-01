@@ -236,7 +236,7 @@ pub fn show(
             &mut cols[0],
             "Total Receivables (Dr)",
             &format_inr(total_receivable),
-            "Parties owe JJ Fruits",
+            "Parties owe the firm",
             p.udhaar,
             p,
         );
@@ -244,7 +244,7 @@ pub fn show(
             &mut cols[1],
             "Total Payables (Cr)",
             &format_inr(total_payable),
-            "JJ Fruits owes parties",
+            "Firm owes parties",
             p.inflow,
             p,
         );

@@ -51,8 +51,8 @@ impl MemoryStore {
         let firm_id = Uuid::new_v4();
         let firm = Firm {
             id: firm_id,
-            name: "JJ Fruits".to_string(),
-            legal_name: Some("JJ Fruits Wholesale".to_string()),
+            name: "Sample Mandi Firm".to_string(),
+            legal_name: Some("Sample Mandi Wholesale".to_string()),
             mandi_name: Some("Wholesale Fruit Mandi".to_string()),
             address: None,
             city: None,

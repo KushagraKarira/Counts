@@ -7,7 +7,7 @@ fn main() {
             res.set("ProductName", "Counts");
             res.set(
                 "FileDescription",
-                "Counts — JJ Fruits Wholesale Accounting",
+                "Counts — Mandi Wholesale Accounting",
             );
             res.set("CompanyName", "Kushagra Karira (kushagrakarira.com)");
             res.set("LegalCopyright", "Copyright (C) Kushagra Karira (GPL-3.0)");

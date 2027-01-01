@@ -17,7 +17,7 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Counts — JJ Fruits")
+            .with_title("Counts — Mandi Accounting")
             .with_app_id("in.counts.Counts")
             .with_icon(build_rupee_note_icon())
             .with_inner_size(egui::vec2(1280.0, 800.0))

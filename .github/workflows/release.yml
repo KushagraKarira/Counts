@@ -244,7 +244,7 @@ jobs:
           printf '%s\n' \
             '[Desktop Entry]' \
             'Name=Counts' \
-            'Comment=JJ Fruits Wholesale Accounting' \
+            'Comment=Mandi Wholesale Accounting' \
             'Exec=%HOME%/.local/share/counts/counts' \
             'Icon=%HOME%/.local/share/counts/counts.png' \
             'Terminal=false' \

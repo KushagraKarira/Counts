@@ -159,7 +159,7 @@ pub fn render_trade_pdf(firm: &Firm, trade: &Trade, size: PageSize) -> Vec<u8> {
         margin,
         margin + 6.0,
         7.3,
-        "Counts by Kushagra Karira (kushagrakarira.com) for JJ Fruits",
+        "Counts by Kushagra Karira (kushagrakarira.com)",
     );
 
     build_pdf(vec![c.finish()])
@@ -315,7 +315,7 @@ pub fn render_credit_note_pdf(firm: &Firm, note: &CreditNote, size: PageSize) ->
         margin + 6.0,
         7.5,
         &format!(
-            "Counts by Kushagra Karira (kushagrakarira.com) for JJ Fruits  |  Op: {}  |  Station: {}",
+            "Counts by Kushagra Karira (kushagrakarira.com)  |  Op: {}  |  Station: {}",
             note.created_by,
             note.workstation.as_deref().unwrap_or("-")
         ),
@@ -478,7 +478,7 @@ pub fn render_dispatch_pdf(firm: &Firm, d: &Dispatch, size: PageSize) -> Vec<u8>
         margin + 6.0,
         7.5,
         &format!(
-            "Counts by Kushagra Karira (kushagrakarira.com) for JJ Fruits  |  Op: {}  |  Station: {}",
+            "Counts by Kushagra Karira (kushagrakarira.com)  |  Op: {}  |  Station: {}",
             d.created_by,
             d.workstation.as_deref().unwrap_or("-")
         ),

@@ -65,7 +65,7 @@
         };
         let firm = Firm {
             id: Uuid::new_v4(),
-            name: "JJ Fruits".into(),
+            name: "Sample Mandi Firm".into(),
             legal_name: None,
             mandi_name: Some("Wholesale Fruit Mandi".into()),
             address: None,
@@ -168,7 +168,7 @@
         use counts_core::{Trade, TradeCharge, TradeLine};
         let firm = Firm {
             id: Uuid::new_v4(),
-            name: "JJ Fruits".into(),
+            name: "Sample Mandi Firm".into(),
             legal_name: None,
             mandi_name: Some("Wholesale Fruit Mandi".into()),
             address: None,
@@ -235,7 +235,7 @@
         use counts_core::PartyType;
         let firm = Firm {
             id: Uuid::new_v4(),
-            name: "JJ Fruits".into(),
+            name: "Sample Mandi Firm".into(),
             legal_name: None,
             mandi_name: Some("Wholesale Fruit Mandi".into()),
             address: None,
@@ -284,7 +284,7 @@
         let d = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
         let firm = Firm {
             id: Uuid::new_v4(),
-            name: "JJ Fruits".into(),
+            name: "Sample Mandi Firm".into(),
             legal_name: None,
             mandi_name: Some("Wholesale Fruit Mandi".into()),
             address: None,
@@ -333,7 +333,7 @@
         let d = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
         let firm = Firm {
             id: Uuid::new_v4(),
-            name: "JJ Fruits".into(),
+            name: "Sample Mandi Firm".into(),
             legal_name: None,
             mandi_name: Some("Wholesale Fruit Mandi".into()),
             address: None,
@@ -392,7 +392,7 @@
     fn renders_ageing_and_financial_pdfs() {
         let firm = Firm {
             id: Uuid::new_v4(),
-            name: "JJ Fruits".into(),
+            name: "Sample Mandi Firm".into(),
             legal_name: None,
             mandi_name: Some("Wholesale Mandi".into()),
             address: None,
@@ -425,7 +425,7 @@
     fn renders_credit_note_pdf() {
         let firm = Firm {
             id: Uuid::new_v4(),
-            name: "JJ Fruits".into(),
+            name: "Sample Mandi Firm".into(),
             legal_name: None,
             mandi_name: Some("Wholesale Mandi".into()),
             address: None,

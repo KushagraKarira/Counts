@@ -53,7 +53,7 @@ pub fn show(
                 .show(ui, |ui| {
                     ui.set_width(460.0);
                     ui.vertical(|ui| {
-                        let subtitle = format!("JJ Fruits  •  {backend_label}");
+                        let subtitle = format!("Mandi Wholesale Accounting  •  {backend_label}");
                         crate::theme::brand_header(ui, 38.0, 26.0, &subtitle, p);
                         ui.add_space(14.0);
                         ui.separator();
@@ -174,7 +174,7 @@ pub fn show(
                             ));
                             ui.label(
                                 RichText::new(
-                                    "Sign in with your assigned JJ Fruits account (leave password blank if none).",
+                                    "Sign in with your staff account (leave password blank if none).",
                                 )
                                 .size(12.0)
                                 .color(p.text_muted),

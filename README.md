@@ -1,6 +1,6 @@
 # Counts
 
-Native desktop accounting app for **JJ Fruits**, built in Rust (`eframe`/`egui` + **PostgreSQL**) for **GNOME Linux** and **Windows 11**.
+Native desktop accounting app for **mandi wholesale & commission agents**, built in Rust (`eframe`/`egui` + **PostgreSQL**) for **GNOME Linux** and **Windows 11**.
 
 ## Setup & Installation
 

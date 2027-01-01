@@ -156,7 +156,7 @@ pub struct PartyCrateBalance {
     pub issued_qty: i64,
     pub returned_qty: i64,
     pub lost_qty: i64,
-    /// Positive means party owes empties back to JJ Fruits; negative means excess returned.
+    /// Positive means party owes empties back to the firm; negative means excess returned.
     pub pending_qty: i64,
     pub deposit_value: Decimal,
 }

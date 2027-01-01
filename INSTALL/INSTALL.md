@@ -1,6 +1,6 @@
 # Installation & Setup Guide
 
-Complete setup instructions for **Counts** (by Kushagra Karira, [kushagrakarira.com](https://kushagrakarira.com), for **JJ Fruits**).
+Complete setup instructions for **Counts** — Mandi Wholesale Accounting (by Kushagra Karira, [kushagrakarira.com](https://kushagrakarira.com)).
 
 ---
 
@@ -33,7 +33,7 @@ Or create `~/.local/share/applications/counts.desktop` manually:
 ```ini
 [Desktop Entry]
 Name=Counts
-Comment=JJ Fruits Wholesale Accounting
+Comment=Mandi Wholesale Accounting
 Exec=/home/YOUR_USER/.local/share/counts/counts
 Icon=/home/YOUR_USER/.local/share/counts/counts.png
 Terminal=false
@@ -146,7 +146,7 @@ GRANT ALL ON SCHEMA public TO counts_user;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 ```
 
-Tables, indexes, the default **JJ Fruits** firm profile, default fruits, and the double-entry chart of accounts are created **automatically** the first time Counts connects.
+Tables, indexes, the default firm profile, default fruits, and the double-entry chart of accounts are created **automatically** the first time Counts connects.
 
 #### 3. Enable LAN Access (for Multiple Counter PCs)
 
@@ -217,7 +217,7 @@ sudo -u postgres pg_restore -d counts_mandi --clean --if-exists counts_backup_YY
 
 ---
 
-## 5. First-Run Checklist (JJ Fruits)
+## 5. First-Run Checklist
 
 1. When connecting to a fresh PostgreSQL database with no users, create your initial **Admin** account on the **First-Run Setup** screen *(login passwords are optional; if set, they are stored as Argon2id hashes)*.
 2. Open **Settings & Updates**:

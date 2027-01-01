@@ -41,9 +41,9 @@ mod tests {
 
     #[test]
     fn hashes_and_verifies_argon2id() {
-        let h = hash_password("jjfruits-2026").unwrap();
+        let h = hash_password("counts-mandi-2026").unwrap();
         assert!(h.starts_with("$argon2id$"));
-        assert!(verify_password("jjfruits-2026", &h));
+        assert!(verify_password("counts-mandi-2026", &h));
         assert!(!verify_password("wrong-pass", &h));
     }
 

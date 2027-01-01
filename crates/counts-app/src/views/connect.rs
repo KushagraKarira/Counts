@@ -47,7 +47,7 @@ pub fn show(
                             ui,
                             38.0,
                             26.0,
-                            "Wholesale Fruit Accounting for JJ Fruits",
+                            "Wholesale Mandi Accounting",
                             p,
                         );
                         ui.add_space(16.0);

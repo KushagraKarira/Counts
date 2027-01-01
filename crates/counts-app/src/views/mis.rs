@@ -382,12 +382,12 @@ pub fn show(
                                 );
                                 ui.label(RichText::new(&b.commodity_name).color(c).size(12.0));
                                 ui.label(
-                                    RichText::new(b.seller_name.as_deref().unwrap_or("JJ Fruits"))
+                                    RichText::new(b.seller_name.as_deref().unwrap_or("Self / Firm"))
                                         .color(c)
                                         .size(12.0),
                                 );
                                 ui.label(
-                                    RichText::new(b.buyer_name.as_deref().unwrap_or("JJ Fruits"))
+                                    RichText::new(b.buyer_name.as_deref().unwrap_or("Self / Firm"))
                                         .color(c)
                                         .size(12.0),
                                 );

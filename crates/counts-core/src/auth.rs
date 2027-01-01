@@ -4,7 +4,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// Exact RBAC roles for Counts (JJ Fruits).
+/// Exact RBAC roles for Counts.
 /// - `emp`: read-only access
 /// - `accountant`: read & write access across Cashbook, Billing, Party Khata, and Crates
 /// - `admin`: read & write + MIS Dashboard with full batch tracking + manage emp/accountant staff

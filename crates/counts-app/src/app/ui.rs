@@ -109,7 +109,12 @@ impl eframe::App for CountsApp {
             .exact_size(228.0)
             .show(ui, |ui| {
                 ui.add_space(10.0);
-                brand_header(ui, 30.0, 20.0, "JJ Fruits  •  Wholesale", p);
+                let firm_sub = self
+                    .snapshot
+                    .as_ref()
+                    .map(|s| format!("{}  •  Wholesale", s.firm.name))
+                    .unwrap_or_else(|| "Mandi Wholesale".into());
+                brand_header(ui, 30.0, 20.0, &firm_sub, p);
                 ui.add_space(12.0);
                 ui.separator();
                 ui.add_space(8.0);
@@ -477,7 +482,7 @@ impl eframe::App for CountsApp {
                         .snapshot
                         .as_ref()
                         .map(|s| s.firm.name.clone())
-                        .unwrap_or_else(|| "JJ Fruits".into());
+                        .unwrap_or_else(|| "Our Firm".into());
                     let rep = self.ageing_report.clone();
                     let action = views::ageing::show(
                         ui,

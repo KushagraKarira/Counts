@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   Counts -- Turnkey PostgreSQL Server Setup for Windows 11 / Windows Server
-  Made by Kushagra Karira (kushagrakarira.com) for JJ Fruits
+  Made by Kushagra Karira (kushagrakarira.com)
 
 .DESCRIPTION
   Idempotent, turnkey installer that:
@@ -644,7 +644,7 @@ if ($DownloadCounts) {
             $shortcut = $shell.CreateShortcut($shortcutPath)
             $shortcut.TargetPath = $exePath
             $shortcut.WorkingDirectory = $AppInstallDir
-            $shortcut.Description = "Counts -- JJ Fruits Wholesale Accounting"
+            $shortcut.Description = "Counts -- Mandi Wholesale Accounting"
             $shortcut.Save()
             Write-Host "    Installed Counts $($rel.tag_name) to $AppInstallDir (Desktop shortcut created)." -ForegroundColor Green
         }

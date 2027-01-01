@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Counts — Turnkey PostgreSQL Server Setup for Linux (Ubuntu / Debian)
-# Made by Kushagra Karira (kushagrakarira.com) for JJ Fruits
+# Made by Kushagra Karira (kushagrakarira.com)
 #
 # Usage:
 #   chmod +x setup-linux-postgres.sh
