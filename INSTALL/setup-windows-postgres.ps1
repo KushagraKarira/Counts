@@ -582,7 +582,7 @@ try {
         -Trigger $taskTrigger `
         -Principal $taskPrincipal `
         -Settings $taskSettings `
-        -Description "Nightly compressed PostgreSQL backup for Counts (JJ Fruits)." `
+        -Description "Nightly compressed PostgreSQL backup for Counts." `
         -Force | Out-Null
 
     # Smoke-test backup immediately

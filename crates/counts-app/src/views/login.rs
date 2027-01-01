@@ -97,7 +97,7 @@ pub fn show(
                                     let d_resp = ui.add(
                                         egui::TextEdit::singleline(&mut state.display_name)
                                             .desired_width(input_w)
-                                            .hint_text("Owner / JJ Fruits"),
+                                            .hint_text("Owner / Manager"),
                                     );
                                     if d_resp.lost_focus()
                                         && ui.input(|i| i.key_pressed(egui::Key::Enter))
