@@ -5,14 +5,16 @@ use crate::{
 };
 use chrono::{NaiveDate, Utc};
 use counts_core::{
-    Account, AccountSubtype, AccountType, AuditLogEntry, BalanceSide, BatchRecord,
-    CashbookSummary, ChargeSide, Commodity, CommodityUnit, CrateMovement, CrateMovementStatus,
-    CrateMovementType, CrateType, Firm, ManualJournalRequest, MisSummary, NewCrateMovementRequest,
-    NewTradeRequest, NewVoucherRequest, Party, PartyBalanceSummary, PartyStatement, PartyType,
-    PaymentMode, RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLedgerDetail, TradeLine,
-    TradeMode, TradeStatus, UserAccount, UserRole, Voucher, VoucherEntry, VoucherStatus,
-    VoucherType, build_balanced_entries, build_manual_journal_entries, build_party_statement,
-    build_trade_voucher, compute_party_crate_balances, signed_amount, summarize_crates,
+    Account, AccountSubtype, AccountType, AgeingReport, AuditLogEntry, BalanceSide, BatchRecord,
+    BillAllocationRecord, BillSide, CashbookSummary, ChargeSide, Commodity, CommodityUnit,
+    CrateMovement, CrateMovementStatus, CrateMovementType, CrateType, FinancialReportsBundle, Firm,
+    ManualJournalRequest, MisSummary, NewCrateMovementRequest, NewTradeRequest, NewVoucherRequest,
+    Party, PartyBalanceSummary, PartyStatement, PartyType, PaymentMode, PostedEntryLine,
+    RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLedgerDetail, TradeLine, TradeMode,
+    TradeStatus, UserAccount, UserRole, Voucher, VoucherEntry, VoucherStatus, VoucherType,
+    build_ageing_report, build_balanced_entries, build_financial_reports,
+    build_manual_journal_entries, build_party_statement, build_trade_voucher,
+    compute_party_crate_balances, signed_amount, summarize_crates, validate_bill_allocations,
 };
 use std::collections::HashMap;
 use rust_decimal::Decimal;
@@ -687,7 +689,27 @@ impl PostgresStore {
     pub async fn post_voucher(&self, req: NewVoucherRequest) -> Result<Voucher, DbError> {
         let voucher_id = Uuid::new_v4();
         let entries = build_balanced_entries(voucher_id, &req)?;
+        validate_bill_allocations(req.amount, &req.allocations)?;
         let prefix = req.voucher_type.prefix();
+
+        let alloc_side = if !req.allocations.is_empty() {
+            match req.voucher_type {
+                VoucherType::Receipt => Some(BillSide::Receivable),
+                VoucherType::Payment | VoucherType::AdvanceUdhaar => Some(BillSide::Payable),
+                _ => {
+                    return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                        "Bill allocations are only supported on Receipts and Payments.".into(),
+                    )));
+                }
+            }
+        } else {
+            None
+        };
+        if alloc_side.is_some() && req.party_id.is_none() {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "Select a party before allocating to bills.".into(),
+            )));
+        }
 
         let mut tx = self.pool.begin().await?;
 
@@ -749,6 +771,116 @@ impl PostgresStore {
             .await?;
         }
 
+        if let (Some(side), Some(party_id)) = (alloc_side, req.party_id) {
+            for alloc in &req.allocations {
+                let trow = sqlx::query(
+                    r#"SELECT trade_mode, seller_party_id, buyer_party_id, gross_amount, status
+                       FROM trades
+                       WHERE id = $1 AND firm_id = $2
+                       FOR UPDATE"#,
+                )
+                .bind(alloc.trade_id)
+                .bind(self.firm_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| DbError::NotFound("Referenced bill not found.".into()))?;
+
+                let status: String = trow.get("status");
+                if status != "posted" {
+                    return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                        "Cannot allocate payment to a voided or draft bill.".into(),
+                    )));
+                }
+                let mode = TradeMode::from_db(trow.get::<String, _>("trade_mode").as_str());
+                let seller_id: Option<Uuid> = trow.get("seller_party_id");
+                let buyer_id: Option<Uuid> = trow.get("buyer_party_id");
+                let gross: Decimal = trow.get("gross_amount");
+
+                let ch_rows = sqlx::query(
+                    "SELECT label, side, amount FROM trade_charges WHERE trade_id = $1",
+                )
+                .bind(alloc.trade_id)
+                .fetch_all(&mut *tx)
+                .await?;
+                let charges: Vec<TradeCharge> = ch_rows
+                    .into_iter()
+                    .map(|r| TradeCharge {
+                        label: r.get("label"),
+                        side: ChargeSide::from_db(r.get::<String, _>("side").as_str()),
+                        amount: r.get("amount"),
+                    })
+                    .collect();
+                let gross_line = TradeLine {
+                    commodity_name: String::new(),
+                    lot_no: None,
+                    bags_or_crates: 0,
+                    gross_weight: Decimal::ZERO,
+                    tare_weight: Decimal::ZERO,
+                    net_weight: Decimal::ZERO,
+                    rate: Decimal::ZERO,
+                    amount: gross,
+                };
+                let totals = counts_core::compute_trade_totals(mode, &[gross_line], &charges);
+
+                let bill_amt = match (mode, side) {
+                    (TradeMode::DirectSale | TradeMode::CommissionAgency, BillSide::Receivable)
+                        if buyer_id == Some(party_id) =>
+                    {
+                        totals.buyer_net
+                    }
+                    (TradeMode::DirectPurchase | TradeMode::CommissionAgency, BillSide::Payable)
+                        if seller_id == Some(party_id) =>
+                    {
+                        totals.seller_net
+                    }
+                    _ => {
+                        return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                            "Selected bill does not belong to this party / side.".into(),
+                        )));
+                    }
+                };
+
+                let already_alloc: Decimal = sqlx::query_scalar(
+                    r#"SELECT COALESCE(SUM(a.amount), 0)
+                       FROM voucher_bill_allocations a
+                       JOIN vouchers v ON v.id = a.voucher_id
+                       WHERE a.firm_id = $1 AND a.trade_id = $2 AND a.side = $3 AND v.status = 'posted'"#,
+                )
+                .bind(self.firm_id)
+                .bind(alloc.trade_id)
+                .bind(side.as_str())
+                .fetch_one(&mut *tx)
+                .await?;
+
+                let remaining = (bill_amt - already_alloc).round_dp(2);
+                let amt = alloc.amount.round_dp(2);
+                if amt > remaining {
+                    return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                        format!(
+                            "Allocation {} exceeds remaining bill balance {}.",
+                            counts_core::format_inr(amt),
+                            counts_core::format_inr(remaining.max(Decimal::ZERO))
+                        ),
+                    )));
+                }
+
+                sqlx::query(
+                    r#"INSERT INTO voucher_bill_allocations (
+                           id, firm_id, voucher_id, trade_id, party_id, side, amount
+                       ) VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(self.firm_id)
+                .bind(voucher_id)
+                .bind(alloc.trade_id)
+                .bind(party_id)
+                .bind(side.as_str())
+                .bind(amt)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+
         sqlx::query(
             r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
                VALUES ($1, 'voucher', $2, 'create', $3, $4, $5)"#,
@@ -761,6 +893,7 @@ impl PostgresStore {
             "voucher_no": format!("{prefix}-{next_no:05}"),
             "amount": req.amount.to_string(),
             "type": req.voucher_type.as_str(),
+            "allocations": req.allocations.len(),
         }))
         .execute(&mut *tx)
         .await?;
@@ -2096,6 +2229,104 @@ impl PostgresStore {
             &daybook.summary,
             &crates.movements,
             crates.summary.total_pending,
+        ))
+    }
+
+    /// Loads overdue receivable/payable ageing across all posted trade bills & bill allocations.
+    pub async fn load_ageing_report(&self, as_of_date: NaiveDate) -> Result<AgeingReport, DbError> {
+        let from_date = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap_or(as_of_date);
+        let trades = self.load_trades_range(from_date, as_of_date).await?;
+
+        let party_rows = sqlx::query(
+            r#"SELECT id, firm_id, code, name, party_type, village_or_city, phone, gstin,
+                      opening_balance, opening_side, credit_limit, notes, is_active, created_at
+               FROM parties
+               WHERE firm_id = $1
+               ORDER BY lower(name)"#,
+        )
+        .bind(self.firm_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let parties: Vec<Party> = party_rows.iter().map(party_from_row).collect();
+
+        let alloc_rows = sqlx::query(
+            r#"SELECT a.voucher_id, a.trade_id, a.party_id, a.side, a.amount
+               FROM voucher_bill_allocations a
+               JOIN vouchers v ON v.id = a.voucher_id
+               JOIN trades t ON t.id = a.trade_id
+               WHERE a.firm_id = $1
+                 AND v.status = 'posted'
+                 AND t.status = 'posted'
+                 AND v.voucher_date <= $2"#,
+        )
+        .bind(self.firm_id)
+        .bind(as_of_date)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let allocations: Vec<BillAllocationRecord> = alloc_rows
+            .into_iter()
+            .map(|r| BillAllocationRecord {
+                voucher_id: r.get("voucher_id"),
+                trade_id: r.get("trade_id"),
+                party_id: r.get("party_id"),
+                side: BillSide::from_db(r.get::<String, _>("side").as_str()),
+                amount: r.get("amount"),
+            })
+            .collect();
+
+        Ok(build_ageing_report(as_of_date, &trades, &parties, &allocations))
+    }
+
+    /// Loads Profit & Loss, Balance Sheet, Trial Balance, and Expense Breakdown for `[from_date, to_date]`.
+    pub async fn load_financial_reports(
+        &self,
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Result<FinancialReportsBundle, DbError> {
+        let accounts = self.fetch_accounts().await?;
+        let party_rows = sqlx::query(
+            r#"SELECT id, firm_id, code, name, party_type, village_or_city, phone, gstin,
+                      opening_balance, opening_side, credit_limit, notes, is_active, created_at
+               FROM parties
+               WHERE firm_id = $1
+               ORDER BY lower(name)"#,
+        )
+        .bind(self.firm_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let parties: Vec<Party> = party_rows.iter().map(party_from_row).collect();
+
+        let entry_rows = sqlx::query(
+            r#"SELECT v.voucher_date, ve.account_id, ve.party_id, ve.debit, ve.credit
+               FROM voucher_entries ve
+               JOIN vouchers v ON v.id = ve.voucher_id
+               WHERE v.firm_id = $1
+                 AND v.status = 'posted'
+                 AND v.voucher_date <= $2"#,
+        )
+        .bind(self.firm_id)
+        .bind(to_date)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let entries: Vec<PostedEntryLine> = entry_rows
+            .into_iter()
+            .map(|r| PostedEntryLine {
+                voucher_date: r.get("voucher_date"),
+                account_id: r.get("account_id"),
+                party_id: r.get("party_id"),
+                debit: r.get("debit"),
+                credit: r.get("credit"),
+            })
+            .collect();
+
+        Ok(build_financial_reports(
+            from_date,
+            to_date,
+            &accounts,
+            &parties,
+            &entries,
         ))
     }
 }

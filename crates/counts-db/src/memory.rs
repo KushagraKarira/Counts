@@ -6,27 +6,29 @@ use crate::{
 };
 use chrono::{NaiveDate, Utc};
 use counts_core::{
-    Account, AccountSubtype, AccountType, AuditLogEntry, BalanceSide, BatchRecord, ChargeSide,
-    Commodity, CommodityUnit, CrateMovement, CrateMovementStatus, CrateMovementType, CrateType,
-    Firm, ManualJournalRequest, MisSummary, NewCrateMovementRequest, NewTradeRequest,
-    NewVoucherRequest, Party, PartyBalanceSummary, PartyStatement, PartyType, PaymentMode,
+    Account, AccountSubtype, AccountType, AgeingReport, AuditLogEntry, BalanceSide, BatchRecord,
+    BillAllocationRecord, BillSide, ChargeSide, Commodity, CommodityUnit, CrateMovement,
+    CrateMovementStatus, CrateMovementType, CrateType, FinancialReportsBundle, Firm,
+    ManualJournalRequest, MisSummary, NewCrateMovementRequest, NewTradeRequest, NewVoucherRequest,
+    Party, PartyBalanceSummary, PartyStatement, PartyType, PaymentMode, PostedEntryLine,
     RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLedgerDetail, TradeLine, TradeMode,
-    TradeStatus, UserAccount, UserRole, Voucher, VoucherStatus, VoucherType,
-    build_balanced_entries, build_manual_journal_entries, build_party_statement,
-    build_trade_voucher, compute_party_crate_balances, signed_amount, summarize_crates,
+    TradeStatus, UserAccount, UserRole, Voucher, VoucherStatus, VoucherType, build_ageing_report,
+    build_balanced_entries, build_financial_reports, build_manual_journal_entries,
+    build_party_statement, build_trade_voucher, compute_party_crate_balances, signed_amount,
+    summarize_crates, validate_bill_allocations,
 };
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-/// In-memory store strictly for **Preview Mode** (when no PostgreSQL server is connected yet)
-/// and deterministic unit tests. Changes here are NOT persisted.
+/// In-memory store strictly for deterministic unit tests. Changes here are NOT persisted.
 pub struct MemoryStore {
     firm: Firm,
     accounts: Vec<Account>,
     parties: Vec<Party>,
     commodities: Vec<Commodity>,
     vouchers: Vec<Voucher>,
+    bill_allocations: Vec<BillAllocationRecord>,
     trades: Vec<Trade>,
     crate_types: Vec<CrateType>,
     crate_movements: Vec<CrateMovement>,
@@ -200,6 +202,7 @@ impl MemoryStore {
             parties: vec![p_farmer.clone(), p_buyer.clone(), p_trader.clone(), p_hamal.clone()],
             commodities: default_fruits,
             vouchers: Vec::new(),
+            bill_allocations: Vec::new(),
             trades: Vec::new(),
             crate_types: vec![ct_pl20.clone(), ct_mango.clone(), ct_grape, ct_apple.clone(), ct_gunny],
             crate_movements: Vec::new(),
@@ -277,6 +280,7 @@ impl MemoryStore {
                 reference_no: Some("PT-00112".into()),
                 narration: "Onion auction settlement (50 bags)".into(),
                 notes: "Paid in cash at counter".into(),
+                allocations: Vec::new(),
                 created_by: "Owner".into(),
                 workstation: Some("preview".into()),
             },
@@ -292,6 +296,7 @@ impl MemoryStore {
                 reference_no: Some("UTR43651209876".into()),
                 narration: "Direct tomato crate sale".into(),
                 notes: String::new(),
+                allocations: Vec::new(),
                 created_by: "Owner".into(),
                 workstation: Some("preview".into()),
             },
@@ -307,6 +312,7 @@ impl MemoryStore {
                 reference_no: Some("NEFT20261231".into()),
                 narration: "Farmer commission payout after charges".into(),
                 notes: "Settled via NEFT".into(),
+                allocations: Vec::new(),
                 created_by: "Owner".into(),
                 workstation: Some("preview".into()),
             },
@@ -322,6 +328,7 @@ impl MemoryStore {
                 reference_no: None,
                 narration: "Diesel & transport advance".into(),
                 notes: String::new(),
+                allocations: Vec::new(),
                 created_by: "Owner".into(),
                 workstation: Some("preview".into()),
             },
@@ -473,6 +480,56 @@ impl MemoryStore {
     pub fn post_voucher(&mut self, req: NewVoucherRequest) -> Result<Voucher, DbError> {
         let id = Uuid::new_v4();
         let entries = build_balanced_entries(id, &req)?;
+        validate_bill_allocations(req.amount, &req.allocations)?;
+        let alloc_side = if !req.allocations.is_empty() {
+            match req.voucher_type {
+                VoucherType::Receipt => Some(BillSide::Receivable),
+                VoucherType::Payment | VoucherType::AdvanceUdhaar => Some(BillSide::Payable),
+                _ => {
+                    return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                        "Bill allocations are only supported on Receipts and Payments.".into(),
+                    )));
+                }
+            }
+        } else {
+            None
+        };
+        if let (Some(side), Some(party_id)) = (alloc_side, req.party_id) {
+            for alloc in &req.allocations {
+                let trade = self
+                    .trades
+                    .iter()
+                    .find(|t| t.id == alloc.trade_id && t.status == TradeStatus::Posted)
+                    .ok_or_else(|| DbError::NotFound("Posted bill not found.".into()))?;
+                let ob = counts_core::trade_obligations(trade)
+                    .into_iter()
+                    .find(|(pid, s, _)| *pid == party_id && *s == side)
+                    .ok_or_else(|| {
+                        DbError::Core(counts_core::CoreError::InvalidVoucher(
+                            "Selected bill does not belong to this party / side.".into(),
+                        ))
+                    })?;
+                let already: Decimal = self
+                    .bill_allocations
+                    .iter()
+                    .filter(|a| {
+                        a.trade_id == alloc.trade_id
+                            && a.side == side
+                            && self
+                                .vouchers
+                                .iter()
+                                .any(|v| v.id == a.voucher_id && v.status == VoucherStatus::Posted)
+                    })
+                    .map(|a| a.amount)
+                    .sum();
+                if alloc.amount.round_dp(2) > (ob.2 - already).round_dp(2) {
+                    return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                        "Allocation exceeds remaining bill balance.".into(),
+                    )));
+                }
+            }
+        }
+
         let prefix = req.voucher_type.prefix().to_string();
         let next = self.seq.entry(prefix.clone()).or_insert(0);
         *next += 1;
@@ -498,6 +555,17 @@ impl MemoryStore {
             created_at: Utc::now(),
             entries,
         };
+        if let (Some(side), Some(party_id)) = (alloc_side, req.party_id) {
+            for alloc in &req.allocations {
+                self.bill_allocations.push(BillAllocationRecord {
+                    voucher_id: id,
+                    trade_id: alloc.trade_id,
+                    party_id,
+                    side,
+                    amount: alloc.amount.round_dp(2),
+                });
+            }
+        }
         self.vouchers.push(voucher.clone());
         self.record_audit(
             "voucher",
@@ -1606,6 +1674,48 @@ impl MemoryStore {
             created_at: Utc::now(),
         });
     }
+
+    pub fn load_ageing_report(&self, as_of_date: NaiveDate) -> AgeingReport {
+        let active_allocs: Vec<BillAllocationRecord> = self
+            .bill_allocations
+            .iter()
+            .filter(|a| {
+                self.vouchers.iter().any(|v| {
+                    v.id == a.voucher_id
+                        && v.status == VoucherStatus::Posted
+                        && v.voucher_date <= as_of_date
+                }) && self
+                    .trades
+                    .iter()
+                    .any(|t| t.id == a.trade_id && t.status == TradeStatus::Posted)
+            })
+            .cloned()
+            .collect();
+        build_ageing_report(as_of_date, &self.trades, &self.parties, &active_allocs)
+    }
+
+    pub fn load_financial_reports(
+        &self,
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> FinancialReportsBundle {
+        let mut lines = Vec::new();
+        for v in &self.vouchers {
+            if v.status != VoucherStatus::Posted || v.voucher_date > to_date {
+                continue;
+            }
+            for e in &v.entries {
+                lines.push(PostedEntryLine {
+                    voucher_date: v.voucher_date,
+                    account_id: e.account_id,
+                    party_id: e.party_id,
+                    debit: e.debit,
+                    credit: e.credit,
+                });
+            }
+        }
+        build_financial_reports(from_date, to_date, &self.accounts, &self.parties, &lines)
+    }
 }
 
 fn escape_json(s: &str) -> String {
@@ -1860,5 +1970,96 @@ mod tests {
             .set_commodity_active_as(dragon.id, true, "admin", None)
             .unwrap();
         assert_eq!(store.list_commodities(false).len(), initial + 1);
+    }
+
+    #[test]
+    fn ageing_allocations_and_financial_reports_roundtrip() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let mut store = MemoryStore::with_sample_data(today);
+
+        let before = store.load_ageing_report(today);
+        assert!(!before.open_bills.is_empty());
+        let first_rec = before
+            .open_bills
+            .iter()
+            .find(|b| b.side == BillSide::Receivable)
+            .unwrap()
+            .clone();
+
+        let cash = store
+            .accounts
+            .iter()
+            .find(|a| a.subtype == AccountSubtype::Cash)
+            .unwrap()
+            .id;
+        let recv = store
+            .accounts
+            .iter()
+            .find(|a| a.subtype == AccountSubtype::Receivable)
+            .unwrap()
+            .id;
+
+        // Over-allocation must fail
+        let bad = store.post_voucher(NewVoucherRequest {
+            voucher_date: today,
+            voucher_type: VoucherType::Receipt,
+            payment_mode: PaymentMode::Cash,
+            party_id: Some(first_rec.party_id),
+            party_name: Some(first_rec.party_name.clone()),
+            cash_or_bank_account_id: cash,
+            counter_account_id: recv,
+            amount: first_rec.outstanding_amount + Decimal::from(500),
+            reference_no: None,
+            narration: "Too much".into(),
+            notes: String::new(),
+            allocations: vec![counts_core::BillAllocationInput {
+                trade_id: first_rec.trade_id,
+                amount: first_rec.outstanding_amount + Decimal::from(100),
+            }],
+            created_by: "accountant".into(),
+            workstation: None,
+        });
+        assert!(bad.is_err());
+
+        // Partial allocation reduces open bill balance
+        let pay_part = Decimal::from(5000).min(first_rec.outstanding_amount);
+        let rc = store
+            .post_voucher(NewVoucherRequest {
+                voucher_date: today,
+                voucher_type: VoucherType::Receipt,
+                payment_mode: PaymentMode::Cash,
+                party_id: Some(first_rec.party_id),
+                party_name: Some(first_rec.party_name.clone()),
+                cash_or_bank_account_id: cash,
+                counter_account_id: recv,
+                amount: pay_part,
+                reference_no: None,
+                narration: "Partial bill settlement".into(),
+                notes: String::new(),
+                allocations: vec![counts_core::BillAllocationInput {
+                    trade_id: first_rec.trade_id,
+                    amount: pay_part,
+                }],
+                created_by: "accountant".into(),
+                workstation: None,
+            })
+            .unwrap();
+
+        let after_pay = store.load_ageing_report(today);
+        let expected_rec = before.summary.total_receivable - pay_part;
+        assert_eq!(after_pay.summary.total_receivable, expected_rec);
+
+        // Voiding that receipt restores full bill outstanding
+        store.void_voucher(rc.id, "Mistake").unwrap();
+        let after_void = store.load_ageing_report(today);
+        assert_eq!(after_void.summary.total_receivable, before.summary.total_receivable);
+
+        // Financial reports compile & compute cleanly
+        let fin = store.load_financial_reports(today, today);
+        assert!(fin.profit_and_loss.total_income > Decimal::ZERO);
+        assert_eq!(
+            fin.balance_sheet.total_assets,
+            fin.balance_sheet.total_liabilities_and_equity + fin.balance_sheet.difference
+        );
     }
 }

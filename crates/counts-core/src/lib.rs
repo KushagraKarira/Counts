@@ -1,12 +1,19 @@
+pub mod ageing;
 pub mod auth;
 pub mod crates;
 pub mod domain;
+pub mod financials;
 pub mod ledger;
 pub mod money;
 pub mod reports;
 pub mod trade;
 pub mod voucher;
 
+pub use ageing::{
+    AgeingBucket, AgeingReport, AgeingSummary, BillAllocationInput, BillAllocationRecord, BillSide,
+    OpenBillRow, PartyAgeingRow, build_ageing_report, fifo_allocate, trade_obligations,
+    validate_bill_allocations, whatsapp_reminder_url,
+};
 pub use auth::{AuditLogEntry, BatchRecord, MisSummary, UserAccount, UserRole};
 pub use crates::{
     CrateMovement, CrateMovementStatus, CrateMovementType, CrateOverviewSummary, CrateType,
@@ -15,6 +22,11 @@ pub use crates::{
 pub use domain::{
     Account, AccountSubtype, AccountType, BalanceSide, Commodity, CommodityUnit, Firm, Party,
     PartyType,
+};
+pub use financials::{
+    AccountBalanceRow, BalanceSheetReport, ExpenseBreakdownReport, ExpenseBreakdownRow,
+    FinancialReportsBundle, PostedEntryLine, ProfitAndLossReport, StatementLine,
+    TrialBalanceReport, build_financial_reports,
 };
 pub use ledger::{
     PartyBalanceSummary, PartyLedgerRow, PartyStatement, RawPartyEntry, TradeLedgerDetail,

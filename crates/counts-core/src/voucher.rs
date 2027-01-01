@@ -214,6 +214,8 @@ pub struct NewVoucherRequest {
     pub narration: String,
     #[serde(default)]
     pub notes: String,
+    #[serde(default)]
+    pub allocations: Vec<crate::ageing::BillAllocationInput>,
     pub created_by: String,
     pub workstation: Option<String>,
 }
@@ -416,6 +418,7 @@ mod tests {
             reference_no: None,
             narration: "Test entry".into(),
             notes: String::new(),
+            allocations: Vec::new(),
             created_by: "owner".into(),
             workstation: Some("counter-1".into()),
         }

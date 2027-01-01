@@ -1,7 +1,11 @@
 use crate::theme::Palette;
-use chrono::{Local, NaiveDate};
-use counts_core::{DaySummaryReport, DayTradeRow, Firm, TradeStatus, format_inr, format_inr_plain};
-use counts_print::{PageSize, ThermalWidth, render_day_summary_text};
+use crate::views::financials_ui;
+use chrono::{Datelike, Local, NaiveDate};
+use counts_core::{
+    DaySummaryReport, DayTradeRow, FinancialReportsBundle, Firm, TradeStatus, format_inr,
+    format_inr_plain,
+};
+use counts_print::{FinancialPdfKind, PageSize, ThermalWidth, render_day_summary_text};
 use eframe::egui::{self, RichText};
 use rust_decimal::Decimal;
 
@@ -10,13 +14,31 @@ pub enum ReportsSubTab {
     PurchaseAndSale,
     ByCommodity,
     CashAndBardana,
+    ProfitAndLoss,
+    BalanceSheet,
+    TrialBalance,
+    Expenses,
+}
+
+impl ReportsSubTab {
+    pub fn financial_kind(self) -> Option<FinancialPdfKind> {
+        match self {
+            Self::ProfitAndLoss => Some(FinancialPdfKind::ProfitAndLoss),
+            Self::BalanceSheet => Some(FinancialPdfKind::BalanceSheet),
+            Self::TrialBalance => Some(FinancialPdfKind::TrialBalance),
+            Self::Expenses => Some(FinancialPdfKind::ExpenseBreakdown),
+            _ => None,
+        }
+    }
 }
 
 pub enum ReportsAction {
     None,
     ChangeDate(NaiveDate),
+    ChangeFinancialRange { from: NaiveDate, to: NaiveDate },
     Refresh,
     ExportPdf(PageSize),
+    ExportFinancialPdf(FinancialPdfKind, PageSize),
     SaveThermalEscpos,
 }
 
@@ -25,83 +47,203 @@ pub struct ReportsState {
     pub search: String,
     pub show_voided: bool,
     pub thermal_preview_open: bool,
+    pub fin_from: NaiveDate,
+    pub fin_to: NaiveDate,
+    pub fin_from_text: String,
+    pub fin_to_text: String,
 }
 
 impl Default for ReportsState {
     fn default() -> Self {
+        let today = Local::now().date_naive();
+        let fy_year = if today.month() >= 4 {
+            today.year()
+        } else {
+            today.year() - 1
+        };
+        let from = NaiveDate::from_ymd_opt(fy_year, 4, 1).unwrap_or(today);
         Self {
             active_sub_tab: ReportsSubTab::PurchaseAndSale,
             search: String::new(),
             show_voided: true,
             thermal_preview_open: false,
+            fin_from: from,
+            fin_to: today,
+            fin_from_text: from.format("%Y-%m-%d").to_string(),
+            fin_to_text: today.format("%Y-%m-%d").to_string(),
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     date: NaiveDate,
     firm: &Firm,
     report: Option<&DaySummaryReport>,
+    financials: Option<&FinancialReportsBundle>,
     state: &mut ReportsState,
     thermal_width: ThermalWidth,
     p: Palette,
 ) -> ReportsAction {
     let mut action = ReportsAction::None;
     let today = Local::now().date_naive();
+    let fin_kind = state.active_sub_tab.financial_kind();
 
     // Header bar
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new("Reports & Day Summary").size(22.0).strong());
-            ui.label(
-                RichText::new(format!(
+            ui.label(RichText::new("Reports & Financials").size(22.0).strong());
+            let sub = if fin_kind.is_some() {
+                format!(
+                    "Profit & Loss, Balance Sheet, Trial Balance & Expenses  •  {} to {}",
+                    state.fin_from.format("%d %b %Y"),
+                    state.fin_to.format("%d %b %Y")
+                )
+            } else {
+                format!(
                     "All purchases & sales for {}  •  Admin only",
                     date.format("%d %b %Y")
-                ))
-                .size(12.0)
-                .color(p.text_muted),
-            );
+                )
+            };
+            ui.label(RichText::new(sub).size(12.0).color(p.text_muted));
         });
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(crate::theme::primary_button("Export A4 PDF", p))
-                .clicked()
-            {
-                action = ReportsAction::ExportPdf(PageSize::A4);
-            }
-            if ui.button("A5 PDF").clicked() {
-                action = ReportsAction::ExportPdf(PageSize::A5);
-            }
-            if ui.button("Z-Report Slip").clicked() {
-                state.thermal_preview_open = true;
+            if let Some(fk) = fin_kind {
+                if ui
+                    .add(crate::theme::primary_button("Export A4 PDF", p))
+                    .clicked()
+                {
+                    action = ReportsAction::ExportFinancialPdf(fk, PageSize::A4);
+                }
+                if ui.button("A5 PDF").clicked() {
+                    action = ReportsAction::ExportFinancialPdf(fk, PageSize::A5);
+                }
+            } else {
+                if ui
+                    .add(crate::theme::primary_button("Export A4 PDF", p))
+                    .clicked()
+                {
+                    action = ReportsAction::ExportPdf(PageSize::A4);
+                }
+                if ui.button("A5 PDF").clicked() {
+                    action = ReportsAction::ExportPdf(PageSize::A5);
+                }
+                if ui.button("Z-Report Slip").clicked() {
+                    state.thermal_preview_open = true;
+                }
             }
             if ui.button("Refresh").clicked() {
                 action = ReportsAction::Refresh;
             }
-            ui.separator();
-            if ui.button("Next >").clicked()
-                && let Some(d) = date.succ_opt()
-            {
-                action = ReportsAction::ChangeDate(d);
-            }
-            if ui
-                .button(RichText::new(format!("  {}  ", date.format("%d %b %Y"))).strong())
-                .on_hover_text("Click to jump to Today")
-                .clicked()
-            {
-                action = ReportsAction::ChangeDate(today);
-            }
-            if ui.button("< Prev").clicked()
-                && let Some(d) = date.pred_opt()
-            {
-                action = ReportsAction::ChangeDate(d);
+            if fin_kind.is_none() {
+                ui.separator();
+                if ui.button("Next >").clicked()
+                    && let Some(d) = date.succ_opt()
+                {
+                    action = ReportsAction::ChangeDate(d);
+                }
+                if ui
+                    .button(RichText::new(format!("  {}  ", date.format("%d %b %Y"))).strong())
+                    .on_hover_text("Click to jump to Today")
+                    .clicked()
+                {
+                    action = ReportsAction::ChangeDate(today);
+                }
+                if ui.button("< Prev").clicked()
+                    && let Some(d) = date.pred_opt()
+                {
+                    action = ReportsAction::ChangeDate(d);
+                }
             }
         });
     });
 
     ui.add_space(10.0);
+
+    // Unified sub-tab strip (Day Summary + Financial Statements)
+    ui.horizontal_wrapped(|ui| {
+        for (tab, label) in [
+            (ReportsSubTab::PurchaseAndSale, "Purchases & Sales"),
+            (ReportsSubTab::ByCommodity, "By Commodity"),
+            (ReportsSubTab::CashAndBardana, "Cash & Crates"),
+            (ReportsSubTab::ProfitAndLoss, "Profit & Loss"),
+            (ReportsSubTab::BalanceSheet, "Balance Sheet"),
+            (ReportsSubTab::TrialBalance, "Trial Balance"),
+            (ReportsSubTab::Expenses, "Expenses"),
+        ] {
+            let selected = state.active_sub_tab == tab;
+            if crate::theme::sub_tab_button(ui, selected, label, p).clicked() {
+                state.active_sub_tab = tab;
+            }
+        }
+    });
+    ui.separator();
+    ui.add_space(6.0);
+
+    // Financial Statements branch
+    if fin_kind.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Period:").size(12.0).color(p.text_muted));
+            let apply = |st: &mut ReportsState, from: NaiveDate, to: NaiveDate| {
+                st.fin_from = from;
+                st.fin_to = to;
+                st.fin_from_text = from.format("%Y-%m-%d").to_string();
+                st.fin_to_text = to.format("%Y-%m-%d").to_string();
+                ReportsAction::ChangeFinancialRange { from, to }
+            };
+            if ui.small_button("Today").clicked() {
+                action = apply(state, today, today);
+            }
+            if ui.small_button("This Month").clicked() {
+                let from = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
+                action = apply(state, from, today);
+            }
+            if ui.small_button("This FY").clicked() {
+                let fy_year = if today.month() >= 4 {
+                    today.year()
+                } else {
+                    today.year() - 1
+                };
+                let from = NaiveDate::from_ymd_opt(fy_year, 4, 1).unwrap_or(today);
+                action = apply(state, from, today);
+            }
+            if ui.small_button("All Time").clicked() {
+                let from = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap_or(today);
+                action = apply(state, from, today);
+            }
+            ui.separator();
+            ui.label(RichText::new("From").size(11.5).color(p.text_muted));
+            ui.add(egui::TextEdit::singleline(&mut state.fin_from_text).desired_width(96.0));
+            ui.label(RichText::new("To").size(11.5).color(p.text_muted));
+            ui.add(egui::TextEdit::singleline(&mut state.fin_to_text).desired_width(96.0));
+            if ui.small_button("Apply").clicked()
+                && let (Ok(f), Ok(t)) = (
+                    NaiveDate::parse_from_str(state.fin_from_text.trim(), "%Y-%m-%d"),
+                    NaiveDate::parse_from_str(state.fin_to_text.trim(), "%Y-%m-%d"),
+                )
+                && f <= t
+            {
+                action = apply(state, f, t);
+            }
+        });
+        ui.add_space(10.0);
+
+        let Some(bundle) = financials else {
+            ui.label(RichText::new("Loading financial statements...").color(p.text_muted));
+            return action;
+        };
+
+        match state.active_sub_tab {
+            ReportsSubTab::ProfitAndLoss => financials_ui::show_profit_and_loss(ui, bundle, p),
+            ReportsSubTab::BalanceSheet => financials_ui::show_balance_sheet(ui, bundle, p),
+            ReportsSubTab::TrialBalance => financials_ui::show_trial_balance(ui, bundle, p),
+            ReportsSubTab::Expenses => financials_ui::show_expense_breakdown(ui, bundle, p),
+            _ => {}
+        }
+        return action;
+    }
 
     let Some(rep) = report else {
         ui.label(RichText::new("Loading Day Summary report...").color(p.text_muted));
@@ -375,6 +517,7 @@ pub fn show(
                     });
             });
         }
+        _ => {}
     }
 
     // Thermal Z-Report Preview modal

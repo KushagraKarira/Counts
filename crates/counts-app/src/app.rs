@@ -7,6 +7,7 @@ use crate::updater::{
     restart_application,
 };
 use crate::views;
+use crate::views::ageing::{AgeingAction, AgeingState};
 use crate::views::connect::{ConnectAction, ConnectState};
 use crate::views::crates::{CratesAction, CratesState};
 use crate::views::journal::{JournalAction, JournalState};
@@ -21,15 +22,17 @@ use crate::views::trading::{TradeSection, TradeSectionState, TradeViewAction};
 use crate::views::vouchers::{VoucherSection, VoucherSectionState, VoucherViewAction};
 use chrono::{Local, NaiveDate};
 use counts_core::{
-    Commodity, DaySummaryReport, PartyBalanceSummary, PartyStatement, Trade, UserAccount, UserRole,
-    Voucher, VoucherType, format_balance_inr, whatsapp_ledger_url,
+    AgeingReport, BillSide, Commodity, DaySummaryReport, FinancialReportsBundle,
+    PartyBalanceSummary, PartyStatement, Trade, UserAccount, UserRole, Voucher, VoucherType,
+    format_balance_inr, whatsapp_ledger_url,
 };
 use counts_db::config::AppConfig;
 use counts_db::{CrateSnapshot, DaybookSnapshot, DbError, MisSnapshot};
 use counts_print::{
-    PageSize, ThermalWidth, render_crate_balance_pdf, render_day_summary_escpos,
-    render_day_summary_pdf, render_mis_batches_pdf, render_party_statement_pdf,
-    render_trade_escpos, render_trade_pdf, render_voucher_escpos, render_voucher_pdf,
+    PageSize, ThermalWidth, render_ageing_pdf, render_crate_balance_pdf,
+    render_day_summary_escpos, render_day_summary_pdf, render_financial_report_pdf,
+    render_mis_batches_pdf, render_party_statement_pdf, render_trade_escpos, render_trade_pdf,
+    render_voucher_escpos, render_voucher_pdf,
 };
 use eframe::egui::{self, RichText};
 use std::fs;
@@ -46,6 +49,7 @@ enum NavTab {
     Sale,
     Journal,
     Ledger,
+    Ageing,
     Crates,
     Mis,
     Reports,
@@ -93,12 +97,15 @@ pub struct CountsApp {
     parties_state: PartiesState,
     party_summaries: Vec<PartyBalanceSummary>,
     party_statement: Option<PartyStatement>,
+    ageing_state: AgeingState,
+    ageing_report: Option<AgeingReport>,
     crates_state: CratesState,
     crate_snapshot: Option<CrateSnapshot>,
     mis_state: MisState,
     mis_snapshot: Option<MisSnapshot>,
     reports_state: ReportsState,
     day_summary_report: Option<DaySummaryReport>,
+    financial_bundle: Option<FinancialReportsBundle>,
     staff_state: StaffState,
     users: Vec<UserAccount>,
     masters_state: MastersState,
@@ -146,12 +153,15 @@ impl CountsApp {
             parties_state: PartiesState::default(),
             party_summaries: Vec::new(),
             party_statement: None,
+            ageing_state: AgeingState::default(),
+            ageing_report: None,
             crates_state: CratesState::default(),
             crate_snapshot: None,
             mis_state: MisState::default(),
             mis_snapshot: None,
             reports_state: ReportsState::default(),
             day_summary_report: None,
+            financial_bundle: None,
             staff_state: StaffState::default(),
             users: Vec::new(),
             masters_state: MastersState::default(),
@@ -315,9 +325,11 @@ impl CountsApp {
         self.party_summaries.clear();
         self.party_statement = None;
         self.parties_state.selected_party_id = None;
+        self.ageing_report = None;
         self.crate_snapshot = None;
         self.mis_snapshot = None;
         self.day_summary_report = None;
+        self.financial_bundle = None;
         self.users.clear();
         self.staff_state = StaffState::default();
         self.masters_state = MastersState::default();
@@ -357,12 +369,14 @@ impl CountsApp {
         self.refresh_sales();
         self.refresh_journals();
         self.refresh_parties();
+        self.refresh_ageing();
         self.refresh_crates();
         if self.can_view_mis() {
             self.refresh_mis();
         }
         if self.can_view_reports() {
             self.refresh_day_summary();
+            self.refresh_financials();
         }
         if self.can_manage_staff() {
             self.refresh_users();
@@ -737,6 +751,103 @@ impl CountsApp {
         }
     }
 
+    fn refresh_ageing(&mut self) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        match backend.load_ageing_report(self.selected_date) {
+            Ok(rep) => self.ageing_report = Some(rep),
+            Err(e) => self.notify(format!("Failed to load ageing report: {e}"), true),
+        }
+    }
+
+    fn refresh_financials(&mut self) {
+        if !self.can_view_reports() {
+            self.financial_bundle = None;
+            return;
+        }
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        match backend.load_financial_reports(self.reports_state.fin_from, self.reports_state.fin_to)
+        {
+            Ok(b) => self.financial_bundle = Some(b),
+            Err(e) => self.notify(format!("Failed to load financial reports: {e}"), true),
+        }
+    }
+
+    fn handle_ageing_action(&mut self, action: AgeingAction) {
+        match action {
+            AgeingAction::None => {}
+            AgeingAction::ChangeDate(d) => {
+                self.selected_date = d;
+                self.refresh_ageing();
+            }
+            AgeingAction::Refresh => {
+                self.refresh_ageing();
+                self.notify("Ageing & Open Bills refreshed", false);
+            }
+            AgeingAction::ExportPdf { side_filter, size } => {
+                let (Some(snap), Some(rep)) =
+                    (self.snapshot.as_ref(), self.ageing_report.as_ref())
+                else {
+                    return;
+                };
+                let bytes = render_ageing_pdf(&snap.firm, rep, side_filter, size);
+                let kind = match side_filter {
+                    Some(BillSide::Receivable) => "receivables",
+                    Some(BillSide::Payable) => "payables",
+                    None => "all",
+                };
+                let name = format!(
+                    "ageing-{kind}-{}-{}.pdf",
+                    rep.as_of_date.format("%Y-%m-%d"),
+                    size.label()
+                );
+                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+            AgeingAction::SettleParty {
+                party_id,
+                side,
+                suggested_amount,
+                single_trade_id,
+            } => {
+                let party_bills: Vec<_> = self
+                    .ageing_report
+                    .as_ref()
+                    .map(|r| {
+                        r.open_bills
+                            .iter()
+                            .filter(|b| b.party_id == party_id && b.side == side)
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                match side {
+                    BillSide::Receivable => {
+                        self.receipts_state.prefill_settlement(
+                            party_id,
+                            suggested_amount,
+                            single_trade_id,
+                            &party_bills,
+                        );
+                        self.active_tab = NavTab::Receipts;
+                    }
+                    BillSide::Payable => {
+                        self.payments_state.prefill_settlement(
+                            party_id,
+                            suggested_amount,
+                            single_trade_id,
+                            &party_bills,
+                        );
+                        self.active_tab = NavTab::Payments;
+                    }
+                }
+            }
+            AgeingAction::OpenUrl(url) => open_url(&url),
+        }
+    }
+
     fn refresh_day_summary(&mut self) {
         if !self.can_view_reports() {
             self.day_summary_report = None;
@@ -761,9 +872,14 @@ impl CountsApp {
                 self.selected_date = d;
                 self.refresh_snapshot();
             }
+            ReportsAction::ChangeFinancialRange { from, to } => {
+                self.reports_state.fin_from = from;
+                self.reports_state.fin_to = to;
+                self.refresh_financials();
+            }
             ReportsAction::Refresh => {
                 self.refresh_snapshot();
-                self.notify("Day Summary report refreshed", false);
+                self.notify("Reports refreshed", false);
             }
             ReportsAction::ExportPdf(size) => {
                 let (Some(snap), Some(rep)) =
@@ -775,6 +891,26 @@ impl CountsApp {
                 let name = format!(
                     "day-summary-{}-{}.pdf",
                     rep.date.format("%Y-%m-%d"),
+                    size.label()
+                );
+                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+            ReportsAction::ExportFinancialPdf(kind, size) => {
+                let (Some(snap), Some(bundle)) =
+                    (self.snapshot.as_ref(), self.financial_bundle.as_ref())
+                else {
+                    return;
+                };
+                let bytes = render_financial_report_pdf(&snap.firm, bundle, kind, size);
+                let slug = match kind {
+                    counts_print::FinancialPdfKind::ProfitAndLoss => "profit-loss",
+                    counts_print::FinancialPdfKind::BalanceSheet => "balance-sheet",
+                    counts_print::FinancialPdfKind::TrialBalance => "trial-balance",
+                    counts_print::FinancialPdfKind::ExpenseBreakdown => "expenses",
+                };
+                let name = format!(
+                    "{slug}-{}-{}.pdf",
+                    bundle.to_date.format("%Y-%m-%d"),
                     size.label()
                 );
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
@@ -1509,10 +1645,15 @@ impl CountsApp {
         if self.can_view_reports() && ctx.input(|i| i.key_pressed(egui::Key::F10)) {
             self.active_tab = NavTab::Reports;
             self.refresh_day_summary();
+            self.refresh_financials();
         }
         if self.can_manage_masters() && ctx.input(|i| i.key_pressed(egui::Key::F11)) {
             self.active_tab = NavTab::Masters;
             self.refresh_masters();
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
+            self.active_tab = NavTab::Ageing;
+            self.refresh_ageing();
         }
     }
 
@@ -1697,6 +1838,7 @@ impl eframe::App for CountsApp {
                     (NavTab::Sale, "Sale", Some("F4")),
                     (NavTab::Journal, "Journal", Some("F5")),
                     (NavTab::Ledger, "Ledger", Some("F6")),
+                    (NavTab::Ageing, "Ageing & Bills", Some("F12")),
                     (NavTab::Crates, "Crates & Boxes", Some("F7")),
                 ];
                 if can_view_mis {
@@ -1706,7 +1848,7 @@ impl eframe::App for CountsApp {
                     items.push((NavTab::Staff, "Staff & Roles", Some("F9")));
                 }
                 if can_view_reports {
-                    items.push((NavTab::Reports, "Reports & Day", Some("F10")));
+                    items.push((NavTab::Reports, "Reports & Fin.", Some("F10")));
                 }
                 if can_manage_masters {
                     items.push((NavTab::Masters, "Parties & Fruits", Some("F11")));
@@ -1726,9 +1868,13 @@ impl eframe::App for CountsApp {
                             NavTab::Sale => self.refresh_sales(),
                             NavTab::Journal => self.refresh_journals(),
                             NavTab::Ledger => self.refresh_parties(),
+                            NavTab::Ageing => self.refresh_ageing(),
                             NavTab::Crates => self.refresh_crates(),
                             NavTab::Mis => self.refresh_mis(),
-                            NavTab::Reports => self.refresh_day_summary(),
+                            NavTab::Reports => {
+                                self.refresh_day_summary();
+                                self.refresh_financials();
+                            }
                             NavTab::Staff => self.refresh_users(),
                             NavTab::Masters => self.refresh_masters(),
                             NavTab::Settings => {}
@@ -1879,6 +2025,11 @@ impl eframe::App for CountsApp {
                 NavTab::Receipts => {
                     if let Some(snap) = self.snapshot.clone() {
                         let list = self.receipts.clone();
+                        let open_bills = self
+                            .ageing_report
+                            .as_ref()
+                            .map(|r| r.open_bills.clone())
+                            .unwrap_or_default();
                         let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
                         let action = views::vouchers::show(
                             ui,
@@ -1886,6 +2037,7 @@ impl eframe::App for CountsApp {
                             &snap.accounts,
                             &snap.parties,
                             &list,
+                            &open_bills,
                             &mut self.receipts_state,
                             &actor_name,
                             &self.config.workstation_label,
@@ -1900,6 +2052,11 @@ impl eframe::App for CountsApp {
                 NavTab::Payments => {
                     if let Some(snap) = self.snapshot.clone() {
                         let list = self.payments.clone();
+                        let open_bills = self
+                            .ageing_report
+                            .as_ref()
+                            .map(|r| r.open_bills.clone())
+                            .unwrap_or_default();
                         let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
                         let action = views::vouchers::show(
                             ui,
@@ -1907,6 +2064,7 @@ impl eframe::App for CountsApp {
                             &snap.accounts,
                             &snap.parties,
                             &list,
+                            &open_bills,
                             &mut self.payments_state,
                             &actor_name,
                             &self.config.workstation_label,
@@ -1988,6 +2146,24 @@ impl eframe::App for CountsApp {
                     );
                     self.handle_parties_action(action);
                 }
+                NavTab::Ageing => {
+                    let firm_name = self
+                        .snapshot
+                        .as_ref()
+                        .map(|s| s.firm.name.clone())
+                        .unwrap_or_else(|| "JJ Fruits".into());
+                    let rep = self.ageing_report.clone();
+                    let action = views::ageing::show(
+                        ui,
+                        self.selected_date,
+                        &firm_name,
+                        rep.as_ref(),
+                        &mut self.ageing_state,
+                        can_write,
+                        p,
+                    );
+                    self.handle_ageing_action(action);
+                }
                 NavTab::Crates => {
                     if let (Some(snap), Some(csnap)) =
                         (self.snapshot.as_ref(), self.crate_snapshot.clone())
@@ -2023,12 +2199,14 @@ impl eframe::App for CountsApp {
                         && let Some(snap) = self.snapshot.as_ref()
                     {
                         let rep = self.day_summary_report.clone();
+                        let fin = self.financial_bundle.clone();
                         let tw = ThermalWidth::from_mm(self.config.thermal_width_mm);
                         let action = views::reports::show(
                             ui,
                             self.selected_date,
                             &snap.firm,
                             rep.as_ref(),
+                            fin.as_ref(),
                             &mut self.reports_state,
                             tw,
                             p,

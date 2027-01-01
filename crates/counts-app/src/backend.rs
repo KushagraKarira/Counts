@@ -110,6 +110,22 @@ impl DataBackend {
         self.rt.block_on(self.store.load_day_summary(date))
     }
 
+    pub fn load_ageing_report(
+        &self,
+        as_of_date: NaiveDate,
+    ) -> Result<counts_core::AgeingReport, DbError> {
+        self.rt.block_on(self.store.load_ageing_report(as_of_date))
+    }
+
+    pub fn load_financial_reports(
+        &self,
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Result<counts_core::FinancialReportsBundle, DbError> {
+        self.rt
+            .block_on(self.store.load_financial_reports(from_date, to_date))
+    }
+
     pub fn load_vouchers_range(
         &self,
         types: &[counts_core::VoucherType],

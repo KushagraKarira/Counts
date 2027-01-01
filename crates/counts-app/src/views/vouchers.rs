@@ -1,14 +1,16 @@
 use crate::theme::Palette;
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use counts_core::{
-    Account, AccountSubtype, Firm, NewVoucherRequest, Party, PartyType, PaymentMode, Voucher,
-    VoucherStatus, VoucherType, format_inr, format_inr_plain, parse_amount,
+    Account, AccountSubtype, BillAllocationInput, BillSide, Firm, NewVoucherRequest, OpenBillRow,
+    Party, PartyType, PaymentMode, Voucher, VoucherStatus, VoucherType, fifo_allocate, format_inr,
+    format_inr_plain, parse_amount,
 };
 use counts_db::NewPartyRequest;
 use counts_print::{PageSize, ThermalWidth, render_voucher_text};
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use rust_decimal::Decimal;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +78,9 @@ pub struct VoucherSectionState {
     pub narration: String,
     pub notes: String,
     pub form_error: Option<String>,
+    /// Bill-wise allocation draft amounts keyed by `trade_id`.
+    pub alloc_party_id: Option<Uuid>,
+    pub alloc_drafts: BTreeMap<Uuid, String>,
 
     // Quick add party modal
     pub add_party_open: bool,
@@ -112,6 +117,8 @@ impl VoucherSectionState {
             narration: String::new(),
             notes: String::new(),
             form_error: None,
+            alloc_party_id: None,
+            alloc_drafts: BTreeMap::new(),
             add_party_open: false,
             new_party_name: String::new(),
             new_party_type: match section {
@@ -139,7 +146,36 @@ impl VoucherSectionState {
         self.reference_no.clear();
         self.narration.clear();
         self.notes.clear();
+        self.alloc_drafts.clear();
         self.form_error = None;
+    }
+
+    pub fn prefill_settlement(
+        &mut self,
+        party_id: Uuid,
+        amount: Decimal,
+        single_trade_id: Option<Uuid>,
+        party_open_bills: &[OpenBillRow],
+    ) {
+        self.entry_open = true;
+        self.is_advance = false;
+        self.party_id = Some(party_id);
+        self.alloc_party_id = Some(party_id);
+        self.amount_text = format!("{amount:.2}");
+        self.alloc_drafts.clear();
+        self.form_error = None;
+        if let Some(tid) = single_trade_id {
+            self.alloc_drafts.insert(tid, format!("{amount:.2}"));
+            if let Some(b) = party_open_bills.iter().find(|b| b.trade_id == tid) {
+                self.narration = format!("Settlement against {}", b.bill_no);
+            }
+        } else {
+            for a in fifo_allocate(party_open_bills, amount) {
+                self.alloc_drafts
+                    .insert(a.trade_id, format!("{:.2}", a.amount));
+            }
+            self.narration = "Bill-wise settlement".into();
+        }
     }
 }
 
@@ -168,12 +204,14 @@ fn find_account_id(accounts: &[Account], subtype: AccountSubtype) -> Option<Uuid
     accounts.iter().find(|a| a.subtype == subtype).map(|a| a.id)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     firm: &Firm,
     accounts: &[Account],
     parties: &[Party],
     vouchers: &[Voucher],
+    open_bills: &[OpenBillRow],
     state: &mut VoucherSectionState,
     operator_name: &str,
     workstation: &str,
@@ -545,6 +583,169 @@ pub fn show(
                         });
                     });
                 });
+
+                // Optional bill-wise allocation panel for the selected party
+                let target_side = match state.section {
+                    VoucherSection::Receipts => BillSide::Receivable,
+                    VoucherSection::Payments => BillSide::Payable,
+                };
+                if state.alloc_party_id != state.party_id {
+                    state.alloc_party_id = state.party_id;
+                    state.alloc_drafts.clear();
+                }
+                let party_bills: Vec<OpenBillRow> = state
+                    .party_id
+                    .map(|pid| {
+                        open_bills
+                            .iter()
+                            .filter(|b| b.party_id == pid && b.side == target_side)
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                if !party_bills.is_empty() && !state.is_advance {
+                    ui.add_space(8.0);
+                    egui::Frame::new()
+                        .fill(p.bg_subtle)
+                        .stroke(egui::Stroke::new(1.0, p.border))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let total_due: Decimal =
+                                party_bills.iter().map(|b| b.outstanding_amount).sum();
+                            let entered_amt = parse_amount(&state.amount_text)
+                                .unwrap_or(Decimal::ZERO);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Allocate to Open Bills (optional — {} open, {} due)",
+                                        party_bills.len(),
+                                        format_inr(total_due)
+                                    ))
+                                    .strong()
+                                    .size(12.0),
+                                );
+                                if ui.small_button("Auto-Fill Oldest First").clicked() {
+                                    let target = if entered_amt > Decimal::ZERO {
+                                        entered_amt
+                                    } else {
+                                        state.amount_text = format!("{total_due:.2}");
+                                        total_due
+                                    };
+                                    state.alloc_drafts.clear();
+                                    for a in fifo_allocate(&party_bills, target) {
+                                        state
+                                            .alloc_drafts
+                                            .insert(a.trade_id, format!("{:.2}", a.amount));
+                                    }
+                                }
+                                if !state.alloc_drafts.is_empty()
+                                    && ui.small_button("Clear Allocations").clicked()
+                                {
+                                    state.alloc_drafts.clear();
+                                }
+                            });
+                            ui.add_space(4.0);
+                            egui::Grid::new(("voucher_bill_alloc_grid", state.section as u8))
+                                .striped(true)
+                                .spacing([12.0, 4.0])
+                                .show(ui, |ui| {
+                                    for h in ["Bill #", "Date", "Age", "Bill Amt", "Due", "Allocate (₹)", ""] {
+                                        ui.label(
+                                            RichText::new(h)
+                                                .strong()
+                                                .size(11.0)
+                                                .color(p.text_muted),
+                                        );
+                                    }
+                                    ui.end_row();
+                                    for b in party_bills.iter().take(10) {
+                                        ui.label(RichText::new(&b.bill_no).monospace().size(11.5));
+                                        ui.label(
+                                            RichText::new(b.bill_date.format("%d-%m-%Y").to_string())
+                                                .size(11.5),
+                                        );
+                                        let age_col = if b.age_days > 60 {
+                                            p.outflow
+                                        } else if b.age_days > 30 {
+                                            p.udhaar
+                                        } else {
+                                            p.text_muted
+                                        };
+                                        ui.label(
+                                            RichText::new(format!("{}d", b.age_days))
+                                                .size(11.5)
+                                                .color(age_col),
+                                        );
+                                        ui.label(
+                                            RichText::new(format_inr(b.bill_amount)).size(11.5),
+                                        );
+                                        ui.label(
+                                            RichText::new(format_inr(b.outstanding_amount))
+                                                .strong()
+                                                .size(11.5),
+                                        );
+                                        let entry = state
+                                            .alloc_drafts
+                                            .entry(b.trade_id)
+                                            .or_default();
+                                        ui.add(
+                                            egui::TextEdit::singleline(entry)
+                                                .desired_width(96.0)
+                                                .hint_text("0.00"),
+                                        );
+                                        if ui.small_button("Full").clicked() {
+                                            state.alloc_drafts.insert(
+                                                b.trade_id,
+                                                format!("{:.2}", b.outstanding_amount),
+                                            );
+                                            let sum: Decimal = state
+                                                .alloc_drafts
+                                                .values()
+                                                .filter_map(|v| parse_amount(v).ok())
+                                                .filter(|v| *v > Decimal::ZERO)
+                                                .sum();
+                                            if sum > entered_amt {
+                                                state.amount_text = format!("{sum:.2}");
+                                            }
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+
+                            let alloc_sum: Decimal = state
+                                .alloc_drafts
+                                .values()
+                                .filter_map(|v| parse_amount(v).ok())
+                                .filter(|v| *v > Decimal::ZERO)
+                                .sum();
+                            if alloc_sum > Decimal::ZERO {
+                                let rem = entered_amt - alloc_sum;
+                                ui.add_space(4.0);
+                                let summary_txt = if rem < Decimal::ZERO {
+                                    format!(
+                                        "Allocated {} exceeds voucher amount by {}!",
+                                        format_inr(alloc_sum),
+                                        format_inr(-rem)
+                                    )
+                                } else {
+                                    format!(
+                                        "Allocated: {}   •   On account (unallocated): {}",
+                                        format_inr(alloc_sum),
+                                        format_inr(rem)
+                                    )
+                                };
+                                let col = if rem < Decimal::ZERO {
+                                    p.outflow
+                                } else {
+                                    p.inflow
+                                };
+                                ui.label(RichText::new(summary_txt).size(11.5).strong().color(col));
+                            }
+                        });
+                }
 
                 if let Some(ref err) = state.form_error {
                     ui.add_space(6.0);
@@ -987,6 +1188,25 @@ fn build_voucher_request(
         state.narration.trim().to_string()
     };
 
+    let mut allocations = Vec::new();
+    if state.party_id.is_some() && !state.is_advance {
+        for (trade_id, text) in &state.alloc_drafts {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let val = parse_amount(trimmed)
+                .map_err(|_| format!("Invalid bill allocation amount '{trimmed}'."))?;
+            if val > Decimal::ZERO {
+                allocations.push(BillAllocationInput {
+                    trade_id: *trade_id,
+                    amount: val.round_dp(2),
+                });
+            }
+        }
+        counts_core::validate_bill_allocations(amount, &allocations).map_err(|e| e.to_string())?;
+    }
+
     Ok(NewVoucherRequest {
         voucher_date: date,
         voucher_type,
@@ -999,6 +1219,7 @@ fn build_voucher_request(
         reference_no,
         narration,
         notes: state.notes.trim().to_string(),
+        allocations,
         created_by: operator_name.to_string(),
         workstation: Some(workstation.to_string()),
     })

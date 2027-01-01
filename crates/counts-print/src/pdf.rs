@@ -1,8 +1,9 @@
 use chrono::NaiveDate;
 use counts_core::{
-    BatchRecord, CashbookSummary, ChargeSide, CrateOverviewSummary, DaySummaryReport, DayTradeRow,
-    Firm, MisSummary, PartyCrateBalance, PartyStatement, Trade, TradeMode, TradeStatus, Voucher,
-    VoucherStatus, VoucherType, amount_in_words_inr, format_balance_plain, format_inr_plain,
+    AgeingReport, BatchRecord, BillSide, CashbookSummary, ChargeSide, CrateOverviewSummary,
+    DaySummaryReport, DayTradeRow, FinancialReportsBundle, Firm, MisSummary, PartyCrateBalance,
+    PartyStatement, Trade, TradeMode, TradeStatus, Voucher, VoucherStatus, VoucherType,
+    amount_in_words_inr, format_balance_plain, format_inr_plain,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1349,6 +1350,526 @@ pub fn render_day_summary_pdf(
     build_pdf(pages)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinancialPdfKind {
+    ProfitAndLoss,
+    BalanceSheet,
+    TrialBalance,
+    ExpenseBreakdown,
+}
+
+/// Renders an Overdue Ageing Report PDF (`Receivables`, `Payables`, or both).
+pub fn render_ageing_pdf(
+    firm: &Firm,
+    report: &AgeingReport,
+    side_filter: Option<BillSide>,
+    size: PageSize,
+) -> Vec<u8> {
+    let (w, h) = size.dims_pt();
+    let margin = if size == PageSize::A4 { 32.0 } else { 22.0 };
+    let usable = w - 2.0 * margin;
+    let row_h = 15.5;
+    let s = &report.summary;
+
+    enum Item<'a> {
+        Section(&'static str),
+        Header,
+        Row(&'a counts_core::PartyAgeingRow),
+        Empty(&'static str),
+    }
+
+    let mut items: Vec<Item<'_>> = Vec::new();
+    if side_filter != Some(BillSide::Payable) {
+        items.push(Item::Section("RECEIVABLES AGEING (CUSTOMERS)"));
+        items.push(Item::Header);
+        if report.receivable_parties.is_empty() {
+            items.push(Item::Empty("No open customer bills."));
+        } else {
+            for r in &report.receivable_parties {
+                items.push(Item::Row(r));
+            }
+        }
+    }
+    if side_filter != Some(BillSide::Receivable) {
+        items.push(Item::Section("PAYABLES AGEING (SUPPLIERS / FARMERS)"));
+        items.push(Item::Header);
+        if report.payable_parties.is_empty() {
+            items.push(Item::Empty("No open supplier bills."));
+        } else {
+            for r in &report.payable_parties {
+                items.push(Item::Row(r));
+            }
+        }
+    }
+
+    let c_name = margin + 4.0;
+    let c_0_7 = margin + usable * 0.41;
+    let c_8_15 = margin + usable * 0.53;
+    let c_16_30 = margin + usable * 0.65;
+    let c_31_60 = margin + usable * 0.77;
+    let c_60 = margin + usable * 0.88;
+    let c_tot = w - margin - 4.0;
+
+    let mut pages = Vec::new();
+    let mut idx = 0usize;
+    let mut page_num = 1usize;
+
+    loop {
+        let mut c = Canvas::new(w, h);
+        c.text_bold(margin, h - margin - 14.0, 14.0, &firm.name);
+        c.text_right_bold(
+            w - margin,
+            h - margin - 14.0,
+            10.5,
+            "OVERDUE AGEING REPORT",
+        );
+        c.text(
+            margin,
+            h - margin - 27.0,
+            8.0,
+            &format!(
+                "As of {}  |  Receivables: Rs. {} ({} bills)  |  Payables: Rs. {} ({} bills)  |  Page {}",
+                report.as_of_date.format("%d-%m-%Y"),
+                format_inr_plain(s.total_receivable),
+                s.open_receivable_bills,
+                format_inr_plain(s.total_payable),
+                s.open_payable_bills,
+                page_num
+            ),
+        );
+        c.line(margin, h - margin - 34.0, w - margin, h - margin - 34.0, 0.8);
+
+        let mut y = h - margin - 52.0;
+        let floor_y = margin + 28.0;
+
+        while idx < items.len() && y > floor_y {
+            match &items[idx] {
+                Item::Section(title) => {
+                    if y - 34.0 < floor_y {
+                        break;
+                    }
+                    c.text_bold(margin, y, 9.0, title);
+                    y -= 14.0;
+                }
+                Item::Header => {
+                    c.filled_rect(margin, y - 4.0, usable, row_h, 0.90);
+                    c.text_bold(c_name, y, 7.2, "Party (Bills)");
+                    c.text_right_bold(c_0_7, y, 7.0, "0-7d");
+                    c.text_right_bold(c_8_15, y, 7.0, "8-15d");
+                    c.text_right_bold(c_16_30, y, 7.0, "16-30d");
+                    c.text_right_bold(c_31_60, y, 7.0, "31-60d");
+                    c.text_right_bold(c_60, y, 7.0, "60+d");
+                    c.text_right_bold(c_tot, y, 7.2, "Total Due");
+                    y -= row_h;
+                }
+                Item::Empty(msg) => {
+                    c.text(c_name, y, 7.6, msg);
+                    y -= row_h;
+                }
+                Item::Row(r) => {
+                    let label = format!(
+                        "{} ({}, {}d)",
+                        truncate(&r.party_name, 26),
+                        r.open_bill_count,
+                        r.max_age_days
+                    );
+                    c.text(c_name, y, 7.2, &label);
+                    c.text_right(c_0_7, y, 7.0, &format_inr_plain(r.bucket_0_7));
+                    c.text_right(c_8_15, y, 7.0, &format_inr_plain(r.bucket_8_15));
+                    c.text_right(c_16_30, y, 7.0, &format_inr_plain(r.bucket_16_30));
+                    c.text_right(c_31_60, y, 7.0, &format_inr_plain(r.bucket_31_60));
+                    c.text_right(c_60, y, 7.0, &format_inr_plain(r.bucket_60_plus));
+                    c.text_right_bold(c_tot, y, 7.2, &format_inr_plain(r.total_outstanding));
+                    c.line(margin, y - 4.0, w - margin, y - 4.0, 0.25);
+                    y -= row_h;
+                }
+            }
+            idx += 1;
+        }
+
+        c.line(margin, margin + 16.0, w - margin, margin + 16.0, 0.5);
+        c.text(
+            margin,
+            margin + 6.0,
+            7.0,
+            "Counts — JJ Fruits  |  Generated by Kushagra Karira (kushagrakarira.com)",
+        );
+        pages.push(c.finish());
+        if idx >= items.len() {
+            break;
+        }
+        page_num += 1;
+    }
+
+    build_pdf(pages)
+}
+
+/// Renders Profit & Loss, Balance Sheet, Trial Balance, or Expense Breakdown PDF.
+pub fn render_financial_report_pdf(
+    firm: &Firm,
+    bundle: &FinancialReportsBundle,
+    kind: FinancialPdfKind,
+    size: PageSize,
+) -> Vec<u8> {
+    let (w, h) = size.dims_pt();
+    let margin = if size == PageSize::A4 { 32.0 } else { 22.0 };
+    let usable = w - 2.0 * margin;
+    let row_h = 16.0;
+
+    let (title, subtitle) = match kind {
+        FinancialPdfKind::ProfitAndLoss => (
+            "PROFIT & LOSS STATEMENT",
+            format!(
+                "Period: {} to {}",
+                bundle.from_date.format("%d-%m-%Y"),
+                bundle.to_date.format("%d-%m-%Y")
+            ),
+        ),
+        FinancialPdfKind::BalanceSheet => (
+            "BALANCE SHEET",
+            format!("As of {}", bundle.balance_sheet.as_of_date.format("%d-%m-%Y")),
+        ),
+        FinancialPdfKind::TrialBalance => (
+            "TRIAL BALANCE",
+            format!(
+                "Period: {} to {}",
+                bundle.from_date.format("%d-%m-%Y"),
+                bundle.to_date.format("%d-%m-%Y")
+            ),
+        ),
+        FinancialPdfKind::ExpenseBreakdown => (
+            "EXPENSE BREAKDOWN REPORT",
+            format!(
+                "Period: {} to {}",
+                bundle.from_date.format("%d-%m-%Y"),
+                bundle.to_date.format("%d-%m-%Y")
+            ),
+        ),
+    };
+
+    enum Row<'a> {
+        Section(&'static str),
+        Pair { label: String, amount: String, bold: bool },
+        TbHeader,
+        TbRow(&'a counts_core::AccountBalanceRow),
+        TbTotal,
+        ExpHeader(&'static str),
+        ExpRow(&'a counts_core::ExpenseBreakdownRow),
+        Spacer,
+    }
+
+    let mut rows: Vec<Row<'_>> = Vec::new();
+    match kind {
+        FinancialPdfKind::ProfitAndLoss => {
+            let pnl = &bundle.profit_and_loss;
+            rows.push(Row::Section("INCOME"));
+            for l in &pnl.income_lines {
+                rows.push(Row::Pair {
+                    label: format!("{}  {}", l.code, l.name),
+                    amount: format!("Rs. {}", format_inr_plain(l.amount)),
+                    bold: false,
+                });
+            }
+            rows.push(Row::Pair {
+                label: "Total Income".into(),
+                amount: format!("Rs. {}", format_inr_plain(pnl.total_income)),
+                bold: true,
+            });
+            rows.push(Row::Spacer);
+            rows.push(Row::Section("DIRECT PURCHASES"));
+            for l in &pnl.direct_purchase_lines {
+                rows.push(Row::Pair {
+                    label: format!("{}  {}", l.code, l.name),
+                    amount: format!("Rs. {}", format_inr_plain(l.amount)),
+                    bold: false,
+                });
+            }
+            rows.push(Row::Pair {
+                label: "Gross Profit (Income - Direct Purchases)".into(),
+                amount: format!("Rs. {}", format_inr_plain(pnl.gross_profit)),
+                bold: true,
+            });
+            rows.push(Row::Spacer);
+            rows.push(Row::Section("OPERATING EXPENSES"));
+            for l in &pnl.operating_expense_lines {
+                rows.push(Row::Pair {
+                    label: format!("{}  {}", l.code, l.name),
+                    amount: format!("Rs. {}", format_inr_plain(l.amount)),
+                    bold: false,
+                });
+            }
+            rows.push(Row::Pair {
+                label: "Total Operating Expenses".into(),
+                amount: format!("Rs. {}", format_inr_plain(pnl.total_operating_expenses)),
+                bold: true,
+            });
+            rows.push(Row::Spacer);
+            rows.push(Row::Pair {
+                label: if pnl.net_profit >= rust_decimal::Decimal::ZERO {
+                    "NET PROFIT".into()
+                } else {
+                    "NET LOSS".into()
+                },
+                amount: format!("Rs. {}", format_inr_plain(pnl.net_profit)),
+                bold: true,
+            });
+        }
+        FinancialPdfKind::BalanceSheet => {
+            let bs = &bundle.balance_sheet;
+            rows.push(Row::Section("ASSETS"));
+            for l in &bs.assets {
+                rows.push(Row::Pair {
+                    label: format!("{}  {}", l.code, l.name),
+                    amount: format!("Rs. {}", format_inr_plain(l.amount)),
+                    bold: false,
+                });
+            }
+            rows.push(Row::Pair {
+                label: "Total Assets".into(),
+                amount: format!("Rs. {}", format_inr_plain(bs.total_assets)),
+                bold: true,
+            });
+            rows.push(Row::Spacer);
+            rows.push(Row::Section("LIABILITIES & EQUITY"));
+            for l in &bs.liabilities {
+                rows.push(Row::Pair {
+                    label: format!("{}  {}", l.code, l.name),
+                    amount: format!("Rs. {}", format_inr_plain(l.amount)),
+                    bold: false,
+                });
+            }
+            for l in &bs.equity {
+                rows.push(Row::Pair {
+                    label: format!("{}  {}", l.code, l.name),
+                    amount: format!("Rs. {}", format_inr_plain(l.amount)),
+                    bold: false,
+                });
+            }
+            rows.push(Row::Pair {
+                label: "Current / Retained Profit (Income - Expenses)".into(),
+                amount: format!("Rs. {}", format_inr_plain(bs.retained_earnings)),
+                bold: false,
+            });
+            rows.push(Row::Pair {
+                label: "Total Liabilities & Equity".into(),
+                amount: format!("Rs. {}", format_inr_plain(bs.total_liabilities_and_equity)),
+                bold: true,
+            });
+            if bs.difference != rust_decimal::Decimal::ZERO {
+                rows.push(Row::Pair {
+                    label: "Opening Difference (Check Opening Balances)".into(),
+                    amount: format!("Rs. {}", format_inr_plain(bs.difference)),
+                    bold: true,
+                });
+            }
+        }
+        FinancialPdfKind::TrialBalance => {
+            rows.push(Row::TbHeader);
+            for r in &bundle.trial_balance.rows {
+                rows.push(Row::TbRow(r));
+            }
+            rows.push(Row::TbTotal);
+        }
+        FinancialPdfKind::ExpenseBreakdown => {
+            let ex = &bundle.expense_breakdown;
+            rows.push(Row::Section("BY EXPENSE ACCOUNT"));
+            rows.push(Row::ExpHeader("Account"));
+            for r in &ex.by_account {
+                rows.push(Row::ExpRow(r));
+            }
+            rows.push(Row::Pair {
+                label: "Total Operating Account Expenses".into(),
+                amount: format!("Rs. {}", format_inr_plain(ex.total_account_expenses)),
+                bold: true,
+            });
+            rows.push(Row::Spacer);
+            rows.push(Row::Section("BY EXPENSE / TRANSPORTER PARTY"));
+            rows.push(Row::ExpHeader("Party"));
+            for r in &ex.by_party {
+                rows.push(Row::ExpRow(r));
+            }
+            rows.push(Row::Pair {
+                label: "Total Expense / Transporter Party Debits".into(),
+                amount: format!("Rs. {}", format_inr_plain(ex.total_party_expenses)),
+                bold: true,
+            });
+        }
+    }
+
+    let mut pages = Vec::new();
+    let mut idx = 0usize;
+    let mut page_num = 1usize;
+
+    loop {
+        let mut c = Canvas::new(w, h);
+        c.text_bold(margin, h - margin - 14.0, 14.0, &firm.name);
+        c.text_right_bold(w - margin, h - margin - 14.0, 10.5, title);
+        c.text(
+            margin,
+            h - margin - 27.0,
+            8.0,
+            &format!("{subtitle}  |  Page {page_num}"),
+        );
+        c.line(margin, h - margin - 34.0, w - margin, h - margin - 34.0, 0.8);
+
+        let mut y = h - margin - 52.0;
+        let floor_y = margin + 28.0;
+
+        while idx < rows.len() && y > floor_y {
+            match &rows[idx] {
+                Row::Spacer => {
+                    y -= 8.0;
+                }
+                Row::Section(s) => {
+                    c.filled_rect(margin, y - 4.0, usable, row_h, 0.90);
+                    c.text_bold(margin + 4.0, y, 8.2, s);
+                    y -= row_h + 2.0;
+                }
+                Row::Pair {
+                    label,
+                    amount,
+                    bold,
+                } => {
+                    if *bold {
+                        c.text_bold(margin + 4.0, y, 8.2, &truncate(label, 52));
+                        c.text_right_bold(w - margin - 4.0, y, 8.2, amount);
+                        c.line(margin, y - 4.0, w - margin, y - 4.0, 0.55);
+                    } else {
+                        c.text(margin + 8.0, y, 8.0, &truncate(label, 54));
+                        c.text_right(w - margin - 4.0, y, 8.0, amount);
+                        c.line(margin, y - 4.0, w - margin, y - 4.0, 0.2);
+                    }
+                    y -= row_h;
+                }
+                Row::TbHeader => {
+                    c.filled_rect(margin, y - 4.0, usable, row_h, 0.90);
+                    c.text_bold(margin + 4.0, y, 7.2, "Code / Account");
+                    c.text_right_bold(margin + usable * 0.52, y, 7.0, "Open Dr/Cr");
+                    c.text_right_bold(margin + usable * 0.68, y, 7.0, "Period Dr");
+                    c.text_right_bold(margin + usable * 0.80, y, 7.0, "Period Cr");
+                    c.text_right_bold(margin + usable * 0.90, y, 7.0, "Close Dr");
+                    c.text_right_bold(w - margin - 4.0, y, 7.0, "Close Cr");
+                    y -= row_h;
+                }
+                Row::TbRow(r) => {
+                    let op = if r.opening_dr > rust_decimal::Decimal::ZERO {
+                        format!("{} Dr", format_inr_plain(r.opening_dr))
+                    } else if r.opening_cr > rust_decimal::Decimal::ZERO {
+                        format!("{} Cr", format_inr_plain(r.opening_cr))
+                    } else {
+                        "-".into()
+                    };
+                    c.text(
+                        margin + 4.0,
+                        y,
+                        7.0,
+                        &truncate(&format!("{} {}", r.code, r.name), 30),
+                    );
+                    c.text_right(margin + usable * 0.52, y, 6.8, &op);
+                    c.text_right(
+                        margin + usable * 0.68,
+                        y,
+                        6.8,
+                        &format_inr_plain(r.period_dr),
+                    );
+                    c.text_right(
+                        margin + usable * 0.80,
+                        y,
+                        6.8,
+                        &format_inr_plain(r.period_cr),
+                    );
+                    c.text_right(
+                        margin + usable * 0.90,
+                        y,
+                        6.8,
+                        &format_inr_plain(r.closing_dr),
+                    );
+                    c.text_right(
+                        w - margin - 4.0,
+                        y,
+                        6.8,
+                        &format_inr_plain(r.closing_cr),
+                    );
+                    c.line(margin, y - 4.0, w - margin, y - 4.0, 0.2);
+                    y -= row_h;
+                }
+                Row::TbTotal => {
+                    let tb = &bundle.trial_balance;
+                    c.filled_rect(margin, y - 4.0, usable, row_h, 0.92);
+                    c.text_bold(margin + 4.0, y, 7.4, "TOTAL");
+                    c.text_right_bold(
+                        margin + usable * 0.68,
+                        y,
+                        7.0,
+                        &format_inr_plain(tb.total_period_dr),
+                    );
+                    c.text_right_bold(
+                        margin + usable * 0.80,
+                        y,
+                        7.0,
+                        &format_inr_plain(tb.total_period_cr),
+                    );
+                    c.text_right_bold(
+                        margin + usable * 0.90,
+                        y,
+                        7.0,
+                        &format_inr_plain(tb.total_closing_dr),
+                    );
+                    c.text_right_bold(
+                        w - margin - 4.0,
+                        y,
+                        7.0,
+                        &format_inr_plain(tb.total_closing_cr),
+                    );
+                    y -= row_h;
+                }
+                Row::ExpHeader(col) => {
+                    c.filled_rect(margin, y - 4.0, usable, row_h, 0.90);
+                    c.text_bold(margin + 4.0, y, 7.4, col);
+                    c.text_right_bold(margin + usable * 0.65, y, 7.2, "Entries");
+                    c.text_right_bold(margin + usable * 0.80, y, 7.2, "Share %");
+                    c.text_right_bold(w - margin - 4.0, y, 7.2, "Amount");
+                    y -= row_h;
+                }
+                Row::ExpRow(r) => {
+                    c.text(margin + 4.0, y, 7.5, &truncate(&r.category, 36));
+                    c.text_right(margin + usable * 0.65, y, 7.3, &r.entry_count.to_string());
+                    c.text_right(
+                        margin + usable * 0.80,
+                        y,
+                        7.3,
+                        &format!("{}%", r.share_pct),
+                    );
+                    c.text_right(
+                        w - margin - 4.0,
+                        y,
+                        7.5,
+                        &format!("Rs. {}", format_inr_plain(r.amount)),
+                    );
+                    c.line(margin, y - 4.0, w - margin, y - 4.0, 0.2);
+                    y -= row_h;
+                }
+            }
+            idx += 1;
+        }
+
+        c.line(margin, margin + 16.0, w - margin, margin + 16.0, 0.5);
+        c.text(
+            margin,
+            margin + 6.0,
+            7.0,
+            "Counts — JJ Fruits  |  Generated by Kushagra Karira (kushagrakarira.com)",
+        );
+        pages.push(c.finish());
+        if idx >= rows.len() {
+            break;
+        }
+        page_num += 1;
+    }
+
+    build_pdf(pages)
+}
+
 struct Canvas {
     width: f32,
     height: f32,
@@ -1905,5 +2426,38 @@ mod tests {
         assert!(bytes.starts_with(b"%PDF-1.4"));
         assert!(bytes.ends_with(b"%%EOF\n"));
         assert!(String::from_utf8_lossy(&bytes).contains("DAY SUMMARY"));
+    }
+
+    #[test]
+    fn renders_ageing_and_financial_pdfs() {
+        let firm = Firm {
+            id: Uuid::new_v4(),
+            name: "JJ Fruits".into(),
+            legal_name: None,
+            mandi_name: Some("Wholesale Mandi".into()),
+            address: None,
+            city: None,
+            state: None,
+            phone: None,
+            gstin: None,
+            license_no: None,
+            default_arhat_pct: Decimal::from(6),
+            default_mandi_tax_pct: Decimal::from(1),
+        };
+        let d = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let ageing = counts_core::build_ageing_report(d, &[], &[], &[]);
+        let ab = render_ageing_pdf(&firm, &ageing, None, PageSize::A4);
+        assert!(ab.starts_with(b"%PDF-1.4") && ab.ends_with(b"%%EOF\n"));
+
+        let fin = counts_core::build_financial_reports(d, d, &[], &[], &[]);
+        for kind in [
+            FinancialPdfKind::ProfitAndLoss,
+            FinancialPdfKind::BalanceSheet,
+            FinancialPdfKind::TrialBalance,
+            FinancialPdfKind::ExpenseBreakdown,
+        ] {
+            let b = render_financial_report_pdf(&firm, &fin, kind, PageSize::A4);
+            assert!(b.starts_with(b"%PDF-1.4") && b.ends_with(b"%%EOF\n"));
+        }
     }
 }
