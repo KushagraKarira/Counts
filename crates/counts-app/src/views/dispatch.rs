@@ -29,7 +29,7 @@ pub enum DispatchAction {
         size: PageSize,
     },
     PrintThermal(Dispatch),
-    ExportCsv,
+    ExportCsv(Vec<Dispatch>),
 }
 
 pub struct DispatchState {
@@ -141,7 +141,31 @@ pub fn show(
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Export CSV").clicked() {
-                action = DispatchAction::ExportCsv;
+                let q = state.search.trim();
+                let ql = q.to_lowercase();
+                let exported: Vec<Dispatch> = dispatches
+                    .iter()
+                    .filter(|d| state.show_voided || d.status != DispatchStatus::Voided)
+                    .filter(|d| state.status_filter.is_none_or(|f| d.status == f))
+                    .filter(|d| {
+                        if q.is_empty() {
+                            return true;
+                        }
+                        let t_name = d.transporter_name.as_deref().unwrap_or("");
+                        let t_code = d
+                            .transporter_party_id
+                            .and_then(|id| parties.iter().find(|pt| pt.id == id))
+                            .and_then(|pt| pt.code.as_deref());
+                        matches_query(q, t_name, t_code)
+                            || d.display_number().to_lowercase().contains(&ql)
+                            || d.vehicle_no.to_lowercase().contains(&ql)
+                            || d.driver_name.to_lowercase().contains(&ql)
+                            || d.origin.to_lowercase().contains(&ql)
+                            || d.destination.to_lowercase().contains(&ql)
+                    })
+                    .cloned()
+                    .collect();
+                action = DispatchAction::ExportCsv(exported);
             }
             if ui.button("Refresh").clicked() {
                 action = DispatchAction::Refresh;
@@ -400,44 +424,54 @@ pub fn show(
                                 state.form_error = Some("Enter a valid date (YYYY-MM-DD).".into());
                             } else {
                                 let d = d_res.unwrap();
-                                let freight = opt_dec(&state.freight_text);
-                                let hamali = opt_dec(&state.hamali_text);
-                                let advance = opt_dec(&state.advance_text);
-                                let weight = opt_dec(&state.weight_text);
-                                let pkgs = state.pkgs_text.trim().parse::<i32>().unwrap_or(0);
-                                let transporter_name = state
-                                    .transporter_id
-                                    .and_then(|id| parties.iter().find(|pt| pt.id == id))
-                                    .map(|pt| pt.name.clone());
-                                let linked_bill_no = state.linked_trade_id.and_then(|tid| {
-                                    recent_trades
-                                        .iter()
-                                        .find(|t| t.id == tid)
-                                        .map(Trade::display_number)
-                                });
-                                state.form_error = None;
-                                action = DispatchAction::Post(NewDispatchRequest {
-                                    dispatch_date: d,
-                                    vehicle_no: vno.to_uppercase(),
-                                    transporter_party_id: state.transporter_id,
-                                    transporter_name,
-                                    driver_name: state.driver_name.trim().to_string(),
-                                    driver_phone: state.driver_phone.trim().to_string(),
-                                    origin: state.origin.trim().to_string(),
-                                    destination: state.destination.trim().to_string(),
-                                    linked_trade_id: state.linked_trade_id,
-                                    linked_bill_no,
-                                    pkgs_count: pkgs.max(0),
-                                    weight_kg: weight.max(Decimal::ZERO),
-                                    freight_amount: freight.max(Decimal::ZERO),
-                                    hamali_amount: hamali.max(Decimal::ZERO),
-                                    advance_paid: advance.max(Decimal::ZERO),
-                                    payment_mode: state.payment_mode,
-                                    post_to_ledger: state.post_to_ledger,
-                                    notes: state.notes.trim().to_string(),
-                                    created_by: operator_name.to_string(),
-                                    workstation: Some(workstation.to_string()),
-                                });
+                                let parsed = (|| -> Result<_, String> {
+                                    let freight = parse_opt_decimal(&state.freight_text, "Freight")?;
+                                    let hamali = parse_opt_decimal(&state.hamali_text, "Loading / hamali")?;
+                                    let advance = parse_opt_decimal(&state.advance_text, "Advance paid")?;
+                                    let weight = parse_opt_decimal(&state.weight_text, "Weight (kg)")?;
+                                    let pkgs = parse_opt_pkgs(&state.pkgs_text)?;
+                                    Ok((freight, hamali, advance, weight, pkgs))
+                                })();
+                                match parsed {
+                                    Err(msg) => {
+                                        state.form_error = Some(msg);
+                                    }
+                                    Ok((freight, hamali, advance, weight, pkgs)) => {
+                                        let transporter_name = state
+                                            .transporter_id
+                                            .and_then(|id| parties.iter().find(|pt| pt.id == id))
+                                            .map(|pt| pt.name.clone());
+                                        let linked_bill_no = state.linked_trade_id.and_then(|tid| {
+                                            recent_trades
+                                                .iter()
+                                                .find(|t| t.id == tid)
+                                                .map(Trade::display_number)
+                                        });
+                                        state.form_error = None;
+                                        action = DispatchAction::Post(NewDispatchRequest {
+                                            dispatch_date: d,
+                                            vehicle_no: vno.to_uppercase(),
+                                            transporter_party_id: state.transporter_id,
+                                            transporter_name,
+                                            driver_name: state.driver_name.trim().to_string(),
+                                            driver_phone: state.driver_phone.trim().to_string(),
+                                            origin: state.origin.trim().to_string(),
+                                            destination: state.destination.trim().to_string(),
+                                            linked_trade_id: state.linked_trade_id,
+                                            linked_bill_no,
+                                            pkgs_count: pkgs,
+                                            weight_kg: weight,
+                                            freight_amount: freight,
+                                            hamali_amount: hamali,
+                                            advance_paid: advance,
+                                            payment_mode: state.payment_mode,
+                                            post_to_ledger: state.post_to_ledger,
+                                            notes: state.notes.trim().to_string(),
+                                            created_by: operator_name.to_string(),
+                                            workstation: Some(workstation.to_string()),
+                                        });
+                                    }
+                                }
                             }
                         }
                     });
@@ -720,14 +754,33 @@ pub fn show(
     action
 }
 
-fn opt_dec(raw: &str) -> Decimal {
-    if raw.trim().is_empty() {
-        return Decimal::ZERO;
+fn parse_opt_decimal(raw: &str, label: &str) -> Result<Decimal, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Decimal::ZERO);
     }
-    parse_amount(raw)
+    let val = parse_amount(trimmed)
         .ok()
-        .or_else(|| Decimal::from_str(raw.trim()).ok())
-        .unwrap_or(Decimal::ZERO)
+        .or_else(|| Decimal::from_str(trimmed).ok())
+        .ok_or_else(|| format!("{label} must be a valid number."))?;
+    if val < Decimal::ZERO {
+        return Err(format!("{label} cannot be negative."));
+    }
+    Ok(val)
+}
+
+fn parse_opt_pkgs(raw: &str) -> Result<i32, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    let val = trimmed
+        .parse::<i32>()
+        .map_err(|_| "Packages / crates must be a whole number.".to_string())?;
+    if val < 0 {
+        return Err("Packages / crates cannot be negative.".into());
+    }
+    Ok(val)
 }
 
 fn kpi_card(

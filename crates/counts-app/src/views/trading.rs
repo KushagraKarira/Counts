@@ -60,7 +60,7 @@ pub enum TradeViewAction {
     VoidTrade { trade_id: Uuid, reason: String },
     SaveThermalEscpos(Trade),
     SaveTradePdf(Trade, PageSize),
-    ExportCsv,
+    ExportCsv(Vec<Trade>),
 }
 
 #[derive(Clone)]
@@ -327,7 +327,38 @@ pub fn show(
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Export CSV").clicked() {
-                action = TradeViewAction::ExportCsv;
+                let q = state.search.trim().to_lowercase();
+                let exported: Vec<Trade> = section_trades
+                    .iter()
+                    .copied()
+                    .filter(|t| state.show_voided || t.status == TradeStatus::Posted)
+                    .filter(|t| {
+                        if q.is_empty() {
+                            return true;
+                        }
+                        t.display_number().to_lowercase().contains(&q)
+                            || t.seller_name
+                                .as_deref()
+                                .unwrap_or("")
+                                .to_lowercase()
+                                .contains(&q)
+                            || t.buyer_name
+                                .as_deref()
+                                .unwrap_or("")
+                                .to_lowercase()
+                                .contains(&q)
+                            || t.notes
+                                .as_deref()
+                                .unwrap_or("")
+                                .to_lowercase()
+                                .contains(&q)
+                            || t.lines
+                                .iter()
+                                .any(|l| l.commodity_name.to_lowercase().contains(&q))
+                    })
+                    .cloned()
+                    .collect();
+                action = TradeViewAction::ExportCsv(exported);
             }
             if ui.button("Refresh").clicked() {
                 action = TradeViewAction::Refresh;
@@ -1084,11 +1115,6 @@ fn show_single_form(
                         &mut ch.side,
                         ChargeSide::AddToBuyer,
                         charge_side_label(ChargeSide::AddToBuyer),
-                    );
-                    ui.selectable_value(
-                        &mut ch.side,
-                        ChargeSide::FirmExpense,
-                        charge_side_label(ChargeSide::FirmExpense),
                     );
                 });
             ui.add(egui::TextEdit::singleline(&mut ch.amount).desired_width(90.0));

@@ -11,6 +11,7 @@ pub struct PostedEntryLine {
     pub voucher_date: NaiveDate,
     pub account_id: Uuid,
     pub party_id: Option<Uuid>,
+    pub voucher_party_id: Option<Uuid>,
     pub debit: Decimal,
     pub credit: Decimal,
 }
@@ -82,6 +83,8 @@ pub struct BalanceSheetReport {
     pub total_liabilities_and_equity: Decimal,
     /// `total_assets - total_liabilities_and_equity` (0.00 when opening balances & entries balance).
     pub difference: Decimal,
+    /// Sum of individual party opening Dr/Cr vs Receivable/Payable control account openings.
+    pub party_opening_diff: Decimal,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,7 +155,22 @@ pub fn build_financial_reports(
         closing_signed.insert(acc.id, op);
     }
 
-    // Expense party breakdown (Expenses & Transporter party categories, plus any debit to Expense accounts with party_id)
+    // Reconcile individual party openings (net Dr - Cr) against control accounts 1100/2100 openings.
+    let control_opening_net: Decimal = accounts
+        .iter()
+        .filter(|a| matches!(a.subtype, AccountSubtype::Receivable | AccountSubtype::Payable))
+        .map(account_opening_signed_dr)
+        .sum();
+    let party_opening_net: Decimal = parties
+        .iter()
+        .map(|p| match p.opening_side {
+            BalanceSide::Dr => p.opening_balance.abs().round_dp(2),
+            BalanceSide::Cr => -p.opening_balance.abs().round_dp(2),
+        })
+        .sum();
+    let party_opening_diff = (party_opening_net - control_opening_net).round_dp(2);
+
+    // Expense party breakdown (Expenses & Transporter party categories, attributing header party on dispatch/freight expenses).
     let mut party_exp_map: BTreeMap<Uuid, (String, String, usize, Decimal)> = BTreeMap::new();
     let mut acc_exp_count: HashMap<Uuid, usize> = HashMap::new();
 
@@ -169,18 +187,19 @@ pub fn build_financial_reports(
             *period_dr.entry(e.account_id).or_insert(Decimal::ZERO) += e.debit;
             *period_cr.entry(e.account_id).or_insert(Decimal::ZERO) += e.credit;
 
-            if let Some(acc) = acc_map.get(&e.account_id)
-                && acc.account_type == AccountType::Expense
-                && acc.subtype != AccountSubtype::TradingPurchase
-                && delta != Decimal::ZERO
-            {
-                *acc_exp_count.entry(acc.id).or_insert(0) += 1;
+            let is_operating_expense = acc_map.get(&e.account_id).is_some_and(|acc| {
+                acc.account_type == AccountType::Expense
+                    && acc.subtype != AccountSubtype::TradingPurchase
+            });
+            if is_operating_expense && delta != Decimal::ZERO {
+                *acc_exp_count.entry(e.account_id).or_insert(0) += 1;
             }
 
-            if let Some(pid) = e.party_id
+            if is_operating_expense
+                && delta > Decimal::ZERO
+                && let Some(pid) = e.party_id.or(e.voucher_party_id)
                 && let Some(party) = party_map.get(&pid)
                 && matches!(party.party_type, PartyType::Expenses | PartyType::Transporter)
-                && delta > Decimal::ZERO
             {
                 let item = party_exp_map.entry(pid).or_insert_with(|| {
                     (
@@ -434,6 +453,7 @@ pub fn build_financial_reports(
             retained_earnings,
             total_liabilities_and_equity,
             difference,
+            party_opening_diff,
         },
         expense_breakdown: ExpenseBreakdownReport {
             from_date,
@@ -496,14 +516,14 @@ mod tests {
         let d2 = NaiveDate::from_ymd_opt(2027, 1, 5).unwrap();
         let entries = vec![
             // Direct Purchase 10,000 on credit
-            PostedEntryLine { voucher_date: d1, account_id: pur.id, party_id: None, debit: Decimal::from(10000), credit: Decimal::ZERO },
-            PostedEntryLine { voucher_date: d1, account_id: ap.id, party_id: None, debit: Decimal::ZERO, credit: Decimal::from(10000) },
+            PostedEntryLine { voucher_date: d1, account_id: pur.id, party_id: None, voucher_party_id: None, debit: Decimal::from(10000), credit: Decimal::ZERO },
+            PostedEntryLine { voucher_date: d1, account_id: ap.id, party_id: None, voucher_party_id: None, debit: Decimal::ZERO, credit: Decimal::from(10000) },
             // Direct Sale 15,000 on credit
-            PostedEntryLine { voucher_date: d2, account_id: ar.id, party_id: None, debit: Decimal::from(15000), credit: Decimal::ZERO },
-            PostedEntryLine { voucher_date: d2, account_id: sales.id, party_id: None, debit: Decimal::ZERO, credit: Decimal::from(15000) },
-            // Mandi Fee paid 1,200 cash linked to transporter
-            PostedEntryLine { voucher_date: d2, account_id: fee.id, party_id: Some(transport_party.id), debit: Decimal::from(1200), credit: Decimal::ZERO },
-            PostedEntryLine { voucher_date: d2, account_id: cash.id, party_id: None, debit: Decimal::ZERO, credit: Decimal::from(1200) },
+            PostedEntryLine { voucher_date: d2, account_id: ar.id, party_id: None, voucher_party_id: None, debit: Decimal::from(15000), credit: Decimal::ZERO },
+            PostedEntryLine { voucher_date: d2, account_id: sales.id, party_id: None, voucher_party_id: None, debit: Decimal::ZERO, credit: Decimal::from(15000) },
+            // Mandi Fee paid 1,200 cash linked to transporter via voucher header party_id (matches dispatch/LR pattern)
+            PostedEntryLine { voucher_date: d2, account_id: fee.id, party_id: None, voucher_party_id: Some(transport_party.id), debit: Decimal::from(1200), credit: Decimal::ZERO },
+            PostedEntryLine { voucher_date: d2, account_id: cash.id, party_id: None, voucher_party_id: Some(transport_party.id), debit: Decimal::ZERO, credit: Decimal::from(1200) },
         ];
 
         let bundle = build_financial_reports(
@@ -532,5 +552,33 @@ mod tests {
         assert_eq!(bundle.expense_breakdown.by_party.len(), 1);
         assert_eq!(bundle.expense_breakdown.by_party[0].category, "Fast Logistics");
         assert_eq!(bundle.expense_breakdown.by_party[0].share_pct, Decimal::from(100));
+        assert_eq!(bundle.balance_sheet.party_opening_diff, Decimal::ZERO);
+    }
+
+    #[test]
+    fn party_opening_diff_detects_unlinked_party_openings() {
+        let d = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+        let accounts = vec![
+            mk_acc("1200", "Buyer Receivables", AccountType::Asset, AccountSubtype::Receivable),
+            mk_acc("2100", "Supplier Payables", AccountType::Liability, AccountSubtype::Payable),
+        ];
+        let parties = vec![Party {
+            id: Uuid::new_v4(),
+            firm_id: accounts[0].firm_id,
+            code: Some("P1".into()),
+            name: "Opening Test".into(),
+            party_type: PartyType::Buyer,
+            village_or_city: None,
+            phone: None,
+            gstin: None,
+            opening_balance: Decimal::from(2500),
+            opening_side: BalanceSide::Dr,
+            credit_limit: None,
+            notes: None,
+            is_active: true,
+            created_at: chrono::Utc::now(),
+        }];
+        let bundle = build_financial_reports(d, d, &accounts, &parties, &[]);
+        assert_eq!(bundle.balance_sheet.party_opening_diff, Decimal::from(2500));
     }
 }

@@ -1,6 +1,7 @@
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -158,32 +159,29 @@ pub fn send_escpos_raw(
             let _ = stream.flush();
             Ok(format!("Printed {} bytes to {addr_str}.", payload.len()))
         }
-        ThermalTransport::SystemQueue => {
-            let tmp_path = std::env::temp_dir().join(format!(
-                "counts-thermal-{}.bin",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0)
-            ));
-            fs::write(&tmp_path, &payload)
-                .map_err(|e| format!("Failed to stage print job: {e}"))?;
-            let res = send_via_system_queue(trimmed, &tmp_path);
-            let _ = fs::remove_file(&tmp_path);
-            res
-        }
+        ThermalTransport::SystemQueue => send_via_system_queue(trimmed, &payload),
     }
 }
 
 #[cfg(target_os = "linux")]
-fn send_via_system_queue(queue: &str, tmp_path: &Path) -> Result<String, String> {
+fn send_via_system_queue(queue: &str, payload: &[u8]) -> Result<String, String> {
+    let tmp_path = std::env::temp_dir().join(format!(
+        "counts-thermal-{}.bin",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&tmp_path, payload).map_err(|e| format!("Failed to stage print job: {e}"))?;
     let mut cmd = Command::new("lp");
     cmd.arg("-o").arg("raw");
     if !queue.is_empty() {
         cmd.arg("-d").arg(queue);
     }
-    cmd.arg(tmp_path);
-    let out = cmd.output().map_err(|e| {
+    cmd.arg(&tmp_path);
+    let out = cmd.output();
+    let _ = std::fs::remove_file(&tmp_path);
+    let out = out.map_err(|e| {
         format!("Could not run `lp` (install CUPS or switch to Direct Device mode): {e}")
     })?;
     if out.status.success() {
@@ -202,82 +200,174 @@ fn send_via_system_queue(queue: &str, tmp_path: &Path) -> Result<String, String>
 }
 
 #[cfg(target_os = "windows")]
-fn send_via_system_queue(queue: &str, tmp_path: &Path) -> Result<String, String> {
-    let path_esc = tmp_path.to_string_lossy().replace('\'', "''");
-    let queue_esc = queue.replace('\'', "''");
-    // Direct Win32 RAW spooler write so Windows sends ESC/POS bytes unmodified to Seznik DEV / POS-58.
-    let ps = format!(
-        r#"
-$ErrorActionPreference = 'Stop'
-$printer = '{queue_esc}'
-if ([string]::IsNullOrWhiteSpace($printer)) {{
-    $printer = (Get-CimInstance Win32_Printer | Where-Object {{ $_.Default }} | Select-Object -First 1 -ExpandProperty Name)
-}}
-if ([string]::IsNullOrWhiteSpace($printer)) {{ throw 'No default printer found. Select your Seznik DEV printer in Settings.' }}
-$bytes = [System.IO.File]::ReadAllBytes('{path_esc}')
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public class RawPrinterHelper {{
-    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)]
-    public class DOCINFOA {{
-        [MarshalAs(UnmanagedType.LPStr)] public string pDocName;
-        [MarshalAs(UnmanagedType.LPStr)] public string pOutputFile;
-        [MarshalAs(UnmanagedType.LPStr)] public string pDataType;
-    }}
-    [DllImport("winspool.Drv", EntryPoint="OpenPrinterA", SetLastError=true, CharSet=CharSet.Ansi)]
-    public static extern bool OpenPrinter(string src, out IntPtr hPrinter, IntPtr pd);
-    [DllImport("winspool.Drv", SetLastError=true)]
-    public static extern bool ClosePrinter(IntPtr hPrinter);
-    [DllImport("winspool.Drv", EntryPoint="StartDocPrinterA", SetLastError=true, CharSet=CharSet.Ansi)]
-    public static extern bool StartDocPrinter(IntPtr hPrinter, Int32 level, [In] DOCINFOA di);
-    [DllImport("winspool.Drv", SetLastError=true)]
-    public static extern bool EndDocPrinter(IntPtr hPrinter);
-    [DllImport("winspool.Drv", SetLastError=true)]
-    public static extern bool StartPagePrinter(IntPtr hPrinter);
-    [DllImport("winspool.Drv", SetLastError=true)]
-    public static extern bool EndPagePrinter(IntPtr hPrinter);
-    [DllImport("winspool.Drv", SetLastError=true)]
-    public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, Int32 dwCount, out Int32 dwWritten);
-    public static void Send(string name, byte[] data) {{
-        IntPtr h = IntPtr.Zero;
-        if (!OpenPrinter(name, out h, IntPtr.Zero)) throw new Exception("Cannot open printer: " + name);
-        try {{
-            DOCINFOA di = new DOCINFOA {{ pDocName = "Counts Thermal Slip", pDataType = "RAW" }};
-            if (!StartDocPrinter(h, 1, di)) throw new Exception("StartDocPrinter failed");
-            try {{
-                if (!StartPagePrinter(h)) throw new Exception("StartPagePrinter failed");
-                IntPtr ptr = Marshal.AllocCoTaskMem(data.Length);
-                try {{
-                    Marshal.Copy(data, 0, ptr, data.Length);
-                    int written = 0;
-                    if (!WritePrinter(h, ptr, data.Length, out written)) throw new Exception("WritePrinter failed");
-                }} finally {{ Marshal.FreeCoTaskMem(ptr); }}
-                EndPagePrinter(h);
-            }} finally {{ EndDocPrinter(h); }}
-        }} finally {{ ClosePrinter(h); }}
-    }}
-}}
-"@
-[RawPrinterHelper]::Send($printer, $bytes)
-Write-Output $printer
-"#
-    );
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
-        .output()
-        .map_err(|e| format!("Failed to invoke Windows spooler: {e}"))?;
-    if out.status.success() {
-        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        Ok(format!("Sent raw thermal slip to {name}."))
-    } else {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(format!("Windows thermal print failed: {stderr}"))
+fn send_via_system_queue(queue: &str, payload: &[u8]) -> Result<String, String> {
+    use std::ffi::{OsStr, c_void};
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    #[repr(C)]
+    struct DocInfo1W {
+        p_doc_name: *const u16,
+        p_output_file: *const u16,
+        p_data_type: *const u16,
     }
+
+    #[link(name = "winspool")]
+    unsafe extern "system" {
+        fn GetDefaultPrinterW(psz_buffer: *mut u16, pcch_buffer: *mut u32) -> i32;
+        fn OpenPrinterW(
+            p_printer_name: *const u16,
+            ph_printer: *mut *mut c_void,
+            p_default: *const c_void,
+        ) -> i32;
+        fn ClosePrinter(h_printer: *mut c_void) -> i32;
+        fn StartDocPrinterW(
+            h_printer: *mut c_void,
+            level: u32,
+            p_doc_info: *const DocInfo1W,
+        ) -> u32;
+        fn EndDocPrinter(h_printer: *mut c_void) -> i32;
+        fn StartPagePrinter(h_printer: *mut c_void) -> i32;
+        fn EndPagePrinter(h_printer: *mut c_void) -> i32;
+        fn WritePrinter(
+            h_printer: *mut c_void,
+            p_buf: *const c_void,
+            cb_buf: u32,
+            pc_written: *mut u32,
+        ) -> i32;
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    }
+
+    fn default_printer_name() -> Result<String, String> {
+        let mut needed: u32 = 0;
+        // First call queries the required UTF-16 buffer length (including null terminator).
+        unsafe {
+            GetDefaultPrinterW(ptr::null_mut(), &mut needed);
+        }
+        if needed == 0 {
+            return Err(
+                "No default printer found. Select your Seznik DEV printer in Settings.".into(),
+            );
+        }
+        let mut buf = vec![0u16; needed as usize];
+        let ok = unsafe { GetDefaultPrinterW(buf.as_mut_ptr(), &mut needed) };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!("Could not read default Windows printer: {err}"));
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let name = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+        if name.is_empty() {
+            return Err(
+                "No default printer found. Select your Seznik DEV printer in Settings.".into(),
+            );
+        }
+        Ok(name)
+    }
+
+    let printer_name = if queue.is_empty() {
+        default_printer_name()?
+    } else {
+        queue.to_string()
+    };
+    let printer_w = to_wide(&printer_name);
+    let doc_name_w = to_wide("Counts Thermal Slip");
+    let data_type_w = to_wide("RAW");
+
+    let mut handle: *mut c_void = ptr::null_mut();
+    let opened = unsafe { OpenPrinterW(printer_w.as_ptr(), &mut handle, ptr::null()) };
+    if opened == 0 || handle.is_null() {
+        let err = std::io::Error::last_os_error();
+        return Err(format!(
+            "Cannot open Windows printer '{printer_name}': {err}"
+        ));
+    }
+
+    struct PrinterGuard(*mut c_void);
+    impl Drop for PrinterGuard {
+        fn drop(&mut self) {
+            unsafe {
+                ClosePrinter(self.0);
+            }
+        }
+    }
+    let _guard = PrinterGuard(handle);
+
+    let doc_info = DocInfo1W {
+        p_doc_name: doc_name_w.as_ptr(),
+        p_output_file: ptr::null(),
+        p_data_type: data_type_w.as_ptr(),
+    };
+    let job_id = unsafe { StartDocPrinterW(handle, 1, &doc_info) };
+    if job_id == 0 {
+        let err = std::io::Error::last_os_error();
+        return Err(format!(
+            "Windows StartDocPrinter failed for '{printer_name}': {err}"
+        ));
+    }
+
+    struct DocGuard(*mut c_void);
+    impl Drop for DocGuard {
+        fn drop(&mut self) {
+            unsafe {
+                EndDocPrinter(self.0);
+            }
+        }
+    }
+    let _doc_guard = DocGuard(handle);
+
+    if unsafe { StartPagePrinter(handle) } == 0 {
+        let err = std::io::Error::last_os_error();
+        return Err(format!(
+            "Windows StartPagePrinter failed for '{printer_name}': {err}"
+        ));
+    }
+
+    struct PageGuard(*mut c_void);
+    impl Drop for PageGuard {
+        fn drop(&mut self) {
+            unsafe {
+                EndPagePrinter(self.0);
+            }
+        }
+    }
+    let _page_guard = PageGuard(handle);
+
+    let mut offset = 0usize;
+    while offset < payload.len() {
+        let chunk_len = (payload.len() - offset).min(u32::MAX as usize) as u32;
+        let mut written: u32 = 0;
+        let ok = unsafe {
+            WritePrinter(
+                handle,
+                payload[offset..].as_ptr() as *const c_void,
+                chunk_len,
+                &mut written,
+            )
+        };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!(
+                "Windows WritePrinter failed for '{printer_name}': {err}"
+            ));
+        }
+        if written == 0 {
+            return Err(format!(
+                "Windows WritePrinter stalled after {offset}/{} bytes on '{printer_name}'.",
+                payload.len()
+            ));
+        }
+        offset += written as usize;
+    }
+
+    Ok(format!("Sent raw thermal slip to {printer_name}."))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-fn send_via_system_queue(_queue: &str, _tmp_path: &Path) -> Result<String, String> {
+fn send_via_system_queue(_queue: &str, _payload: &[u8]) -> Result<String, String> {
     Err("Direct OS queue printing is supported on Windows and Linux.".into())
 }
 

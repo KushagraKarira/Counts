@@ -55,7 +55,7 @@ pub enum VoucherViewAction {
     VoidVoucher { voucher_id: Uuid, reason: String },
     SaveThermalEscpos(Voucher),
     SaveVoucherPdf(Voucher, PageSize),
-    ExportCsv,
+    ExportCsv(Vec<Voucher>),
 }
 
 pub struct VoucherSectionState {
@@ -261,7 +261,31 @@ pub fn show(
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Export CSV").clicked() {
-                action = VoucherViewAction::ExportCsv;
+                let q = state.search.trim().to_lowercase();
+                let exported: Vec<Voucher> = vouchers
+                    .iter()
+                    .filter(|v| state.show_voided || v.status == VoucherStatus::Posted)
+                    .filter(|v| {
+                        if q.is_empty() {
+                            return true;
+                        }
+                        v.display_number().to_lowercase().contains(&q)
+                            || v.party_name_snap
+                                .as_deref()
+                                .unwrap_or("")
+                                .to_lowercase()
+                                .contains(&q)
+                            || v.narration.to_lowercase().contains(&q)
+                            || v.notes.to_lowercase().contains(&q)
+                            || v.reference_no
+                                .as_deref()
+                                .unwrap_or("")
+                                .to_lowercase()
+                                .contains(&q)
+                    })
+                    .cloned()
+                    .collect();
+                action = VoucherViewAction::ExportCsv(exported);
             }
             if ui.button("Refresh").clicked() {
                 action = VoucherViewAction::Refresh;

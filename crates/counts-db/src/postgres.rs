@@ -67,7 +67,50 @@ impl PostgresStore {
         let commodities = self.list_commodities(false).await?;
         let opening_balance = self.compute_opening_cash_bank_balance(date).await?;
         let vouchers = self.fetch_vouchers_for_date(date).await?;
-        let summary = summarize_daybook(opening_balance, &vouchers);
+        let mut summary = summarize_daybook(opening_balance, &vouchers);
+
+        // Keep today's Closing Cash/Bank exactly equal to tomorrow's Opening Cash/Bank
+        // by accounting for cash/bank/UPI legs posted via Journal vouchers (e.g. dispatch driver advances).
+        let journal_cash_bank: Vec<(String, Decimal)> = sqlx::query_as(
+            r#"SELECT a.subtype, COALESCE(SUM(ve.debit - ve.credit), 0)
+               FROM voucher_entries ve
+               INNER JOIN vouchers v ON v.id = ve.voucher_id
+               INNER JOIN accounts a ON a.id = ve.account_id
+               WHERE v.firm_id = $1
+                 AND v.status = 'posted'
+                 AND v.voucher_date = $2
+                 AND v.voucher_type = 'journal'
+                 AND a.subtype IN ('cash', 'bank', 'upi')
+               GROUP BY a.subtype"#,
+        )
+        .bind(self.firm_id)
+        .bind(date)
+        .fetch_all(&self.pool)
+        .await?;
+
+        for (subtype, net) in journal_cash_bank {
+            if net.is_zero() {
+                continue;
+            }
+            match subtype.as_str() {
+                "cash" => summary.cash_net += net,
+                "upi" => summary.upi_net += net,
+                "bank" => summary.bank_net += net,
+                _ => {}
+            }
+            if net > Decimal::ZERO {
+                summary.total_receipts += net;
+            } else {
+                summary.total_payments += -net;
+            }
+            summary.closing_balance += net;
+        }
+        summary.total_receipts = summary.total_receipts.round_dp(2);
+        summary.total_payments = summary.total_payments.round_dp(2);
+        summary.cash_net = summary.cash_net.round_dp(2);
+        summary.upi_net = summary.upi_net.round_dp(2);
+        summary.bank_net = summary.bank_net.round_dp(2);
+        summary.closing_balance = summary.closing_balance.round_dp(2);
 
         Ok(DaybookSnapshot {
             date,
@@ -78,6 +121,19 @@ impl PostgresStore {
             vouchers,
             summary,
         })
+    }
+
+    async fn advisory_lock_seq(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        scope: &str,
+    ) -> Result<(), DbError> {
+        let key = format!("{}:{scope}", self.firm_id);
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(key)
+            .execute(&mut **tx)
+            .await?;
+        Ok(())
     }
 
     pub async fn list_commodities(&self, include_archived: bool) -> Result<Vec<Commodity>, DbError> {
@@ -449,12 +505,95 @@ impl PostgresStore {
         .fetch_all(&self.pool)
         .await?;
 
+        let voucher_ids: Vec<Uuid> = rows.iter().map(|r| r.get::<Uuid, _>("id")).collect();
+        let mut trade_details_by_voucher: HashMap<Uuid, TradeLedgerDetail> = HashMap::new();
+        if !voucher_ids.is_empty() {
+            let trade_rows = sqlx::query(
+                r#"SELECT id, voucher_id, bill_prefix, bill_no, trade_mode, notes
+                   FROM trades
+                   WHERE firm_id = $1 AND voucher_id = ANY($2)"#,
+            )
+            .bind(self.firm_id)
+            .bind(&voucher_ids)
+            .fetch_all(&self.pool)
+            .await?;
+
+            if !trade_rows.is_empty() {
+                let trade_ids: Vec<Uuid> =
+                    trade_rows.iter().map(|tr| tr.get::<Uuid, _>("id")).collect();
+
+                let line_rows = sqlx::query(
+                    r#"SELECT trade_id, commodity_name, lot_no, bags_or_crates, gross_weight,
+                              tare_weight, net_weight, rate, amount
+                       FROM trade_lines
+                       WHERE trade_id = ANY($1)
+                       ORDER BY trade_id, line_no"#,
+                )
+                .bind(&trade_ids)
+                .fetch_all(&self.pool)
+                .await?;
+                let mut lines_by_trade: HashMap<Uuid, Vec<TradeLine>> = HashMap::new();
+                for lr in line_rows {
+                    let tid: Uuid = lr.get("trade_id");
+                    lines_by_trade.entry(tid).or_default().push(TradeLine {
+                        commodity_name: lr.get("commodity_name"),
+                        lot_no: lr.get("lot_no"),
+                        bags_or_crates: lr.get("bags_or_crates"),
+                        gross_weight: lr.get("gross_weight"),
+                        tare_weight: lr.get("tare_weight"),
+                        net_weight: lr.get("net_weight"),
+                        rate: lr.get("rate"),
+                        amount: lr.get("amount"),
+                    });
+                }
+
+                let charge_rows = sqlx::query(
+                    r#"SELECT trade_id, label, side, amount
+                       FROM trade_charges
+                       WHERE trade_id = ANY($1)
+                       ORDER BY trade_id, id"#,
+                )
+                .bind(&trade_ids)
+                .fetch_all(&self.pool)
+                .await?;
+                let mut charges_by_trade: HashMap<Uuid, Vec<TradeCharge>> = HashMap::new();
+                for cr in charge_rows {
+                    let tid: Uuid = cr.get("trade_id");
+                    charges_by_trade.entry(tid).or_default().push(TradeCharge {
+                        label: cr.get("label"),
+                        side: ChargeSide::from_db(cr.get::<String, _>("side").as_str()),
+                        amount: cr.get("amount"),
+                    });
+                }
+
+                for tr in trade_rows {
+                    let tid: Uuid = tr.get("id");
+                    let vid: Option<Uuid> = tr.get("voucher_id");
+                    let Some(vid) = vid else { continue };
+                    let bill_prefix: String = tr.get("bill_prefix");
+                    let bill_no: i64 = tr.get("bill_no");
+                    trade_details_by_voucher.insert(
+                        vid,
+                        TradeLedgerDetail {
+                            trade_mode: TradeMode::from_db(
+                                tr.get::<String, _>("trade_mode").as_str(),
+                            ),
+                            bill_no: format!("{bill_prefix}-{bill_no:05}"),
+                            lines: lines_by_trade.remove(&tid).unwrap_or_default(),
+                            charges: charges_by_trade.remove(&tid).unwrap_or_default(),
+                            notes: tr.get("notes"),
+                        },
+                    );
+                }
+            }
+        }
+
         let mut raw_entries = Vec::with_capacity(rows.len());
         for r in rows {
             let vid: Uuid = r.get("id");
             let prefix: String = r.get("voucher_prefix");
             let num: i64 = r.get("voucher_no");
-            let trade_details = self.fetch_trade_detail_by_voucher(vid).await?;
+            let trade_details = trade_details_by_voucher.get(&vid).cloned();
             raw_entries.push(RawPartyEntry {
                 voucher_id: vid,
                 date: r.get("voucher_date"),
@@ -478,71 +617,6 @@ impl PostgresStore {
             base_opening + prior_net,
             raw_entries,
         ))
-    }
-
-    async fn fetch_trade_detail_by_voucher(
-        &self,
-        voucher_id: Uuid,
-    ) -> Result<Option<TradeLedgerDetail>, DbError> {
-        let Some(tr) = sqlx::query(
-            r#"SELECT id, bill_prefix, bill_no, trade_mode, notes
-               FROM trades WHERE firm_id = $1 AND voucher_id = $2 LIMIT 1"#,
-        )
-        .bind(self.firm_id)
-        .bind(voucher_id)
-        .fetch_optional(&self.pool)
-        .await?
-        else {
-            return Ok(None);
-        };
-        let trade_id: Uuid = tr.get("id");
-        let bill_prefix: String = tr.get("bill_prefix");
-        let bill_no: i64 = tr.get("bill_no");
-
-        let line_rows = sqlx::query(
-            r#"SELECT commodity_name, lot_no, bags_or_crates, gross_weight, tare_weight,
-                      net_weight, rate, amount
-               FROM trade_lines WHERE trade_id = $1 ORDER BY line_no"#,
-        )
-        .bind(trade_id)
-        .fetch_all(&self.pool)
-        .await?;
-        let lines = line_rows
-            .into_iter()
-            .map(|lr| TradeLine {
-                commodity_name: lr.get("commodity_name"),
-                lot_no: lr.get("lot_no"),
-                bags_or_crates: lr.get("bags_or_crates"),
-                gross_weight: lr.get("gross_weight"),
-                tare_weight: lr.get("tare_weight"),
-                net_weight: lr.get("net_weight"),
-                rate: lr.get("rate"),
-                amount: lr.get("amount"),
-            })
-            .collect();
-
-        let charge_rows = sqlx::query(
-            r#"SELECT label, side, amount FROM trade_charges WHERE trade_id = $1 ORDER BY id"#,
-        )
-        .bind(trade_id)
-        .fetch_all(&self.pool)
-        .await?;
-        let charges = charge_rows
-            .into_iter()
-            .map(|cr| TradeCharge {
-                label: cr.get("label"),
-                side: ChargeSide::from_db(cr.get::<String, _>("side").as_str()),
-                amount: cr.get("amount"),
-            })
-            .collect();
-
-        Ok(Some(TradeLedgerDetail {
-            trade_mode: TradeMode::from_db(tr.get::<String, _>("trade_mode").as_str()),
-            bill_no: format!("{bill_prefix}-{bill_no:05}"),
-            lines,
-            charges,
-            notes: tr.get("notes"),
-        }))
     }
 
     pub async fn create_party(&self, req: NewPartyRequest) -> Result<Party, DbError> {
@@ -739,6 +813,8 @@ impl PostgresStore {
         }
 
         let mut tx = self.pool.begin().await?;
+        self.advisory_lock_seq(&mut tx, &format!("voucher:{prefix}"))
+            .await?;
 
         let next_no: i64 = sqlx::query_scalar(
             r#"SELECT COALESCE(MAX(voucher_no), 0) + 1
@@ -956,6 +1032,8 @@ impl PostgresStore {
         let prefix = VoucherType::Journal.prefix();
 
         let mut tx = self.pool.begin().await?;
+        self.advisory_lock_seq(&mut tx, &format!("voucher:{prefix}"))
+            .await?;
         let next_no: i64 = sqlx::query_scalar(
             r#"SELECT COALESCE(MAX(voucher_no), 0) + 1
                FROM vouchers
@@ -1061,6 +1139,42 @@ impl PostgresStore {
         workstation: Option<&str>,
     ) -> Result<(), DbError> {
         let mut tx = self.pool.begin().await?;
+        let owned_by_trade: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM trades WHERE firm_id = $1 AND voucher_id = $2 LIMIT 1"#,
+        )
+        .bind(self.firm_id)
+        .bind(voucher_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if owned_by_trade.is_some() {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "This voucher belongs to a Purchase/Sale bill. Void it from the Purchase or Sale screen.".into(),
+            )));
+        }
+        let owned_by_cn: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM credit_notes WHERE firm_id = $1 AND voucher_id = $2 LIMIT 1"#,
+        )
+        .bind(self.firm_id)
+        .bind(voucher_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if owned_by_cn.is_some() {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "This voucher belongs to a Credit/Debit Note. Void it from the Credit Notes screen.".into(),
+            )));
+        }
+        let owned_by_dispatch: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM dispatches WHERE firm_id = $1 AND voucher_id = $2 LIMIT 1"#,
+        )
+        .bind(self.firm_id)
+        .bind(voucher_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if owned_by_dispatch.is_some() {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "This voucher belongs to a Vehicle Dispatch. Void it from the Dispatch screen.".into(),
+            )));
+        }
         let updated = sqlx::query(
             r#"UPDATE vouchers
                SET status = 'voided', void_reason = $3, updated_at = now()
@@ -1161,30 +1275,37 @@ impl PostgresStore {
         .fetch_all(&self.pool)
         .await?;
 
-        let mut vouchers = Vec::with_capacity(rows.len());
-        for r in rows {
-            let id: Uuid = r.get("id");
+        let voucher_ids: Vec<Uuid> = rows.iter().map(|r| r.get::<Uuid, _>("id")).collect();
+        let mut entries_by_voucher: HashMap<Uuid, Vec<VoucherEntry>> = HashMap::new();
+        if !voucher_ids.is_empty() {
             let entry_rows = sqlx::query(
                 r#"SELECT id, voucher_id, line_no, account_id, party_id, debit, credit, memo
-                   FROM voucher_entries WHERE voucher_id = $1 ORDER BY line_no"#,
+                   FROM voucher_entries
+                   WHERE voucher_id = ANY($1)
+                   ORDER BY voucher_id, line_no"#,
             )
-            .bind(id)
+            .bind(&voucher_ids)
             .fetch_all(&self.pool)
             .await?;
-
-            let entries = entry_rows
-                .into_iter()
-                .map(|er| VoucherEntry {
+            for er in entry_rows {
+                let vid: Uuid = er.get("voucher_id");
+                entries_by_voucher.entry(vid).or_default().push(VoucherEntry {
                     id: er.get("id"),
-                    voucher_id: er.get("voucher_id"),
+                    voucher_id: vid,
                     line_no: er.get("line_no"),
                     account_id: er.get("account_id"),
                     party_id: er.get("party_id"),
                     debit: er.get("debit"),
                     credit: er.get("credit"),
                     memo: er.get("memo"),
-                })
-                .collect();
+                });
+            }
+        }
+
+        let mut vouchers = Vec::with_capacity(rows.len());
+        for r in rows {
+            let id: Uuid = r.get("id");
+            let entries = entries_by_voucher.remove(&id).unwrap_or_default();
 
             vouchers.push(Voucher {
                 id,
@@ -1239,21 +1360,23 @@ impl PostgresStore {
         .fetch_all(&self.pool)
         .await?;
 
-        let mut trades = Vec::with_capacity(rows.len());
-        for r in rows {
-            let id: Uuid = r.get("id");
+        let trade_ids: Vec<Uuid> = rows.iter().map(|r| r.get::<Uuid, _>("id")).collect();
+        let mut lines_by_trade: HashMap<Uuid, Vec<TradeLine>> = HashMap::new();
+        let mut charges_by_trade: HashMap<Uuid, Vec<TradeCharge>> = HashMap::new();
+        if !trade_ids.is_empty() {
             let line_rows = sqlx::query(
-                r#"SELECT commodity_name, lot_no, bags_or_crates, gross_weight, tare_weight,
-                          net_weight, rate, amount
-                   FROM trade_lines WHERE trade_id = $1 ORDER BY line_no"#,
+                r#"SELECT trade_id, commodity_name, lot_no, bags_or_crates, gross_weight,
+                          tare_weight, net_weight, rate, amount
+                   FROM trade_lines
+                   WHERE trade_id = ANY($1)
+                   ORDER BY trade_id, line_no"#,
             )
-            .bind(id)
+            .bind(&trade_ids)
             .fetch_all(&self.pool)
             .await?;
-
-            let lines = line_rows
-                .into_iter()
-                .map(|lr| TradeLine {
+            for lr in line_rows {
+                let tid: Uuid = lr.get("trade_id");
+                lines_by_trade.entry(tid).or_default().push(TradeLine {
                     commodity_name: lr.get("commodity_name"),
                     lot_no: lr.get("lot_no"),
                     bags_or_crates: lr.get("bags_or_crates"),
@@ -1262,24 +1385,33 @@ impl PostgresStore {
                     net_weight: lr.get("net_weight"),
                     rate: lr.get("rate"),
                     amount: lr.get("amount"),
-                })
-                .collect();
+                });
+            }
 
             let charge_rows = sqlx::query(
-                r#"SELECT label, side, amount FROM trade_charges WHERE trade_id = $1"#,
+                r#"SELECT trade_id, label, side, amount
+                   FROM trade_charges
+                   WHERE trade_id = ANY($1)
+                   ORDER BY trade_id, id"#,
             )
-            .bind(id)
+            .bind(&trade_ids)
             .fetch_all(&self.pool)
             .await?;
-
-            let charges = charge_rows
-                .into_iter()
-                .map(|cr| TradeCharge {
+            for cr in charge_rows {
+                let tid: Uuid = cr.get("trade_id");
+                charges_by_trade.entry(tid).or_default().push(TradeCharge {
                     label: cr.get("label"),
                     side: ChargeSide::from_db(cr.get::<String, _>("side").as_str()),
                     amount: cr.get("amount"),
-                })
-                .collect();
+                });
+            }
+        }
+
+        let mut trades = Vec::with_capacity(rows.len());
+        for r in rows {
+            let id: Uuid = r.get("id");
+            let lines = lines_by_trade.remove(&id).unwrap_or_default();
+            let charges = charges_by_trade.remove(&id).unwrap_or_default();
 
             trades.push(Trade {
                 id,
@@ -1326,6 +1458,10 @@ impl PostgresStore {
 
         let prefix = req.trade_mode.prefix();
         let mut tx = self.pool.begin().await?;
+        self.advisory_lock_seq(&mut tx, &format!("trade:{prefix}"))
+            .await?;
+        self.advisory_lock_seq(&mut tx, &format!("voucher:{prefix}"))
+            .await?;
 
         let next_bill_no: i64 = sqlx::query_scalar(
             r#"SELECT COALESCE(MAX(bill_no), 0) + 1
@@ -1506,6 +1642,21 @@ impl PostgresStore {
         workstation: Option<&str>,
     ) -> Result<(), DbError> {
         let mut tx = self.pool.begin().await?;
+        let linked_cn: Option<(String, i64)> = sqlx::query_as(
+            r#"SELECT note_prefix, note_no
+               FROM credit_notes
+               WHERE firm_id = $1 AND original_trade_id = $2 AND status = 'posted'
+               LIMIT 1"#,
+        )
+        .bind(self.firm_id)
+        .bind(trade_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((prefix, no)) = linked_cn {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                format!("Void credit/debit note {prefix}-{no:05} before voiding this trade."),
+            )));
+        }
         let voucher_id: Option<Option<Uuid>> = sqlx::query_scalar(
             r#"UPDATE trades SET status = 'voided'
                WHERE id = $1 AND firm_id = $2 AND status = 'posted'
@@ -1673,6 +1824,7 @@ impl PostgresStore {
         }
 
         let mut tx = self.pool.begin().await?;
+        self.advisory_lock_seq(&mut tx, "crate:CR").await?;
         let next_no: i64 = sqlx::query_scalar(
             r#"SELECT COALESCE(MAX(movement_no), 0) + 1
                FROM crate_movements
@@ -2325,7 +2477,8 @@ impl PostgresStore {
         let parties: Vec<Party> = party_rows.iter().map(party_from_row).collect();
 
         let entry_rows = sqlx::query(
-            r#"SELECT v.voucher_date, ve.account_id, ve.party_id, ve.debit, ve.credit
+            r#"SELECT v.voucher_date, ve.account_id, ve.party_id, v.party_id AS voucher_party_id,
+                      ve.debit, ve.credit
                FROM voucher_entries ve
                JOIN vouchers v ON v.id = ve.voucher_id
                WHERE v.firm_id = $1
@@ -2343,6 +2496,7 @@ impl PostgresStore {
                 voucher_date: r.get("voucher_date"),
                 account_id: r.get("account_id"),
                 party_id: r.get("party_id"),
+                voucher_party_id: r.get("voucher_party_id"),
                 debit: r.get("debit"),
                 credit: r.get("credit"),
             })
@@ -2433,6 +2587,10 @@ impl PostgresStore {
             build_credit_note_entries(voucher_id, &req, sales_acc, recv_acc, pur_acc, pay_acc)?;
 
         let mut tx = self.pool.begin().await?;
+        self.advisory_lock_seq(&mut tx, &format!("credit_note:{prefix}"))
+            .await?;
+        self.advisory_lock_seq(&mut tx, &format!("voucher:{prefix}"))
+            .await?;
         let next_no: i64 = sqlx::query_scalar(
             r#"SELECT COALESCE(MAX(note_no), 0) + 1
                FROM credit_notes
@@ -2860,6 +3018,10 @@ impl PostgresStore {
         };
 
         let mut tx = self.pool.begin().await?;
+        self.advisory_lock_seq(&mut tx, "dispatch:LR").await?;
+        if voucher_id.is_some() {
+            self.advisory_lock_seq(&mut tx, "voucher:LR").await?;
+        }
         let next_no: i64 = sqlx::query_scalar(
             r#"SELECT COALESCE(MAX(dispatch_no), 0) + 1
                FROM dispatches

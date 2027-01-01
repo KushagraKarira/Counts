@@ -1,4 +1,4 @@
-use crate::theme::{Palette, semibold_text};
+use crate::theme::Palette;
 use counts_core::{Commodity, Party, format_code_name, matches_query, rank_match};
 use eframe::egui::{self, Color32, CornerRadius, Popup, PopupCloseBehavior, RichText, Stroke};
 use uuid::Uuid;
@@ -379,16 +379,11 @@ fn picker_row_button(
     let max_meta_w = if meta.is_some() { 78.0 } else { 8.0 };
     let name_str = truncate_chars(name, (((rect.right() - x - max_meta_w) / 6.8) as usize).max(8));
     let name_font = if selected {
-        semibold_text(name_str.clone(), 12.5, name_color)
+        egui::FontId::new(12.5, egui::FontFamily::Name(crate::theme::FONT_SEMIBOLD.into()))
     } else {
-        RichText::new(name_str.clone()).size(12.5).color(name_color)
+        egui::FontId::proportional(12.5)
     };
-    let name_galley = ui.painter().layout_no_wrap(
-        name_str,
-        egui::FontId::proportional(12.5),
-        name_color,
-    );
-    let _ = name_font;
+    let name_galley = ui.painter().layout_no_wrap(name_str, name_font, name_color);
     ui.painter().galley(
         egui::pos2(x, cy - name_galley.size().y * 0.5),
         name_galley,

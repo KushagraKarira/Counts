@@ -17,7 +17,7 @@ pub enum CreditNotesAction {
     Post(NewCreditNoteRequest),
     Void { note_id: Uuid, reason: String },
     ExportPdf { note: CreditNote, size: PageSize },
-    ExportCsv,
+    ExportCsv(Vec<CreditNote>),
 }
 
 pub struct CreditNotesState {
@@ -104,7 +104,29 @@ pub fn show(
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Export CSV").clicked() {
-                action = CreditNotesAction::ExportCsv;
+                let q = state.search.trim();
+                let ql = q.to_lowercase();
+                let exported: Vec<CreditNote> = notes_list
+                    .iter()
+                    .filter(|n| state.show_voided || n.status != CreditNoteStatus::Voided)
+                    .filter(|n| {
+                        if q.is_empty() {
+                            return true;
+                        }
+                        let party_code = parties
+                            .iter()
+                            .find(|pt| pt.id == n.party_id)
+                            .and_then(|pt| pt.code.as_deref());
+                        matches_query(q, &n.party_name, party_code)
+                            || n.display_number().to_lowercase().contains(&ql)
+                            || n.original_bill_no
+                                .as_deref()
+                                .is_some_and(|b| b.to_lowercase().contains(&ql))
+                            || n.reason.to_lowercase().contains(&ql)
+                    })
+                    .cloned()
+                    .collect();
+                action = CreditNotesAction::ExportCsv(exported);
             }
             if ui.button("Refresh").clicked() {
                 action = CreditNotesAction::Refresh;

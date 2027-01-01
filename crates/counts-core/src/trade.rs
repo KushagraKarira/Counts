@@ -342,6 +342,12 @@ pub fn build_trade_voucher(
     if totals.gross_amount <= Decimal::ZERO {
         return Err(CoreError::NonPositiveAmount);
     }
+    if totals.firm_expenses > Decimal::ZERO {
+        return Err(CoreError::InvalidVoucher(
+            "Record firm expenses in Payments or Journal so Cash/Bank or the vendor payable is booked properly."
+                .into(),
+        ));
+    }
 
     match req.trade_mode {
         TradeMode::CommissionAgency => {
@@ -599,5 +605,35 @@ mod tests {
             build_trade_voucher(Uuid::new_v4(), 1, "INV-00001", &req, sample_accs()).unwrap();
         assert_eq!(totals.buyer_net, Decimal::from(18500));
         assert_eq!(v.entries.len(), 2);
+    }
+
+    #[test]
+    fn firm_expense_charge_is_rejected_in_trade_voucher() {
+        let req = NewTradeRequest {
+            trade_date: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            trade_mode: TradeMode::CommissionAgency,
+            seller_party_id: Some(Uuid::new_v4()),
+            seller_name: Some("Farmer".into()),
+            buyer_party_id: Some(Uuid::new_v4()),
+            buyer_name: Some("Buyer".into()),
+            lines: vec![TradeLine::compute(
+                "Mango".into(),
+                None,
+                10,
+                Decimal::from(100),
+                Decimal::ZERO,
+                Decimal::from(100),
+                Decimal::from(50),
+            )],
+            charges: vec![TradeCharge {
+                label: "Tea".into(),
+                side: ChargeSide::FirmExpense,
+                amount: Decimal::from(100),
+            }],
+            notes: None,
+            created_by: "Owner".into(),
+            workstation: None,
+        };
+        assert!(build_trade_voucher(Uuid::new_v4(), 1, "PT-00001", &req, sample_accs()).is_err());
     }
 }

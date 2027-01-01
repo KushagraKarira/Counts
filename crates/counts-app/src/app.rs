@@ -42,6 +42,7 @@ use counts_print::{
     send_escpos_raw,
 };
 use eframe::egui::{self, RichText};
+use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
 use std::sync::Arc;
@@ -131,10 +132,14 @@ pub struct CountsApp {
     update_banner_dismissed: bool,
     toast: Option<Toast>,
 
+    // Async thermal printer spooler channel
+    egui_ctx: egui::Context,
+    pending_print: Option<Receiver<Result<String, String>>>,
+
     // Multi-PC live auto-refresh via PostgreSQL LISTEN/NOTIFY
     live_rx: Option<Receiver<String>>,
     live_connected: Option<Arc<AtomicBool>>,
-    live_dirty: bool,
+    live_dirty_tables: HashSet<String>,
     live_last_event: Option<Instant>,
     live_last_refresh: Option<Instant>,
 }
@@ -198,9 +203,11 @@ impl CountsApp {
             updater,
             update_banner_dismissed: false,
             toast: None,
+            egui_ctx: cc.egui_ctx.clone(),
+            pending_print: None,
             live_rx: None,
             live_connected: None,
-            live_dirty: false,
+            live_dirty_tables: HashSet::new(),
             live_last_event: None,
             live_last_refresh: None,
         };
@@ -259,7 +266,7 @@ impl CountsApp {
                 let (rx, connected) = backend.spawn_live_listener(ctx.clone());
                 self.live_rx = Some(rx);
                 self.live_connected = Some(connected);
-                self.live_dirty = false;
+                self.live_dirty_tables.clear();
                 self.needs_root_bootstrap = needs_bootstrap;
                 self.backend = Some(backend);
                 self.current_user = None;
@@ -391,28 +398,45 @@ impl CountsApp {
         self.backend = None;
         self.live_rx = None;
         self.live_connected = None;
-        self.live_dirty = false;
+        self.live_dirty_tables.clear();
         self.live_last_event = None;
         self.live_last_refresh = None;
         self.needs_root_bootstrap = false;
+    }
+
+    fn poll_print(&mut self) {
+        let done = self.pending_print.as_ref().and_then(|rx| match rx.try_recv() {
+            Ok(res) => Some(Some(res)),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(None),
+        });
+        if let Some(outcome) = done {
+            self.pending_print = None;
+            match outcome {
+                Some(Ok(msg)) => self.notify(msg, false),
+                Some(Err(err)) => self.notify(err, true),
+                None => self.notify("Print job exited unexpectedly.", true),
+            }
+        }
     }
 
     fn poll_live_updates(&mut self, ctx: &egui::Context) {
         let mut got_change = false;
         if let Some(ref rx) = self.live_rx {
             while let Ok(payload) = rx.try_recv() {
-                if !payload.is_empty() {
+                let tbl = payload.trim();
+                if !tbl.is_empty() {
+                    self.live_dirty_tables.insert(tbl.to_string());
                     got_change = true;
                 }
             }
         }
         if got_change && self.current_user.is_some() {
-            self.live_dirty = true;
             self.live_last_event = Some(Instant::now());
             ctx.request_repaint_after(Duration::from_millis(420));
         }
 
-        if self.live_dirty
+        if !self.live_dirty_tables.is_empty()
             && self.current_user.is_some()
             && let Some(last_ev) = self.live_last_event
         {
@@ -422,16 +446,82 @@ impl CountsApp {
                 .live_last_refresh
                 .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(800));
             if debounced && cooled {
-                self.live_dirty = false;
+                let tables = std::mem::take(&mut self.live_dirty_tables);
                 self.live_last_refresh = Some(now);
-                self.refresh_snapshot();
+                self.refresh_for_tables(&tables);
             } else {
                 ctx.request_repaint_after(Duration::from_millis(200));
             }
         }
     }
 
-    fn refresh_snapshot(&mut self) {
+    fn refresh_for_tables(&mut self, tables: &HashSet<String>) {
+        let has = |name: &str| tables.contains(name);
+        let vouchers_changed = has("vouchers") || has("voucher_bill_allocations");
+        let trades_changed = has("trades");
+        let cn_changed = has("credit_notes");
+        let disp_changed = has("dispatches");
+        let crates_changed = has("crate_movements") || has("crate_types");
+        let parties_changed = has("parties");
+        let commodities_changed = has("commodities");
+        let firms_changed = has("firms");
+        let users_changed = has("users");
+
+        let ledger_changed = vouchers_changed || trades_changed || cn_changed || disp_changed;
+        let known_any = ledger_changed
+            || crates_changed
+            || parties_changed
+            || commodities_changed
+            || firms_changed
+            || users_changed;
+        if !known_any {
+            // Unknown table payload: safely refresh everything.
+            self.refresh_snapshot();
+            return;
+        }
+
+        if ledger_changed || parties_changed || commodities_changed || firms_changed {
+            self.refresh_daybook();
+        }
+        if vouchers_changed || trades_changed || cn_changed || disp_changed {
+            self.refresh_receipts();
+            self.refresh_payments();
+            self.refresh_journals();
+        }
+        if trades_changed || cn_changed {
+            self.refresh_purchases();
+            self.refresh_sales();
+            self.refresh_recent_trades();
+        }
+        if cn_changed || trades_changed {
+            self.refresh_credit_notes();
+        }
+        if disp_changed || trades_changed {
+            self.refresh_dispatches();
+        }
+        if ledger_changed || parties_changed {
+            self.refresh_parties();
+            self.refresh_ageing();
+        }
+        if crates_changed || parties_changed {
+            self.refresh_crates();
+        }
+        if (ledger_changed || parties_changed || commodities_changed) && self.can_view_mis() {
+            self.refresh_mis();
+        }
+        if (ledger_changed || parties_changed) && self.can_view_reports() {
+            self.refresh_day_summary();
+            self.refresh_financials();
+        }
+        if users_changed && self.can_manage_staff() {
+            self.refresh_users();
+        }
+        if (parties_changed || commodities_changed) && self.can_manage_masters() {
+            self.refresh_masters();
+        }
+    }
+
+    fn refresh_daybook(&mut self) {
         let Some(ref backend) = self.backend else {
             return;
         };
@@ -442,10 +532,28 @@ impl CountsApp {
             }
             Err(e) => self.notify(format!("Failed to load firm data: {e}"), true),
         }
+    }
+
+    fn refresh_recent_trades(&mut self) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        let bill_from = self.selected_date - chrono::Duration::days(180);
+        if let Ok(trades) = backend.load_trades_range(bill_from, self.selected_date) {
+            self.recent_trades = trades;
+        }
+    }
+
+    fn refresh_snapshot(&mut self) {
+        if self.backend.is_none() {
+            return;
+        }
+        self.refresh_daybook();
         self.refresh_receipts();
         self.refresh_payments();
         self.refresh_purchases();
         self.refresh_sales();
+        self.refresh_recent_trades();
         self.refresh_credit_notes();
         self.refresh_dispatches();
         self.refresh_journals();
@@ -477,37 +585,38 @@ impl CountsApp {
                 return;
             }
         };
-        match send_escpos_raw(
-            transport,
-            &self.config.default_printer_target,
-            bytes,
-            self.config.printer_copies,
-            self.config.printer_auto_cut,
-        ) {
-            Ok(msg) => self.notify(msg, false),
-            Err(err) => self.notify(err, true),
+        if self.pending_print.is_some() {
+            self.notify("Another thermal print job is still sending...", true);
+            return;
         }
+        let target = self.config.default_printer_target.clone();
+        let copies = self.config.printer_copies;
+        let auto_cut = self.config.printer_auto_cut;
+        let data = bytes.to_vec();
+        let ctx = self.egui_ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        self.pending_print = Some(rx);
+        self.notify("Sending to thermal printer...", false);
+        thread::spawn(move || {
+            let res = send_escpos_raw(transport, &target, &data, copies, auto_cut);
+            let _ = tx.send(res);
+            ctx.request_repaint();
+        });
     }
 
     fn refresh_dispatches(&mut self) {
-        let (disp_res, trades_opt) = {
+        let disp_res = {
             let Some(ref backend) = self.backend else {
                 return;
             };
-            let res = backend.load_dispatches_range(
+            backend.load_dispatches_range(
                 self.dispatch_state.from_date,
                 self.dispatch_state.to_date,
-            );
-            let bill_from = self.selected_date - chrono::Duration::days(180);
-            let trades_opt = backend.load_trades_range(bill_from, self.selected_date).ok();
-            (res, trades_opt)
+            )
         };
         match disp_res {
             Ok(list) => self.dispatches = list,
             Err(e) => self.notify(format!("Failed to load dispatches: {e}"), true),
-        }
-        if let Some(trades) = trades_opt {
-            self.recent_trades = trades;
         }
     }
 
@@ -590,8 +699,8 @@ impl CountsApp {
                 let name = format!("{}-gatepass.bin", dispatch.display_number());
                 self.send_thermal_escpos(&name, &bytes);
             }
-            DispatchAction::ExportCsv => {
-                let bytes = export_dispatches_csv(&self.dispatches);
+            DispatchAction::ExportCsv(rows) => {
+                let bytes = export_dispatches_csv(&rows);
                 let name = format!("dispatches-{}.csv", self.selected_date.format("%Y-%m-%d"));
                 self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
             }
@@ -599,24 +708,18 @@ impl CountsApp {
     }
 
     fn refresh_credit_notes(&mut self) {
-        let (cn_res, trades_opt) = {
+        let cn_res = {
             let Some(ref backend) = self.backend else {
                 return;
             };
-            let cn_res = backend.load_credit_notes_range(
+            backend.load_credit_notes_range(
                 self.credit_notes_state.from_date,
                 self.credit_notes_state.to_date,
-            );
-            let bill_from = self.selected_date - chrono::Duration::days(180);
-            let trades_opt = backend.load_trades_range(bill_from, self.selected_date).ok();
-            (cn_res, trades_opt)
+            )
         };
         match cn_res {
             Ok(list) => self.credit_notes = list,
             Err(e) => self.notify(format!("Failed to load credit notes: {e}"), true),
-        }
-        if let Some(trades) = trades_opt {
-            self.recent_trades = trades;
         }
     }
 
@@ -676,8 +779,8 @@ impl CountsApp {
                 let name = format!("{}-{}.pdf", note.display_number(), size.label());
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
             }
-            CreditNotesAction::ExportCsv => {
-                let bytes = export_credit_notes_csv(&self.credit_notes);
+            CreditNotesAction::ExportCsv(rows) => {
+                let bytes = export_credit_notes_csv(&rows);
                 let name = format!("credit-notes-{}.csv", self.selected_date.format("%Y-%m-%d"));
                 self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
             }
@@ -851,16 +954,12 @@ impl CountsApp {
                 let name = format!("{}-{}.pdf", v.display_number(), size.label());
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
             }
-            VoucherViewAction::ExportCsv => {
-                let list = match section {
-                    VoucherSection::Receipts => &self.receipts,
-                    VoucherSection::Payments => &self.payments,
-                };
+            VoucherViewAction::ExportCsv(rows) => {
                 let kind = match section {
                     VoucherSection::Receipts => "receipts",
                     VoucherSection::Payments => "payments",
                 };
-                let bytes = export_vouchers_csv(list);
+                let bytes = export_vouchers_csv(&rows);
                 let name = format!("{kind}-{}.csv", self.selected_date.format("%Y-%m-%d"));
                 self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
             }
@@ -1000,16 +1099,12 @@ impl CountsApp {
                 let name = format!("{}-{}.pdf", t.display_number(), size.label());
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
             }
-            TradeViewAction::ExportCsv => {
-                let list = match section {
-                    TradeSection::Purchase => &self.purchase_trades,
-                    TradeSection::Sale => &self.sale_trades,
-                };
+            TradeViewAction::ExportCsv(rows) => {
                 let kind = match section {
                     TradeSection::Purchase => "purchases",
                     TradeSection::Sale => "sales",
                 };
-                let bytes = export_trades_csv(list);
+                let bytes = export_trades_csv(&rows);
                 let name = format!("{kind}-{}.csv", self.selected_date.format("%Y-%m-%d"));
                 self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
             }
@@ -2122,6 +2217,8 @@ impl eframe::App for CountsApp {
 
         // Poll background PostgreSQL connection attempt
         self.poll_connect(&ctx);
+        // Poll background thermal print job completion
+        self.poll_print();
         // Poll background LISTEN/NOTIFY events for multi-PC live auto-refresh
         self.poll_live_updates(&ctx);
 

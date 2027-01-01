@@ -477,7 +477,51 @@ impl MemoryStore {
             .collect();
         day_vouchers.reverse();
 
-        let summary = summarize_daybook(base_opening + prior_net, &day_vouchers);
+        let mut summary = summarize_daybook(base_opening + prior_net, &day_vouchers);
+        let mut cash_net = Decimal::ZERO;
+        let mut upi_net = Decimal::ZERO;
+        let mut bank_net = Decimal::ZERO;
+        for v in self.vouchers.iter().filter(|v| {
+            v.status == VoucherStatus::Posted
+                && v.voucher_date == date
+                && v.voucher_type == VoucherType::Journal
+        }) {
+            for e in &v.entries {
+                let net = e.debit - e.credit;
+                if net.is_zero() {
+                    continue;
+                }
+                if let Some(acc) = self.accounts.iter().find(|a| a.id == e.account_id) {
+                    match acc.subtype {
+                        AccountSubtype::Cash => cash_net += net,
+                        AccountSubtype::Upi => upi_net += net,
+                        AccountSubtype::Bank => bank_net += net,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        for (slot, net) in [
+            (&mut summary.cash_net, cash_net),
+            (&mut summary.upi_net, upi_net),
+            (&mut summary.bank_net, bank_net),
+        ] {
+            if !net.is_zero() {
+                *slot += net;
+                if net > Decimal::ZERO {
+                    summary.total_receipts += net;
+                } else {
+                    summary.total_payments += -net;
+                }
+                summary.closing_balance += net;
+            }
+        }
+        summary.total_receipts = summary.total_receipts.round_dp(2);
+        summary.total_payments = summary.total_payments.round_dp(2);
+        summary.cash_net = summary.cash_net.round_dp(2);
+        summary.upi_net = summary.upi_net.round_dp(2);
+        summary.bank_net = summary.bank_net.round_dp(2);
+        summary.closing_balance = summary.closing_balance.round_dp(2);
         DaybookSnapshot {
             date,
             firm: self.firm.clone(),
@@ -677,6 +721,21 @@ impl MemoryStore {
         actor: &str,
         workstation: Option<&str>,
     ) -> Result<(), DbError> {
+        if self.trades.iter().any(|t| t.voucher_id == Some(voucher_id)) {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "This voucher belongs to a Purchase/Sale bill. Void it from the Purchase or Sale screen.".into(),
+            )));
+        }
+        if self.credit_notes.iter().any(|n| n.voucher_id == Some(voucher_id)) {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "This voucher belongs to a Credit/Debit Note. Void it from the Credit Notes screen.".into(),
+            )));
+        }
+        if self.dispatches.iter().any(|d| d.voucher_id == Some(voucher_id)) {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "This voucher belongs to a Vehicle Dispatch. Void it from the Dispatch screen.".into(),
+            )));
+        }
         let v = self
             .vouchers
             .iter_mut()
@@ -1117,6 +1176,14 @@ impl MemoryStore {
         actor: &str,
         workstation: Option<&str>,
     ) -> Result<(), DbError> {
+        if let Some(cn) = self.credit_notes.iter().find(|n| {
+            n.original_trade_id == Some(trade_id) && n.status == CreditNoteStatus::Posted
+        }) {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(format!(
+                "Void credit/debit note {} before voiding this trade.",
+                cn.display_number()
+            ))));
+        }
         let t = self
             .trades
             .iter_mut()
@@ -1735,6 +1802,7 @@ impl MemoryStore {
                     voucher_date: v.voucher_date,
                     account_id: e.account_id,
                     party_id: e.party_id,
+                    voucher_party_id: v.party_id,
                     debit: e.debit,
                     credit: e.credit,
                 });
@@ -2603,5 +2671,160 @@ mod tests {
             fin_void.profit_and_loss.total_expenses,
             fin_before.profit_and_loss.total_expenses
         );
+    }
+
+    #[test]
+    fn daybook_closing_matches_next_day_opening_with_dispatch_advance() {
+        let today = NaiveDate::from_ymd_opt(2026, 4, 20).unwrap();
+        let tomorrow = today.succ_opt().unwrap();
+        let mut store = MemoryStore::with_sample_data(today);
+
+        let transporter = store
+            .upsert_party(
+                None,
+                PartyFormRequest {
+                    code: Some("DRT".into()),
+                    name: "Daybook Roadlines".into(),
+                    party_type: PartyType::Transporter,
+                    village_or_city: None,
+                    phone: None,
+                    gstin: None,
+                    opening_balance: Decimal::ZERO,
+                    opening_side: BalanceSide::Cr,
+                    credit_limit: None,
+                    notes: None,
+                },
+            )
+            .unwrap();
+
+        let day_before = store.load_daybook(today);
+        let d = store
+            .post_dispatch(NewDispatchRequest {
+                dispatch_date: today,
+                vehicle_no: "MH15XY9999".into(),
+                transporter_party_id: Some(transporter.id),
+                transporter_name: Some(transporter.name.clone()),
+                driver_name: "Driver".into(),
+                driver_phone: "".into(),
+                origin: "Nashik".into(),
+                destination: "Mumbai".into(),
+                linked_trade_id: None,
+                linked_bill_no: None,
+                pkgs_count: 10,
+                weight_kg: Decimal::from(200),
+                freight_amount: Decimal::from(5000),
+                hamali_amount: Decimal::ZERO,
+                advance_paid: Decimal::from(1500),
+                payment_mode: PaymentMode::Cash,
+                post_to_ledger: true,
+                notes: "".into(),
+                created_by: "admin".into(),
+                workstation: None,
+            })
+            .unwrap();
+
+        let day1 = store.load_daybook(today);
+        let day2 = store.load_daybook(tomorrow);
+        assert_eq!(day1.summary.closing_balance, day2.summary.opening_balance);
+        assert_eq!(
+            day1.summary.cash_net,
+            day_before.summary.cash_net - Decimal::from(1500)
+        );
+
+        // Transporter freight must appear in Expense Breakdown by_party via voucher_party_id
+        let fin = store.load_financial_reports(today, today);
+        assert!(
+            fin.expense_breakdown
+                .by_party
+                .iter()
+                .any(|p| p.category == "Daybook Roadlines" && p.amount == Decimal::from(5000))
+        );
+
+        // Voiding dispatch voucher directly must be blocked
+        let vid = d.voucher_id.unwrap();
+        assert!(store.void_voucher(vid, "bypass attempt").is_err());
+    }
+
+    #[test]
+    fn void_guards_block_owned_vouchers_and_trades_with_credit_notes() {
+        let today = NaiveDate::from_ymd_opt(2026, 4, 21).unwrap();
+        let mut store = MemoryStore::with_sample_data(today);
+        let buyer = store
+            .upsert_party(
+                None,
+                PartyFormRequest {
+                    code: Some("BCN".into()),
+                    name: "Buyer Guard Test".into(),
+                    party_type: PartyType::Buyer,
+                    village_or_city: None,
+                    phone: None,
+                    gstin: None,
+                    opening_balance: Decimal::ZERO,
+                    opening_side: BalanceSide::Dr,
+                    credit_limit: None,
+                    notes: None,
+                },
+            )
+            .unwrap();
+
+        let trade = store
+            .post_trade(NewTradeRequest {
+                trade_date: today,
+                trade_mode: TradeMode::DirectSale,
+                seller_party_id: None,
+                seller_name: None,
+                buyer_party_id: Some(buyer.id),
+                buyer_name: Some(buyer.name.clone()),
+                lines: vec![TradeLine::compute(
+                    "Apple".into(),
+                    None,
+                    10,
+                    Decimal::from(100),
+                    Decimal::ZERO,
+                    Decimal::from(100),
+                    Decimal::from(100),
+                )],
+                charges: vec![],
+                notes: None,
+                created_by: "admin".into(),
+                workstation: None,
+            })
+            .unwrap();
+
+        // Direct void_voucher on a trade voucher is rejected
+        assert!(
+            store
+                .void_voucher(trade.voucher_id.unwrap(), "wrong screen")
+                .is_err()
+        );
+
+        let cn = store
+            .post_credit_note(NewCreditNoteRequest {
+                note_date: today,
+                note_type: counts_core::CreditNoteType::SaleReturn,
+                party_id: buyer.id,
+                party_name: buyer.name.clone(),
+                original_trade_id: Some(trade.id),
+                original_bill_no: Some(trade.display_number()),
+                amount: Decimal::from(500),
+                reason: "Spoiled".into(),
+                notes: "".into(),
+                created_by: "admin".into(),
+                workstation: None,
+            })
+            .unwrap();
+
+        // Direct void_voucher on a credit note voucher is rejected
+        assert!(
+            store
+                .void_voucher(cn.voucher_id.unwrap(), "wrong screen")
+                .is_err()
+        );
+        // Voiding a trade with a posted credit note is rejected
+        assert!(store.void_trade(trade.id, "cannot void").is_err());
+
+        // After voiding the credit note, voiding the trade succeeds
+        store.void_credit_note(cn.id, "reversed").unwrap();
+        assert!(store.void_trade(trade.id, "now safe").is_ok());
     }
 }

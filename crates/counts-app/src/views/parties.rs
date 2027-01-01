@@ -765,7 +765,11 @@ pub fn show(
                     mini_stat(
                         ui,
                         s_w,
-                        "Closing Bal.",
+                        if state.only_purchase_sale {
+                            "Overall Bal. (All)"
+                        } else {
+                            "Closing Bal."
+                        },
                         &format_balance_inr(stmt.closing_balance, stmt.closing_side),
                         close_col,
                         p,

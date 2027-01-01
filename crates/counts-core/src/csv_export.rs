@@ -174,11 +174,17 @@ pub fn export_party_statement_csv(stmt: &PartyStatement, only_purchase_sale: boo
         stmt.opening_side.as_str().to_uppercase(),
         String::new(),
     ]);
+    let mut f_dr = rust_decimal::Decimal::ZERO;
+    let mut f_cr = rust_decimal::Decimal::ZERO;
     for r in stmt
         .rows
         .iter()
         .filter(|r| !only_purchase_sale || r.is_purchase_or_sale())
     {
+        if r.status == crate::VoucherStatus::Posted {
+            f_dr += r.debit;
+            f_cr += r.credit;
+        }
         c.row([
             r.date.format("%Y-%m-%d").to_string(),
             r.voucher_no.clone(),
@@ -186,18 +192,31 @@ pub fn export_party_statement_csv(stmt: &PartyStatement, only_purchase_sale: boo
             r.narration.clone(),
             format!("{:.2}", r.debit),
             format!("{:.2}", r.credit),
-            format!("{:.2}", r.running_balance),
-            r.running_side.as_str().to_uppercase(),
+            if only_purchase_sale {
+                String::new()
+            } else {
+                format!("{:.2}", r.running_balance)
+            },
+            if only_purchase_sale {
+                String::new()
+            } else {
+                r.running_side.as_str().to_uppercase()
+            },
             r.status.as_str().to_string(),
         ]);
     }
+    let closing_lbl = if only_purchase_sale {
+        "Overall Closing Balance (all vouchers)"
+    } else {
+        "Closing Balance"
+    };
     c.row([
         stmt.to_date.format("%Y-%m-%d").to_string(),
         String::new(),
-        "Closing Balance".to_string(),
+        closing_lbl.to_string(),
         String::new(),
-        format!("{:.2}", stmt.total_debit),
-        format!("{:.2}", stmt.total_credit),
+        format!("{:.2}", f_dr),
+        format!("{:.2}", f_cr),
         format!("{:.2}", stmt.closing_balance),
         stmt.closing_side.as_str().to_uppercase(),
         String::new(),

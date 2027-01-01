@@ -160,6 +160,25 @@ pub fn show_balance_sheet(ui: &mut egui::Ui, bundle: &FinancialReportsBundle, p:
             });
     }
 
+    if bs.party_opening_diff != Decimal::ZERO {
+        ui.add_space(6.0);
+        egui::Frame::new()
+            .fill(p.warning_bg)
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!(
+                        "Opening Reconciliation: Individual party opening balances differ from control accounts (1100/2100) by {}. Post an opening balance adjustment journal to keep Party Ledger and Balance Sheet aligned.",
+                        format_inr(bs.party_opening_diff)
+                    ))
+                    .size(11.5)
+                    .color(p.warning_fg),
+                );
+            });
+    }
+
     ui.add_space(12.0);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
