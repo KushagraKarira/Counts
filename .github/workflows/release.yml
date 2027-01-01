@@ -253,7 +253,7 @@ jobs:
             'StartupWMClass=in.counts.Counts' \
             > "dist/${STAGE}/counts.desktop"
           cp README.md LICENSE "dist/${STAGE}/"
-          cp -r migrations "dist/${STAGE}/"
+          cp -r migrations INSTALL templates "dist/${STAGE}/"
           tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
           (cd dist && sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256")
 
@@ -269,6 +269,8 @@ jobs:
           Copy-Item "target/release/counts.exe" "dist/$stage/counts.exe"
           Copy-Item "README.md", "LICENSE" "dist/$stage/"
           Copy-Item -Recurse "migrations" "dist/$stage/migrations"
+          Copy-Item -Recurse "INSTALL" "dist/$stage/INSTALL"
+          Copy-Item -Recurse "templates" "dist/$stage/templates"
           Compress-Archive -Path "dist/$stage" -DestinationPath "dist/$stage.zip" -Force
           $hash = (Get-FileHash -Algorithm SHA256 "dist/$stage.zip").Hash.ToLower()
           "$hash  $stage.zip" | Out-File -Encoding ascii "dist/$stage.zip.sha256"
