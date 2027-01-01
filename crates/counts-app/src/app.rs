@@ -1593,11 +1593,20 @@ impl eframe::App for CountsApp {
             match ev {
                 UpdateEvent::Available(info) => {
                     self.update_banner_dismissed = false;
-                    self.notify(format!("Counts {} is available!", info.version), false);
+                    if self.config.auto_download_updates && info.asset_url.is_some() {
+                        self.notify(
+                            format!("Downloading update {} in background...", info.version),
+                            false,
+                        );
+                        self.updater.install_in_background(info, ctx.clone());
+                    } else {
+                        self.notify(format!("Counts {} is available!", info.version), false);
+                    }
                 }
                 UpdateEvent::Installed { version } => {
+                    self.update_banner_dismissed = false;
                     self.notify(
-                        format!("Counts {version} installed — restart to apply."),
+                        format!("Counts {version} downloaded — restart to apply."),
                         false,
                     );
                 }
@@ -1816,6 +1825,28 @@ impl eframe::App for CountsApp {
                             });
                         ui.add_space(6.0);
                     }
+                    UpdaterState::Downloading { version } => {
+                        egui::Frame::new()
+                            .fill(p.bg_card)
+                            .stroke(egui::Stroke::new(1.0, p.accent))
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(12, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Spinner::new().size(14.0).color(p.accent));
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Downloading Counts {version} in background..."
+                                        ))
+                                        .color(p.accent),
+                                    );
+                                    if ui.small_button("Hide").clicked() {
+                                        self.update_banner_dismissed = true;
+                                    }
+                                });
+                            });
+                        ui.add_space(6.0);
+                    }
                     UpdaterState::Installed { version } => {
                         egui::Frame::new()
                             .fill(p.bg_card)
@@ -1826,13 +1857,12 @@ impl eframe::App for CountsApp {
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(format!(
-                                            "Counts {version} is installed and ready."
+                                            "Counts {version} is downloaded and ready."
                                         ))
                                         .strong()
                                         .color(p.inflow),
                                     );
-                                    if is_root
-                                        && ui.small_button("Restart Now").clicked()
+                                    if ui.small_button("Restart Now").clicked()
                                         && let Err(e) = restart_application()
                                     {
                                         self.notify(e, true);
@@ -2100,9 +2130,7 @@ impl eframe::App for CountsApp {
                                 }
                             }
                             SettingsAction::RestartApp => {
-                                if self.require_root()
-                                    && let Err(e) = restart_application()
-                                {
+                                if let Err(e) = restart_application() {
                                     self.notify(e, true);
                                 }
                             }

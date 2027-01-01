@@ -230,10 +230,16 @@ pub fn show(
                                     ui.end_row();
 
                                     ui.label("Updates");
-                                    ui.checkbox(
-                                        &mut config.auto_check_updates,
-                                        "Auto-check on startup",
-                                    );
+                                    ui.vertical(|ui| {
+                                        ui.checkbox(
+                                            &mut config.auto_check_updates,
+                                            "Auto-check on startup",
+                                        );
+                                        ui.checkbox(
+                                            &mut config.auto_download_updates,
+                                            "Auto-download updates in background",
+                                        );
+                                    });
                                     ui.end_row();
                                 });
 
@@ -360,10 +366,9 @@ pub fn show(
                             .strong()
                             .color(p.inflow),
                         );
-                        if is_root
-                            && ui
-                                .add(crate::theme::filled_button("Restart Now", p.inflow))
-                                .clicked()
+                        if ui
+                            .add(crate::theme::filled_button("Restart Now", p.inflow))
+                            .clicked()
                         {
                             action = SettingsAction::RestartApp;
                         }

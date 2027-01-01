@@ -1,23 +1,31 @@
-name: Build & Manual Release
+name: Build & Release
 
 on:
+  schedule:
+    # Check daily at 00:00 UTC; builds and publishes only if code changed since the last release.
+    - cron: '0 0 * * *'
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version tag (e.g. v0.3.1)"
-        required: true
+        description: "Release version tag (leave blank for today's UTC date, e.g. v2027.01.02)"
+        required: false
         type: string
-        default: "v0.3.1"
+        default: ""
+      force:
+        description: "Build and release even if no code changed since the last release"
+        required: false
+        type: boolean
+        default: false
       publish_release:
-        description: "Create a GitHub Release with attached executables"
+        description: "Publish a GitHub Release with attached executables"
         required: true
         type: boolean
         default: true
       draft:
-        description: "Save as draft (uncheck to publish live for auto-update)"
+        description: "Save as draft (leave unchecked so apps auto-download)"
         required: false
         type: boolean
-        default: true
+        default: false
       prerelease:
         description: "Mark GitHub Release as pre-release"
         required: false
@@ -32,9 +40,130 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: counts-release
+  cancel-in-progress: false
+
 jobs:
+  check:
+    name: Check Changes & Version
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.meta.outputs.should_build }}
+      tag: ${{ steps.meta.outputs.tag }}
+      cargo_version: ${{ steps.meta.outputs.cargo_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Determine release version and detect code changes
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          FORCE_BUILD: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+
+          # 1. Resolve release tag (default: today's UTC date vYYYY.MM.DD)
+          TODAY_TAG="v$(date -u +%Y.%m.%d)"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "${INPUT_VERSION}" ]; then
+            TAG="${INPUT_VERSION}"
+          else
+            TAG="${TODAY_TAG}"
+          fi
+
+          # Validate supported tag formats: vYYYY.MM.DD, vYYYY.MM.DD.N, or semver vX.Y.Z
+          if [[ ! "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[A-Za-z0-9.]+)?$ ]]; then
+            echo "Error: invalid version '$TAG'. Expected format like v2027.01.02 or v2027.01.02.2" >&2
+            exit 1
+          fi
+
+          # Ensure leading 'v' on GitHub tag for consistency
+          if [[ "$TAG" != v* ]]; then
+            TAG="v${TAG}"
+          fi
+
+          # Convert tag to a Cargo-compatible SemVer string (strip leading zeros; optional 4th segment -> +N build metadata)
+          CARGO_VER="$(python3 -c '
+          import re, sys
+          raw = sys.argv[1].lstrip("vV")
+          pre = ""
+          if "-" in raw:
+              raw, pre = raw.split("-", 1)
+              pre = "-" + pre
+          parts = raw.split(".")
+          major, minor, patch = (int(parts[0]), int(parts[1]), int(parts[2]))
+          build = f"+{int(parts[3])}" if len(parts) > 3 else ""
+          print(f"{major}.{minor}.{patch}{pre}{build}")
+          ' "$TAG")"
+
+          # 2. Check latest published release to detect whether code changed
+          SHOULD_BUILD="true"
+          REASON="Scheduled or manual release triggered."
+
+          if [ "$FORCE_BUILD" != "true" ]; then
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              if [ "$EVENT_NAME" = "schedule" ]; then
+                SHOULD_BUILD="false"
+                REASON="Release $TAG already exists — skipping scheduled build."
+              else
+                echo "Error: release $TAG already exists. Use a revision tag like ${TAG}.2 or delete the old release." >&2
+                exit 1
+              fi
+            else
+              LAST_TAG="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')"
+              if [ -n "$LAST_TAG" ]; then
+                git fetch --tags --force >/dev/null 2>&1 || true
+                LAST_SHA="$(git rev-list -n 1 "refs/tags/${LAST_TAG}" 2>/dev/null || true)"
+                if [ -z "$LAST_SHA" ]; then
+                  CAND_SHA="$(gh api "repos/${{ github.repository }}/releases/tags/${LAST_TAG}" --jq '.target_commitish // ""' 2>/dev/null || true)"
+                  if [[ "$CAND_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+                    LAST_SHA="$CAND_SHA"
+                  fi
+                fi
+
+                if [ -n "$LAST_SHA" ] && git cat-file -e "${LAST_SHA}^{commit}" 2>/dev/null; then
+                  CHANGED_FILES="$(git diff --name-only "$LAST_SHA" HEAD -- crates/ migrations/ Cargo.toml Cargo.lock || true)"
+                  if [ -z "$CHANGED_FILES" ]; then
+                    SHOULD_BUILD="false"
+                    REASON="No code changes in crates/, migrations/, Cargo.toml, or Cargo.lock since $LAST_TAG ($LAST_SHA)."
+                  else
+                    FILE_COUNT="$(printf '%s\n' "$CHANGED_FILES" | wc -l | tr -d ' ')"
+                    REASON="Detected $FILE_COUNT changed code file(s) since $LAST_TAG."
+                  fi
+                else
+                  REASON="Could not resolve commit for $LAST_TAG — building $TAG."
+                fi
+              else
+                REASON="No previous published release found — building initial date release $TAG."
+              fi
+            fi
+          else
+            REASON="Force rebuild enabled for $TAG."
+          fi
+
+          echo "should_build=$SHOULD_BUILD" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "cargo_version=$CARGO_VER" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Release Check"
+            echo "- **Should build:** \`$SHOULD_BUILD\`"
+            echo "- **Tag:** \`$TAG\`"
+            echo "- **Cargo version:** \`$CARGO_VER\`"
+            echo "- **Reason:** $REASON"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "$REASON (should_build=$SHOULD_BUILD, tag=$TAG, cargo_version=$CARGO_VER)"
+
   build:
     name: Build (${{ matrix.target_label }})
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -51,22 +180,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Validate version tag
-        shell: bash
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          if [[ ! "$INPUT_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]]; then
-            echo "Error: invalid version '$INPUT_VERSION'. Expected format like v0.3.1" >&2
-            exit 1
-          fi
-
       - name: Sync Cargo.toml version with release tag
         shell: bash
         env:
-          INPUT_VERSION: ${{ inputs.version }}
+          CARGO_VER: ${{ needs.check.outputs.cargo_version }}
         run: |
-          SEMVER="${INPUT_VERSION#v}"
           python3 -c '
           import pathlib, re, sys
           ver = sys.argv[1]
@@ -80,8 +198,8 @@ jobs:
           )
           assert n == 1, "Failed to update [workspace.package].version in Cargo.toml"
           p.write_text(new_txt, encoding="utf-8")
-          ' "$SEMVER"
-          grep -n "^version = \"${SEMVER}\"" Cargo.toml
+          ' "$CARGO_VER"
+          grep -n "^version = \"${CARGO_VER}\"" Cargo.toml
 
       - name: Install Linux GUI & TLS development packages
         if: runner.os == 'Linux'
@@ -115,7 +233,7 @@ jobs:
       - name: Package Linux archive
         if: runner.os == 'Linux'
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.check.outputs.tag }}
           TARGET: ${{ matrix.target_label }}
         run: |
           STAGE="counts-${VERSION}-${TARGET}"
@@ -131,7 +249,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.check.outputs.tag }}
           TARGET: ${{ matrix.target_label }}
         run: |
           $stage = "counts-$env:VERSION-$env:TARGET"
@@ -156,8 +274,10 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: build
-    if: github.event_name == 'workflow_dispatch' && (inputs.publish_release == true || github.event.inputs.publish_release == 'true')
+    needs: [check, build]
+    if: >-
+      needs.check.outputs.should_build == 'true' &&
+      (github.event_name == 'schedule' || inputs.publish_release == true || github.event.inputs.publish_release == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -178,18 +298,21 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ needs.check.outputs.tag }}
           IS_DRAFT: ${{ inputs.draft }}
           IS_PRERELEASE: ${{ inputs.prerelease }}
           NOTES: ${{ inputs.release_notes }}
           TARGET_SHA: ${{ github.sha }}
         run: |
           ARGS=("$TAG" --target "$TARGET_SHA" --title "Counts $TAG")
-          if [ "$IS_DRAFT" = "true" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$IS_DRAFT" = "true" ]; then
             ARGS+=(--draft)
           fi
-          if [ "$IS_PRERELEASE" = "true" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$IS_PRERELEASE" = "true" ]; then
             ARGS+=(--prerelease)
+          else
+            ARGS+=(--latest)
           fi
           if [ -n "$NOTES" ]; then
             ARGS+=(--notes "$NOTES")

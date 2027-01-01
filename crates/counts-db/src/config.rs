@@ -57,6 +57,8 @@ pub struct AppConfig {
     pub default_printer_target: String,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    pub auto_download_updates: bool,
 }
 
 impl Default for AppConfig {
@@ -80,6 +82,7 @@ impl Default for AppConfig {
             thermal_width_mm: 80,
             default_printer_target: String::new(),
             auto_check_updates: true,
+            auto_download_updates: true,
         }
     }
 }

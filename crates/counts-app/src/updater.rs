@@ -173,9 +173,17 @@ struct GithubAsset {
 }
 
 fn http_client() -> Result<reqwest::blocking::Client, String> {
+    http_client_with_timeout(Duration::from_secs(30))
+}
+
+fn download_client() -> Result<reqwest::blocking::Client, String> {
+    http_client_with_timeout(Duration::from_secs(180))
+}
+
+fn http_client_with_timeout(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .user_agent(format!("Counts/{CURRENT_VERSION} ({AUTHOR_URL})"))
-        .timeout(Duration::from_secs(30))
+        .timeout(timeout)
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))
 }
@@ -245,7 +253,7 @@ fn download_and_install(info: &UpdateInfo) -> Result<(), String> {
             info.version
         ));
     };
-    let client = http_client()?;
+    let client = download_client()?;
 
     let archive_bytes = client
         .get(asset_url)
@@ -412,23 +420,34 @@ struct ParsedVersion {
     major: u64,
     minor: u64,
     patch: u64,
+    rev: u64,
     prerelease: Option<String>,
 }
 
 fn parse_version(raw: &str) -> Option<ParsedVersion> {
     let s = raw.trim().trim_start_matches(['v', 'V']);
-    let (core, pre) = match s.split_once('-') {
-        Some((c, p)) => (c, Some(p.to_string())),
+    let (without_build, build_meta) = match s.split_once('+') {
+        Some((c, b)) => (c, Some(b)),
         None => (s, None),
+    };
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p.to_string())),
+        None => (without_build, None),
     };
     let mut parts = core.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next().unwrap_or("0").parse().ok()?;
     let patch = parts.next().unwrap_or("0").parse().ok()?;
+    let rev = match (parts.next(), build_meta) {
+        (Some(r), _) => r.parse().ok()?,
+        (None, Some(b)) => b.split('.').next().and_then(|v| v.parse().ok()).unwrap_or(0),
+        (None, None) => 0,
+    };
     Some(ParsedVersion {
         major,
         minor,
         patch,
+        rev,
         prerelease: pre,
     })
 }
@@ -437,7 +456,9 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
     let (Some(cur), Some(cand)) = (parse_version(current), parse_version(candidate)) else {
         return false;
     };
-    match (cur.major, cur.minor, cur.patch).cmp(&(cand.major, cand.minor, cand.patch)) {
+    match (cur.major, cur.minor, cur.patch, cur.rev)
+        .cmp(&(cand.major, cand.minor, cand.patch, cand.rev))
+    {
         std::cmp::Ordering::Less => true,
         std::cmp::Ordering::Greater => false,
         std::cmp::Ordering::Equal => match (cur.prerelease, cand.prerelease) {
@@ -453,13 +474,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compares_semver_versions() {
+    fn compares_semver_and_date_versions() {
         assert!(is_newer_version("0.1.0", "v0.1.1"));
         assert!(is_newer_version("0.1.0", "v0.2.0"));
         assert!(is_newer_version("0.1.0-beta.1", "0.1.0"));
         assert!(!is_newer_version("0.1.0", "v0.1.0"));
         assert!(!is_newer_version("0.2.0", "v0.1.9"));
         assert!(!is_newer_version("0.1.0", "0.1.0-rc.1"));
+
+        // Upgrade from legacy semver to nightly date releases
+        assert!(is_newer_version("0.3.0", "v2027.01.01"));
+        assert!(is_newer_version("2027.1.1", "v2027.01.02"));
+        assert!(!is_newer_version("2027.1.1", "v2027.01.01"));
+        assert!(!is_newer_version("2027.1.2", "v2027.01.01"));
+        assert!(is_newer_version("2027.1.1", "v2027.02.01"));
+        assert!(is_newer_version("2027.12.31", "v2028.01.01"));
+
+        // Same-day revision tags vs Cargo +build metadata
+        assert!(is_newer_version("2027.1.1", "v2027.01.01.2"));
+        assert!(!is_newer_version("2027.1.1+2", "v2027.01.01.2"));
+        assert!(is_newer_version("2027.1.1+2", "v2027.01.01.3"));
     }
 
     #[test]
