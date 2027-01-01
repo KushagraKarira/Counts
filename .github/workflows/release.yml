@@ -240,6 +240,18 @@ jobs:
           mkdir -p "dist/${STAGE}"
           cp target/release/counts "dist/${STAGE}/counts"
           strip "dist/${STAGE}/counts" || true
+          cp crates/counts-app/assets/icons/counts.png "dist/${STAGE}/counts.png"
+          printf '%s\n' \
+            '[Desktop Entry]' \
+            'Name=Counts' \
+            'Comment=JJ Fruits Wholesale Accounting' \
+            'Exec=%HOME%/.local/share/counts/counts' \
+            'Icon=%HOME%/.local/share/counts/counts.png' \
+            'Terminal=false' \
+            'Type=Application' \
+            'Categories=Office;Finance;' \
+            'StartupWMClass=in.counts.Counts' \
+            > "dist/${STAGE}/counts.desktop"
           cp README.md LICENSE "dist/${STAGE}/"
           cp -r migrations "dist/${STAGE}/"
           tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"

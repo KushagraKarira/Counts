@@ -25,15 +25,21 @@ Download the latest archive from **[GitHub Releases](https://github.com/Kushagra
    ~/.local/share/counts/counts
    ```
 
-*(Optional GNOME launcher)* Create `~/.local/share/applications/counts.desktop`:
+*(Optional GNOME launcher)* Install the bundled icon & launcher so Counts shows its Rupee note icon in the Activities menu and dock:
+```bash
+sed "s|%HOME%|$HOME|g" ~/.local/share/counts/counts.desktop > ~/.local/share/applications/counts.desktop
+```
+Or create `~/.local/share/applications/counts.desktop` manually:
 ```ini
 [Desktop Entry]
 Name=Counts
 Comment=JJ Fruits Wholesale Accounting
 Exec=/home/YOUR_USER/.local/share/counts/counts
+Icon=/home/YOUR_USER/.local/share/counts/counts.png
 Terminal=false
 Type=Application
 Categories=Office;Finance;
+StartupWMClass=in.counts.Counts
 ```
 Replace `YOUR_USER` with your Linux username (`echo $USER`).
 
