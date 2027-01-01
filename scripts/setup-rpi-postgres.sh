@@ -1,337 +1,694 @@
-#!/usr/bin/env bash
-# Counts — Automated PostgreSQL Server Setup for Raspberry Pi (3B+ / 4 / 5)
-# Made by Kushagra Karira (kushagrakarira.com) for JJ Fruits
-#
-# Usage:
-#   chmod +x setup-rpi-postgres.sh
-#   sudo ./setup-rpi-postgres.sh
-#
-# Optional environment overrides:
-#   DB_NAME=counts_mandi       Database name
-#   DB_USER=counts_user        Application PostgreSQL username
-#   DB_PASS=...                Password (prompted securely if unset; random if empty)
-#   LAN_SUBNET=192.168.1.0/24  LAN CIDR allowed to connect on TCP/5432 (auto-detected if unset)
-#   BACKUP_DIR=/var/backups/counts
-#   BACKUP_HOUR=2              Hour (0-23) for nightly pg_dump cron job
-#   RETENTION_DAYS=30          Number of days to keep backup dumps
-#
-# Flags:
-#   --no-ufw                   Skip UFW firewall installation/configuration
-#   --no-backup                Skip nightly backup cron setup
-#   --ssd                      Force SSD tuning (random_page_cost = 1.1)
-#   --sd                       Force MicroSD tuning (random_page_cost = 4.0)
-#   -h, --help                 Show this help message
+<#
+.SYNOPSIS
+  Counts -- Turnkey PostgreSQL Server Setup for Windows 11 / Windows Server
+  Made by Kushagra Karira (kushagrakarira.com) for JJ Fruits
 
-set -euo pipefail
+.DESCRIPTION
+  Idempotent, turnkey installer that:
+    1. Detects an existing PostgreSQL 14+ install, or installs PostgreSQL automatically (winget / Chocolatey).
+    2. Auto-tunes postgresql.conf for the server's RAM and enables LAN listening on port 5432.
+    3. Adds a scram-sha-256 rule in pg_hba.conf restricted to the local LAN subnet only.
+    4. Creates database (counts_mandi), app user (counts_user), schema grants, and pgcrypto extension.
+    5. Configures Windows Defender Firewall (TCP/5432, Private profile, LAN subnet only).
+    6. Disables AC sleep/standby so the server stays online for shop counters (opt-out: -NoPowerTuning).
+    7. Installs a nightly compressed pg_dump backup script + Windows Scheduled Task (30-day retention).
+    8. Optionally downloads, SHA-256 verifies, and installs Counts Desktop to C:\CountsApp (-DownloadCounts).
 
-DB_NAME="${DB_NAME:-counts_mandi}"
-DB_USER="${DB_USER:-counts_user}"
-DB_PASS="${DB_PASS:-}"
-LAN_SUBNET="${LAN_SUBNET:-}"
-BACKUP_DIR="${BACKUP_DIR:-/var/backups/counts}"
-BACKUP_HOUR="${BACKUP_HOUR:-2}"
-RETENTION_DAYS="${RETENTION_DAYS:-30}"
+.EXAMPLE
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-windows-postgres.ps1
 
-CONFIGURE_UFW=1
-CONFIGURE_BACKUP=1
-STORAGE_MODE="auto"
+.EXAMPLE
+  Full turnkey server + desktop client in one command:
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-windows-postgres.ps1 -DownloadCounts
+#>
 
-print_help() {
-    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+[CmdletBinding()]
+param(
+    [string]$DbName = "counts_mandi",
+    [string]$DbUser = "counts_user",
+    [string]$DbPass = "",
+    [string]$SuperUserPass = "1234",
+    [string]$PgVersion = "17",
+    [string]$LanSubnet = "",
+    [string]$BackupDir = "C:\CountsBackups",
+    [int]$BackupHour = 2,
+    [int]$RetentionDays = 30,
+    [string]$AppInstallDir = "C:\CountsApp",
+    [switch]$NoFirewall,
+    [switch]$NoBackup,
+    [switch]$NoPowerTuning,
+    [switch]$DownloadCounts
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+function Test-IsAdmin {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --no-ufw)    CONFIGURE_UFW=0 ;;
-        --no-backup) CONFIGURE_BACKUP=0 ;;
-        --ssd)       STORAGE_MODE="ssd" ;;
-        --sd)        STORAGE_MODE="sd" ;;
-        -h|--help)   print_help; exit 0 ;;
-        *)
-            echo "Unknown option: $1" >&2
-            print_help >&2
+function New-RandomPassword([int]$Length = 24) {
+    $chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+    $bytes = New-Object byte[] $Length
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $rng.GetBytes($bytes)
+    } finally {
+        $rng.Dispose()
+    }
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($b in $bytes) {
+        [void]$sb.Append($chars[$b % $chars.Length])
+    }
+    return $sb.ToString()
+}
+
+function ConvertFrom-SecureStringPlain([Security.SecureString]$Sec) {
+    if ($null -eq $Sec) { return "" }
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Sec)
+    try {
+        return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    } finally {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
+}
+
+function Escape-PgPassField([string]$Value) {
+    return $Value.Replace("\", "\\").Replace(":", "\:")
+}
+
+function Convert-PrefixLengthToSubnet([string]$IpAddress, [int]$PrefixLength) {
+    $ipBytes = ([System.Net.IPAddress]::Parse($IpAddress)).GetAddressBytes()
+    $mask = [uint32]0
+    for ($i = 0; $i -lt $PrefixLength; $i++) {
+        $mask = $mask -bor ([uint32]1 -shl (31 - $i))
+    }
+    $netBytes = New-Object byte[] 4
+    for ($i = 0; $i -lt 4; $i++) {
+        $maskByte = [byte](($mask -shr (24 - (8 * $i))) -band 0xFF)
+        $netBytes[$i] = $ipBytes[$i] -band $maskByte
+    }
+    $netIp = (New-Object System.Net.IPAddress(,$netBytes)).IPAddressToString
+    return "$netIp/$PrefixLength"
+}
+
+function Find-PostgresInstall {
+    $svc = Get-Service -Name "postgresql*" -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending |
+        Select-Object -First 1
+
+    $pgRoot = "C:\Program Files\PostgreSQL"
+    $verDir = $null
+    if (Test-Path $pgRoot) {
+        $verDir = Get-ChildItem -Path $pgRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\d+$' } |
+            Sort-Object { [int]$_.Name } -Descending |
+            Select-Object -First 1
+    }
+
+    if ($null -eq $verDir) {
+        return $null
+    }
+
+    $binDir = Join-Path $verDir.FullName "bin"
+    $dataDir = Join-Path $verDir.FullName "data"
+    $psqlPath = Join-Path $binDir "psql.exe"
+    $pgDumpPath = Join-Path $binDir "pg_dump.exe"
+    $pgRestorePath = Join-Path $binDir "pg_restore.exe"
+    if (-not (Test-Path $psqlPath)) {
+        return $null
+    }
+
+    # If service name wasn't matched cleanly by wildcard, try standard EDB naming
+    if ($null -eq $svc) {
+        $candidateName = "postgresql-x64-$($verDir.Name)"
+        $svc = Get-Service -Name $candidateName -ErrorAction SilentlyContinue
+    }
+
+    return [pscustomobject]@{
+        Version     = $verDir.Name
+        BaseDir     = $verDir.FullName
+        BinDir      = $binDir
+        DataDir     = $dataDir
+        Psql        = $psqlPath
+        PgDump      = $pgDumpPath
+        PgRestore   = $pgRestorePath
+        ConfFile    = (Join-Path $dataDir "postgresql.conf")
+        HbaFile     = (Join-Path $dataDir "pg_hba.conf")
+        ServiceName = if ($null -ne $svc) { $svc.Name } else { "postgresql-x64-$($verDir.Name)" }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Pre-flight validation & automatic UAC privilege escalation
+# ---------------------------------------------------------------------------
+if (-not (Test-IsAdmin)) {
+    Write-Host "Requesting Administrator privileges..." -ForegroundColor Yellow
+    $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"")
+    foreach ($kv in $PSBoundParameters.GetEnumerator()) {
+        if ($kv.Value -is [switch]) {
+            if ($kv.Value.IsPresent) { $argList += "-$($kv.Key)" }
+        } else {
+            $argList += "-$($kv.Key)"
+            $argList += "`"$($kv.Value)`""
+        }
+    }
+    Start-Process -FilePath "powershell.exe" -ArgumentList $argList -Verb RunAs
+    exit 0
+}
+
+if ($DbName -notmatch '^[a-zA-Z_][a-zA-Z0-9_]*$') {
+    Write-Error "Invalid DbName '$DbName'. Use letters, digits, and underscores only."
+    exit 1
+}
+if ($DbUser -notmatch '^[a-zA-Z_][a-zA-Z0-9_]*$') {
+    Write-Error "Invalid DbUser '$DbUser'. Use letters, digits, and underscores only."
+    exit 1
+}
+if ($BackupHour -lt 0 -or $BackupHour -gt 23) {
+    Write-Error "Invalid BackupHour '$BackupHour'. Use 0-23."
+    exit 1
+}
+if ($RetentionDays -lt 1) {
+    Write-Error "Invalid RetentionDays '$RetentionDays'. Use a positive integer."
+    exit 1
+}
+
+Write-Host "==> Counts Turnkey PostgreSQL Server Setup (Windows)" -ForegroundColor Cyan
+
+# Detect RAM
+$ramBytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+$totalRamMb = [int]([math]::Floor($ramBytes / 1MB))
+Write-Host "    Detected RAM : $totalRamMb MB"
+
+# Detect primary LAN IPv4 & subnet
+$primaryIp = $null
+$detectedSubnet = $null
+$ipCandidates = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    Where-Object {
+        $_.IPAddress -notlike "127.*" -and
+        $_.IPAddress -notlike "169.254.*" -and
+        $_.InterfaceAlias -notmatch "Loopback|vEthernet|WSL|Docker|VMware|VirtualBox|Tailscale|ZeroTier|Bluetooth"
+    } |
+    Sort-Object InterfaceMetric
+
+$firstIp = $ipCandidates | Select-Object -First 1
+if ($null -ne $firstIp) {
+    $primaryIp = $firstIp.IPAddress
+    $detectedSubnet = Convert-PrefixLengthToSubnet -IpAddress $firstIp.IPAddress -PrefixLength $firstIp.PrefixLength
+}
+
+if ([string]::IsNullOrWhiteSpace($LanSubnet)) {
+    if ($null -ne $detectedSubnet) {
+        $LanSubnet = $detectedSubnet
+        Write-Host "    Detected LAN : $LanSubnet (server IP: $primaryIp)"
+    } else {
+        $LanSubnet = "192.168.1.0/24"
+        Write-Host "    LAN fallback : $LanSubnet"
+    }
+}
+if ($null -eq $primaryIp) {
+    $primaryIp = "<this-server-ip>"
+}
+
+if ($LanSubnet -notmatch '^\d+\.\d+\.\d+\.\d+/\d+$') {
+    Write-Error "Invalid LanSubnet '$LanSubnet'. Expected CIDR format like 192.168.1.0/24."
+    exit 1
+}
+
+# Check network profile (Private vs Public)
+$publicAdapters = Get-NetConnectionProfile -ErrorAction SilentlyContinue |
+    Where-Object { $_.NetworkCategory -eq "Public" -and $_.InterfaceAlias -notmatch "Loopback|vEthernet|WSL|Docker" }
+if ($null -ne $publicAdapters -and @($publicAdapters).Count -gt 0 -and -not $NoFirewall) {
+    Write-Host "    NOTE: Active network is set to 'Public'. Setting it to 'Private' is recommended for LAN firewall rules." -ForegroundColor Yellow
+}
+
+# ---------------------------------------------------------------------------
+# 1. Install PostgreSQL if not already installed
+# ---------------------------------------------------------------------------
+$pg = Find-PostgresInstall
+$generatedSuperPass = $false
+
+if ($null -eq $pg) {
+    Write-Host "==> PostgreSQL not found. Installing PostgreSQL $PgVersion..." -ForegroundColor Cyan
+
+    if ([string]::IsNullOrWhiteSpace($SuperUserPass)) {
+        $SuperUserPass = New-RandomPassword -Length 24
+        $generatedSuperPass = $true
+    }
+
+    $winget = Get-Command winget -ErrorAction SilentlyContinue
+    $choco = Get-Command choco -ErrorAction SilentlyContinue
+
+    if ($null -ne $winget) {
+        Write-Host "    Installing via winget (PostgreSQL.PostgreSQL.$PgVersion)..."
+        $overrideArgs = "--mode unattended --unattendedmodeui none --superpassword `"$SuperUserPass`" --serverport 5432"
+        & winget install --id "PostgreSQL.PostgreSQL.$PgVersion" -e --silent `
+            --accept-package-agreements --accept-source-agreements `
+            --override $overrideArgs
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "winget PostgreSQL installation failed (exit code $LASTEXITCODE). Install manually from https://www.postgresql.org/download/windows/ and re-run this script."
             exit 1
-            ;;
-    esac
-    shift
-done
+        }
+    } elseif ($null -ne $choco) {
+        Write-Host "    Installing via Chocolatey (postgresql$PgVersion)..."
+        & choco install "postgresql$PgVersion" -y --params "/Password:$SuperUserPass /Port:5432"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Chocolatey PostgreSQL installation failed (exit code $LASTEXITCODE). Install manually from https://www.postgresql.org/download/windows/ and re-run this script."
+            exit 1
+        }
+    } else {
+        Write-Error @"
+Neither winget nor Chocolatey was found on this Windows machine.
+Please install PostgreSQL $PgVersion (or 14+) from:
+  https://www.postgresql.org/download/windows/
+Keep default port 5432, then re-run this script to finish configuring everything automatically.
+"@
+        exit 1
+    }
 
-if [[ "${EUID}" -ne 0 ]]; then
-    echo "Please run as root: sudo $0" >&2
-    exit 1
-fi
+    # Wait briefly for Windows service & files to finish initializing
+    for ($i = 0; $i -lt 30; $i++) {
+        $pg = Find-PostgresInstall
+        if ($null -ne $pg -and (Test-Path $pg.ConfFile)) { break }
+        Start-Sleep -Seconds 2
+    }
+    if ($null -eq $pg) {
+        Write-Error "PostgreSQL installed, but could not locate binaries/data directory under C:\Program Files\PostgreSQL."
+        exit 1
+    }
+} else {
+    Write-Host "==> Found existing PostgreSQL $($pg.Version) ($($pg.ServiceName))" -ForegroundColor Green
+    if ([int]$pg.Version -lt 14) {
+        Write-Host "    WARNING: PostgreSQL 14+ is recommended (detected $($pg.Version))." -ForegroundColor Yellow
+    }
+}
 
-if ! command -v apt-get >/dev/null 2>&1; then
-    echo "This script requires Debian / Raspberry Pi OS (apt-get)." >&2
-    exit 1
-fi
+# Prompt for superuser password if connecting to an existing install and none was provided
+if ([string]::IsNullOrWhiteSpace($SuperUserPass)) {
+    # First test if passwordless local auth works (rare on Windows, safe to check)
+    $prevPw = $env:PGPASSWORD
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+        & $pg.Psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -w -tAc "SELECT 1" *> $null
+        if ($LASTEXITCODE -ne 0) {
+            $secSuper = Read-Host "Enter existing 'postgres' superuser password" -AsSecureString
+            $SuperUserPass = ConvertFrom-SecureStringPlain $secSuper
+        }
+    } finally {
+        $ErrorActionPreference = $prevEap
+        if ($null -ne $prevPw) { $env:PGPASSWORD = $prevPw }
+    }
+}
 
-if [[ ! "${DB_NAME}" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
-    echo "Invalid DB_NAME '${DB_NAME}'. Use letters, digits, and underscores only." >&2
-    exit 1
-fi
-if [[ ! "${DB_USER}" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
-    echo "Invalid DB_USER '${DB_USER}'. Use letters, digits, and underscores only." >&2
-    exit 1
-fi
-if ! [[ "${BACKUP_HOUR}" =~ ^[0-9]+$ ]] || (( BACKUP_HOUR < 0 || BACKUP_HOUR > 23 )); then
-    echo "Invalid BACKUP_HOUR '${BACKUP_HOUR}'. Use 0-23." >&2
-    exit 1
-fi
-if ! [[ "${RETENTION_DAYS}" =~ ^[0-9]+$ ]] || (( RETENTION_DAYS < 1 )); then
-    echo "Invalid RETENTION_DAYS '${RETENTION_DAYS}'. Use a positive integer." >&2
-    exit 1
-fi
-
-echo "==> Counts PostgreSQL Setup for Raspberry Pi"
-
-# 1. Detect hardware, RAM, storage, and LAN subnet
-TOTAL_RAM_MB="$(awk '/MemTotal/ { printf "%d", $2/1024 }' /proc/meminfo)"
-echo "    Detected RAM: ${TOTAL_RAM_MB} MB"
-
-if [[ -f /proc/device-tree/model ]]; then
-    PI_MODEL="$(tr -d '\0' < /proc/device-tree/model)"
-    echo "    Hardware: ${PI_MODEL}"
-fi
-
-ROOT_SRC="$(findmnt -no SOURCE / 2>/dev/null || true)"
-if [[ "${STORAGE_MODE}" == "auto" ]]; then
-    if [[ "${ROOT_SRC}" == /dev/mmcblk* ]]; then
-        STORAGE_MODE="sd"
-    else
-        STORAGE_MODE="ssd"
-    fi
-fi
-
-if [[ "${STORAGE_MODE}" == "sd" ]]; then
-    RANDOM_PAGE_COST="4.0"
-    echo "    WARNING: Root filesystem (${ROOT_SRC:-unknown}) looks like a MicroSD card."
-    echo "             For long-term reliability with PostgreSQL, a USB SSD + 5V UPS is strongly recommended."
-else
-    RANDOM_PAGE_COST="1.1"
-    echo "    Storage mode: SSD tuning (random_page_cost=${RANDOM_PAGE_COST})"
-fi
-
-if [[ -z "${LAN_SUBNET}" ]]; then
-    LAN_SUBNET="$(ip -o -4 route show scope link 2>/dev/null | awk '!/docker|virbr|br-|tun|tailscale/ {print $1; exit}' || true)"
-    if [[ -z "${LAN_SUBNET}" ]]; then
-        LAN_SUBNET="192.168.1.0/24"
-        echo "    Could not auto-detect LAN subnet; defaulting to ${LAN_SUBNET}"
-    else
-        echo "    Auto-detected LAN subnet: ${LAN_SUBNET}"
-    fi
-fi
-
-if [[ ! "${LAN_SUBNET}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; then
-    echo "Invalid LAN_SUBNET '${LAN_SUBNET}'. Expected CIDR like 192.168.1.0/24." >&2
-    exit 1
-fi
-
-PI_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
-PI_IP="${PI_IP:-<raspberry-pi-ip>}"
-
-# 2. Prompt or generate strong DB password
-GENERATED_PASS=0
-if [[ -z "${DB_PASS}" ]]; then
-    if [[ -t 0 ]]; then
-        read -r -s -p "Enter password for PostgreSQL user '${DB_USER}' (leave blank to auto-generate): " DB_PASS
-        echo
-        if [[ -n "${DB_PASS}" ]]; then
-            read -r -s -p "Confirm password: " DB_PASS_CONFIRM
-            echo
-            if [[ "${DB_PASS}" != "${DB_PASS_CONFIRM}" ]]; then
-                echo "Passwords do not match." >&2
+# Prompt or generate application DB user password
+$generatedDbPass = $false
+if ([string]::IsNullOrWhiteSpace($DbPass)) {
+    if ([Environment]::UserInteractive) {
+        $secDb = Read-Host "Enter password for Counts DB user '$DbUser' (leave blank to auto-generate)" -AsSecureString
+        $DbPass = ConvertFrom-SecureStringPlain $secDb
+        if (-not [string]::IsNullOrWhiteSpace($DbPass)) {
+            $secConfirm = Read-Host "Confirm password for '$DbUser'" -AsSecureString
+            $confirmPlain = ConvertFrom-SecureStringPlain $secConfirm
+            if ($DbPass -ne $confirmPlain) {
+                Write-Error "Passwords do not match."
                 exit 1
-            fi
-        fi
-    fi
-fi
+            }
+        }
+    }
+}
+if ([string]::IsNullOrWhiteSpace($DbPass)) {
+    $DbPass = New-RandomPassword -Length 24
+    $generatedDbPass = $true
+}
 
-if [[ -z "${DB_PASS}" ]]; then
-    if command -v openssl >/dev/null 2>&1; then
-        DB_PASS="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 24)"
-    else
-        DB_PASS="$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24)"
-    fi
-    GENERATED_PASS=1
-fi
+# ---------------------------------------------------------------------------
+# 2. Tune postgresql.conf (idempotent managed block)
+# ---------------------------------------------------------------------------
+if ($totalRamMb -le 4096) {
+    $sharedBuffers = "512MB"
+    $workMem = "8MB"
+    $maintWorkMem = "128MB"
+    $effectiveCache = "1536MB"
+    $walBuffers = "8MB"
+    $maxConnections = "50"
+} elseif ($totalRamMb -le 8192) {
+    $sharedBuffers = "1GB"
+    $workMem = "12MB"
+    $maintWorkMem = "256MB"
+    $effectiveCache = "3GB"
+    $walBuffers = "16MB"
+    $maxConnections = "60"
+} else {
+    $sharedBuffers = "2GB"
+    $workMem = "16MB"
+    $maintWorkMem = "512MB"
+    $effectiveCache = "6GB"
+    $walBuffers = "16MB"
+    $maxConnections = "80"
+}
 
-# 3. Install required packages
-echo "==> Installing PostgreSQL and tools..."
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -y
-PACKAGES=(postgresql postgresql-client)
-if [[ "${CONFIGURE_BACKUP}" -eq 1 ]]; then
-    PACKAGES+=(cron)
-fi
-if [[ "${CONFIGURE_UFW}" -eq 1 ]]; then
-    PACKAGES+=(ufw)
-fi
-apt-get install -y "${PACKAGES[@]}"
+Write-Host "==> Configuring $($pg.ConfFile)..." -ForegroundColor Cyan
+$confBackup = "$($pg.ConfFile).counts.bak"
+if (-not (Test-Path $confBackup)) {
+    Copy-Item -Path $pg.ConfFile -Destination $confBackup -Force
+}
 
-systemctl enable --now postgresql
-
-# Locate installed PostgreSQL major version
-PG_VER="$(pg_lsclusters -h 2>/dev/null | awk 'NR==1 {print $1}')"
-if [[ -z "${PG_VER}" ]]; then
-    echo "Failed to detect installed PostgreSQL cluster version." >&2
-    exit 1
-fi
-PG_CONF_DIR="/etc/postgresql/${PG_VER}/main"
-PG_HBA="${PG_CONF_DIR}/pg_hba.conf"
-PG_TUNING="${PG_CONF_DIR}/conf.d/99-counts-rpi.conf"
-echo "    Using PostgreSQL ${PG_VER} (${PG_CONF_DIR})"
-
-# 4. Tune PostgreSQL based on detected RAM (optimized for 1 GB RPi 3B+, scales for Pi 4/5)
-if (( TOTAL_RAM_MB <= 1280 )); then
-    SHARED_BUFFERS="128MB"
-    WORK_MEM="4MB"
-    MAINT_WORK_MEM="64MB"
-    EFFECTIVE_CACHE="512MB"
-    WAL_BUFFERS="4MB"
-    MAX_CONNECTIONS="30"
-elif (( TOTAL_RAM_MB <= 2560 )); then
-    SHARED_BUFFERS="384MB"
-    WORK_MEM="8MB"
-    MAINT_WORK_MEM="128MB"
-    EFFECTIVE_CACHE="1280MB"
-    WAL_BUFFERS="8MB"
-    MAX_CONNECTIONS="40"
-else
-    SHARED_BUFFERS="512MB"
-    WORK_MEM="16MB"
-    MAINT_WORK_MEM="256MB"
-    EFFECTIVE_CACHE="2048MB"
-    WAL_BUFFERS="16MB"
-    MAX_CONNECTIONS="60"
-fi
-
-echo "==> Writing PostgreSQL tuning to ${PG_TUNING}..."
-mkdir -p "${PG_CONF_DIR}/conf.d"
-cat > "${PG_TUNING}" <<EOF
-# Managed by Counts setup-rpi-postgres.sh (${TOTAL_RAM_MB} MB RAM, ${STORAGE_MODE} storage)
+$beginMarker = "# >>> Counts managed tuning >>>"
+$endMarker = "# <<< Counts managed tuning <<<"
+$tuningBlock = @"
+$beginMarker
+# Managed by Counts setup-windows-postgres.ps1 ($totalRamMb MB RAM)
 listen_addresses = '*'
 port = 5432
-max_connections = ${MAX_CONNECTIONS}
+max_connections = $maxConnections
 
 # Memory tuning
-shared_buffers = ${SHARED_BUFFERS}
-work_mem = ${WORK_MEM}
-maintenance_work_mem = ${MAINT_WORK_MEM}
-effective_cache_size = ${EFFECTIVE_CACHE}
-wal_buffers = ${WAL_BUFFERS}
+shared_buffers = $sharedBuffers
+work_mem = $workMem
+maintenance_work_mem = $maintWorkMem
+effective_cache_size = $effectiveCache
+wal_buffers = $walBuffers
 
-# Durability & write smoothing (safe for power-sensitive Pi setups)
+# Durability & SSD tuning
 synchronous_commit = on
 wal_level = replica
 checkpoint_completion_target = 0.9
-max_wal_size = 512MB
+max_wal_size = 1GB
 min_wal_size = 80MB
-random_page_cost = ${RANDOM_PAGE_COST}
+random_page_cost = 1.1
 
-# Auth & logging
+# Auth & timezone
 password_encryption = scram-sha-256
 log_timezone = 'Asia/Kolkata'
 timezone = 'Asia/Kolkata'
-EOF
+$endMarker
+"@
 
-# 5. Update pg_hba.conf idempotently for LAN subnet
-HBA_MARKER="# Counts LAN access"
-HBA_RULE="host    ${DB_NAME}    ${DB_USER}    ${LAN_SUBNET}    scram-sha-256"
-echo "==> Configuring LAN access in ${PG_HBA}..."
-if ! grep -Fqx "${HBA_RULE}" "${PG_HBA}"; then
-    {
-        echo ""
-        echo "${HBA_MARKER}"
-        echo "${HBA_RULE}"
-    } >> "${PG_HBA}"
-fi
+$confRaw = Get-Content -Path $pg.ConfFile -Raw
+$markerPattern = "(?s)" + [regex]::Escape($beginMarker) + ".*?" + [regex]::Escape($endMarker)
+if ($confRaw -match $markerPattern) {
+    $confNew = [regex]::Replace($confRaw, $markerPattern, $tuningBlock)
+} else {
+    $confNew = $confRaw.TrimEnd() + "`r`n`r`n" + $tuningBlock + "`r`n"
+}
+[System.IO.File]::WriteAllText($pg.ConfFile, $confNew, (New-Object System.Text.UTF8Encoding($false)))
 
-systemctl restart postgresql
+# ---------------------------------------------------------------------------
+# 3. Update pg_hba.conf idempotently for LAN subnet only
+# ---------------------------------------------------------------------------
+Write-Host "==> Configuring LAN access in $($pg.HbaFile)..." -ForegroundColor Cyan
+$hbaBackup = "$($pg.HbaFile).counts.bak"
+if (-not (Test-Path $hbaBackup)) {
+    Copy-Item -Path $pg.HbaFile -Destination $hbaBackup -Force
+}
 
-# 6. Create/update database, user, schema grant, and pgcrypto extension
-echo "==> Creating database '${DB_NAME}', user '${DB_USER}', and pgcrypto extension..."
-DB_PASS_SQL="${DB_PASS//\'/\'\'}"
-if ! su - postgres -c "psql -tAc \"SELECT 1 FROM pg_roles WHERE rolname='${DB_USER}'\"" | grep -q 1; then
-    printf "CREATE USER \"%s\" WITH PASSWORD '%s';\n" "${DB_USER}" "${DB_PASS_SQL}" \
-        | su - postgres -c "psql -v ON_ERROR_STOP=1"
-else
-    printf "ALTER USER \"%s\" WITH PASSWORD '%s';\n" "${DB_USER}" "${DB_PASS_SQL}" \
-        | su - postgres -c "psql -v ON_ERROR_STOP=1"
-fi
+$hbaRule = "host    $DbName    $DbUser    $LanSubnet    scram-sha-256"
+$hbaLines = Get-Content -Path $pg.HbaFile
+if (-not ($hbaLines -contains $hbaRule)) {
+    $addition = @(
+        ""
+        "# Counts LAN access"
+        $hbaRule
+    )
+    Add-Content -Path $pg.HbaFile -Value $addition -Encoding ASCII
+}
 
-if ! su - postgres -c "psql -tAc \"SELECT 1 FROM pg_database WHERE datname='${DB_NAME}'\"" | grep -q 1; then
-    su - postgres -c "createdb -O '${DB_USER}' '${DB_NAME}'"
-fi
+# ---------------------------------------------------------------------------
+# 4. Ensure PostgreSQL service is Automatic and restarted
+# ---------------------------------------------------------------------------
+Write-Host "==> Restarting service '$($pg.ServiceName)'..." -ForegroundColor Cyan
+Set-Service -Name $pg.ServiceName -StartupType Automatic
+Restart-Service -Name $pg.ServiceName -Force
 
-su - postgres -c "psql -v ON_ERROR_STOP=1 -d '${DB_NAME}'" <<SQL
-GRANT ALL PRIVILEGES ON DATABASE "${DB_NAME}" TO "${DB_USER}";
-GRANT ALL ON SCHEMA public TO "${DB_USER}";
+$svcReady = $false
+for ($i = 0; $i -lt 30; $i++) {
+    $st = (Get-Service -Name $pg.ServiceName).Status
+    if ($st -eq "Running") {
+        $svcReady = $true
+        break
+    }
+    Start-Sleep -Seconds 1
+}
+if (-not $svcReady) {
+    Write-Error "Service '$($pg.ServiceName)' did not reach Running state. Check Windows Event Viewer and $($pg.DataDir)\log."
+    exit 1
+}
+
+# ---------------------------------------------------------------------------
+# 5. Create/update DB user, database, schema grant, and pgcrypto extension
+# ---------------------------------------------------------------------------
+Write-Host "==> Creating database '$DbName', user '$DbUser', and pgcrypto extension..." -ForegroundColor Cyan
+$prevPgPass = $env:PGPASSWORD
+try {
+    if (-not [string]::IsNullOrWhiteSpace($SuperUserPass)) {
+        $env:PGPASSWORD = $SuperUserPass
+    } else {
+        Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+    }
+
+    $dbPassSql = $DbPass.Replace("'", "''")
+    $roleExists = & $pg.Psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -tAc "SELECT 1 FROM pg_roles WHERE rolname='$DbUser'"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Failed to connect to PostgreSQL as 'postgres'. Double-check the superuser password."
+        exit 1
+    }
+
+    if ("$roleExists".Trim() -ne "1") {
+        $roleSql = "CREATE USER `"$DbUser`" WITH PASSWORD '$dbPassSql';"
+    } else {
+        $roleSql = "ALTER USER `"$DbUser`" WITH PASSWORD '$dbPassSql';"
+    }
+    $roleSql | & $pg.Psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Failed to create or update database role '$DbUser'."
+        exit 1
+    }
+
+    $dbExists = & $pg.Psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -tAc "SELECT 1 FROM pg_database WHERE datname='$DbName'"
+    if ("$dbExists".Trim() -ne "1") {
+        $createDbSql = "CREATE DATABASE `"$DbName`" OWNER `"$DbUser`";"
+        $createDbSql | & $pg.Psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Failed to create database '$DbName'."
+            exit 1
+        }
+    }
+
+    $grantSql = @"
+GRANT ALL PRIVILEGES ON DATABASE "$DbName" TO "$DbUser";
+GRANT ALL ON SCHEMA public TO "$DbUser";
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
-SQL
+"@
+    $grantSql | & $pg.Psql -h 127.0.0.1 -p 5432 -U postgres -d $DbName -v ON_ERROR_STOP=1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Failed to grant schema privileges or enable pgcrypto extension."
+        exit 1
+    }
+} finally {
+    if ($null -ne $prevPgPass) {
+        $env:PGPASSWORD = $prevPgPass
+    } else {
+        Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+    }
+}
 
-# 7. Configure UFW firewall (keep SSH open so remote sessions are never locked out)
-if [[ "${CONFIGURE_UFW}" -eq 1 ]]; then
-    echo "==> Configuring UFW firewall (SSH + TCP/5432 from ${LAN_SUBNET} only)..."
-    ufw allow OpenSSH >/dev/null 2>&1 || ufw allow 22/tcp >/dev/null
-    ufw allow from "${LAN_SUBNET}" to any port 5432 proto tcp comment "Counts PostgreSQL LAN" >/dev/null
-    ufw --force enable >/dev/null
-fi
+# ---------------------------------------------------------------------------
+# 6. Configure Windows Defender Firewall (TCP/5432, Private profile, LAN only)
+# ---------------------------------------------------------------------------
+if (-not $NoFirewall) {
+    Write-Host "==> Configuring Windows Defender Firewall (TCP/5432 from $LanSubnet only)..." -ForegroundColor Cyan
+    $ruleName = "Counts PostgreSQL LAN"
+    Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+    New-NetFirewallRule `
+        -DisplayName $ruleName `
+        -Direction Inbound `
+        -Action Allow `
+        -Protocol TCP `
+        -LocalPort 5432 `
+        -RemoteAddress $LanSubnet `
+        -Profile Private `
+        -Description "Allows Counts counter PCs on the local shop LAN to reach PostgreSQL." | Out-Null
+}
 
-# 8. Configure nightly compressed pg_dump backup (runs as postgres user, no app password stored)
-if [[ "${CONFIGURE_BACKUP}" -eq 1 ]]; then
-    echo "==> Setting up nightly PostgreSQL backup (${BACKUP_DIR})..."
-    mkdir -p "${BACKUP_DIR}"
-    chown postgres:postgres "${BACKUP_DIR}"
-    chmod 750 "${BACKUP_DIR}"
+# ---------------------------------------------------------------------------
+# 7. Prevent AC sleep/standby on the database server PC
+# ---------------------------------------------------------------------------
+if (-not $NoPowerTuning) {
+    Write-Host "==> Setting AC power plan to never sleep or hibernate..." -ForegroundColor Cyan
+    & powercfg /change standby-timeout-ac 0 | Out-Null
+    & powercfg /change hibernate-timeout-ac 0 | Out-Null
+}
 
-    cat > /usr/local/bin/counts-backup.sh <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-STAMP="\$(date +%Y-%m-%d)"
-OUT="${BACKUP_DIR}/${DB_NAME}_\${STAMP}.dump"
-TMP="\${OUT}.tmp"
-pg_dump -Fc -d "${DB_NAME}" -f "\${TMP}"
-mv "\${TMP}" "\${OUT}"
-chmod 640 "\${OUT}"
-find "${BACKUP_DIR}" -maxdepth 1 -type f -name "${DB_NAME}_*.dump" -mtime +${RETENTION_DAYS} -delete
-EOF
-    chmod 755 /usr/local/bin/counts-backup.sh
+# ---------------------------------------------------------------------------
+# 8. Configure nightly compressed pg_dump backup via Windows Task Scheduler
+# ---------------------------------------------------------------------------
+if (-not $NoBackup) {
+    Write-Host "==> Setting up nightly backup in $BackupDir (keeps $RetentionDays days)..." -ForegroundColor Cyan
+    New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
 
-    cat > /etc/cron.d/counts-backup <<EOF
-# Nightly Counts PostgreSQL backup (${RETENTION_DAYS}-day retention)
-0 ${BACKUP_HOUR} * * * postgres /usr/local/bin/counts-backup.sh >/var/log/counts-backup.log 2>&1
-EOF
-    chmod 644 /etc/cron.d/counts-backup
-    touch /var/log/counts-backup.log
-    chown postgres:postgres /var/log/counts-backup.log
-    systemctl enable --now cron >/dev/null 2>&1 || true
+    # Restrict backup folder ACL to SYSTEM and Administrators only
+    & icacls $BackupDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" | Out-Null
 
-    # Run an immediate smoke-test backup
-    su - postgres -c "/usr/local/bin/counts-backup.sh"
-fi
+    # Store app user credentials in a locked-down pgpass file (never passed on CLI)
+    $pgPassFile = Join-Path $BackupDir ".pgpass"
+    $pgPassLine = "127.0.0.1:5432:$(Escape-PgPassField $DbName):$(Escape-PgPassField $DbUser):$(Escape-PgPassField $DbPass)"
+    [System.IO.File]::WriteAllText($pgPassFile, "$pgPassLine`n", (New-Object System.Text.UTF8Encoding($false)))
+    & icacls $pgPassFile /inheritance:r /grant:r "SYSTEM:F" "Administrators:F" | Out-Null
 
-echo
-echo "=================================================================="
-echo "  Counts PostgreSQL Server is READY on this Raspberry Pi"
-echo "=================================================================="
-echo "  Enter these values in Counts on every counter PC:"
-echo "    Host / Server IP : ${PI_IP}"
-echo "    Port             : 5432"
-echo "    Database         : ${DB_NAME}"
-echo "    Username         : ${DB_USER}"
-if [[ "${GENERATED_PASS}" -eq 1 ]]; then
-    echo "    Password         : ${DB_PASS}   (save this now — shown once!)"
-else
-    echo "    Password         : (the password you entered)"
-fi
-echo
-echo "  Allowed LAN subnet : ${LAN_SUBNET}"
-if [[ "${CONFIGURE_BACKUP}" -eq 1 ]]; then
-    echo "  Nightly backups    : ${BACKUP_DIR}/ (at $(printf '%02d:00' "${BACKUP_HOUR}"), keeps ${RETENTION_DAYS} days)"
-fi
-echo "  Restore command    : sudo -u postgres pg_restore -d ${DB_NAME} --clean --if-exists ${BACKUP_DIR}/${DB_NAME}_YYYY-MM-DD.dump"
-echo
-echo "  Tip: Set a static DHCP reservation for this Pi on your router so"
-echo "       its IP address (${PI_IP}) never changes."
-echo "=================================================================="
+    $backupScript = Join-Path $BackupDir "counts-backup.ps1"
+    $backupScriptBody = @"
+Set-StrictMode -Version Latest
+`$ErrorActionPreference = "Stop"
+
+`$env:PGPASSFILE = "$pgPassFile"
+`$stamp = Get-Date -Format "yyyy-MM-dd"
+`$outFile = Join-Path "$BackupDir" "${DbName}_`$stamp.dump"
+`$tmpFile = "`$outFile.tmp"
+
+try {
+    & "$($pg.PgDump)" -h 127.0.0.1 -p 5432 -U "$DbUser" -d "$DbName" -Fc -w -f "`$tmpFile"
+    if (`$LASTEXITCODE -ne 0 -or -not (Test-Path "`$tmpFile") -or (Get-Item "`$tmpFile").Length -eq 0) {
+        throw "pg_dump failed with exit code `$LASTEXITCODE"
+    }
+    Move-Item -Path "`$tmpFile" -Destination "`$outFile" -Force
+
+    `$cutoff = (Get-Date).AddDays(-$RetentionDays)
+    Get-ChildItem -Path "$BackupDir" -Filter "${DbName}_*.dump" -File |
+        Where-Object { `$_.LastWriteTime -lt `$cutoff } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+} finally {
+    Remove-Item Env:PGPASSFILE -ErrorAction SilentlyContinue
+}
+"@
+    [System.IO.File]::WriteAllText($backupScript, $backupScriptBody, (New-Object System.Text.UTF8Encoding($false)))
+
+    $taskName = "Counts-PostgreSQL-Backup"
+    $taskAction = New-ScheduledTaskAction `
+        -Execute "powershell.exe" `
+        -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$backupScript`""
+    $triggerTime = "{0:D2}:00" -f $BackupHour
+    $taskTrigger = New-ScheduledTaskTrigger -Daily -At $triggerTime
+    $taskPrincipal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+    $taskSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+
+    Register-ScheduledTask `
+        -TaskName $taskName `
+        -Action $taskAction `
+        -Trigger $taskTrigger `
+        -Principal $taskPrincipal `
+        -Settings $taskSettings `
+        -Description "Nightly compressed PostgreSQL backup for Counts (JJ Fruits)." `
+        -Force | Out-Null
+
+    # Smoke-test backup immediately
+    Write-Host "    Running immediate smoke-test backup..."
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $backupScript
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "    WARNING: Smoke-test backup failed. Verify $BackupDir permissions and pg_hba.conf." -ForegroundColor Yellow
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 9. Optional: Download, SHA-256 verify & install Counts desktop app
+# ---------------------------------------------------------------------------
+if ($DownloadCounts) {
+    Write-Host "==> Downloading latest Counts Windows release..." -ForegroundColor Cyan
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $headers = @{
+        "User-Agent" = "Counts-Setup/1.0 (https://kushagrakarira.com)"
+        "Accept"     = "application/vnd.github+json"
+    }
+    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/KushagraKarira/Counts/releases/latest" -Headers $headers
+    $zipAsset = $rel.assets | Where-Object { $_.name -like "*windows-x86_64.zip" } | Select-Object -First 1
+    if ($null -eq $zipAsset) {
+        Write-Host "    WARNING: No windows-x86_64.zip asset found on latest release ($($rel.tag_name)). Skipping app install." -ForegroundColor Yellow
+    } else {
+        $tmpZip = Join-Path $env:TEMP $zipAsset.name
+        Invoke-WebRequest -Uri $zipAsset.browser_download_url -OutFile $tmpZip -UseBasicParsing
+
+        $shaAsset = $rel.assets | Where-Object { $_.name -eq "$($zipAsset.name).sha256" } | Select-Object -First 1
+        if ($null -ne $shaAsset) {
+            $tmpSha = "$tmpZip.sha256"
+            Invoke-WebRequest -Uri $shaAsset.browser_download_url -OutFile $tmpSha -UseBasicParsing
+            $expected = ((Get-Content $tmpSha -Raw).Trim() -split '\s+')[0].ToLower()
+            $actual = (Get-FileHash -Algorithm SHA256 $tmpZip).Hash.ToLower()
+            if ($expected -ne $actual) {
+                Remove-Item $tmpZip, $tmpSha -Force -ErrorAction SilentlyContinue
+                Write-Error "SHA-256 mismatch for $($zipAsset.name)! Expected $expected, got $actual."
+                exit 1
+            }
+            Write-Host "    SHA-256 verified OK." -ForegroundColor Green
+            Remove-Item $tmpSha -Force -ErrorAction SilentlyContinue
+        }
+
+        $tmpExtract = Join-Path $env:TEMP ("counts-extract-" + [guid]::NewGuid().ToString("N"))
+        Expand-Archive -Path $tmpZip -DestinationPath $tmpExtract -Force
+        $innerDir = Get-ChildItem -Path $tmpExtract -Directory | Select-Object -First 1
+        $sourceDir = if ($null -ne $innerDir) { $innerDir.FullName } else { $tmpExtract }
+
+        New-Item -ItemType Directory -Force -Path $AppInstallDir | Out-Null
+        Copy-Item -Path (Join-Path $sourceDir "*") -Destination $AppInstallDir -Recurse -Force
+        # Allow standard counter users to auto-update Counts without UAC prompts
+        & icacls $AppInstallDir /grant "Users:(OI)(CI)M" | Out-Null
+
+        # Create public Desktop shortcut
+        $exePath = Join-Path $AppInstallDir "counts.exe"
+        if (Test-Path $exePath) {
+            $shell = New-Object -ComObject WScript.Shell
+            $shortcutPath = Join-Path ([Environment]::GetFolderPath("CommonDesktopDirectory")) "Counts.lnk"
+            $shortcut = $shell.CreateShortcut($shortcutPath)
+            $shortcut.TargetPath = $exePath
+            $shortcut.WorkingDirectory = $AppInstallDir
+            $shortcut.Description = "Counts -- JJ Fruits Wholesale Accounting"
+            $shortcut.Save()
+            Write-Host "    Installed Counts $($rel.tag_name) to $AppInstallDir (Desktop shortcut created)." -ForegroundColor Green
+        }
+
+        Remove-Item $tmpZip, $tmpExtract -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Summary
+# ---------------------------------------------------------------------------
+Write-Host ""
+Write-Host "==================================================================" -ForegroundColor Green
+Write-Host "  Counts PostgreSQL Server is READY on this Windows machine" -ForegroundColor Green
+Write-Host "==================================================================" -ForegroundColor Green
+Write-Host "  Enter these values in Counts on every counter PC:"
+Write-Host "    Host / Server IP : $primaryIp"
+Write-Host "    Port             : 5432"
+Write-Host "    Database         : $DbName"
+Write-Host "    Username         : $DbUser"
+if ($generatedDbPass) {
+    Write-Host "    Password         : $DbPass   (save this now -- shown once!)" -ForegroundColor Yellow
+} else {
+    Write-Host "    Password         : (the password you entered)"
+}
+if ($generatedSuperPass) {
+    Write-Host "    postgres pass    : $SuperUserPass   (save this now -- shown once!)" -ForegroundColor Yellow
+}
+Write-Host ""
+Write-Host "  PostgreSQL version : $($pg.Version) ($($pg.ServiceName))"
+Write-Host "  Allowed LAN subnet : $LanSubnet"
+if (-not $NoBackup) {
+    Write-Host ("  Nightly backups    : {0}\ (at {1:D2}:00, keeps {2} days)" -f $BackupDir, $BackupHour, $RetentionDays)
+    Write-Host "  Restore command    : `"$($pg.PgRestore)`" -h 127.0.0.1 -U postgres -d $DbName --clean --if-exists `"$BackupDir\${DbName}_YYYY-MM-DD.dump`""
+}
+if ($DownloadCounts) {
+    Write-Host "  Desktop app        : $AppInstallDir\counts.exe"
+}
+Write-Host ""
+Write-Host "  Tip: Give this PC a static DHCP reservation on your router so its"
+Write-Host "       IP address ($primaryIp) never changes."
+Write-Host "  Tip: Protect the server PC with a small UPS and copy backups off-site."
+Write-Host "==================================================================" -ForegroundColor Green
+Read-Host "Press Enter to close"
