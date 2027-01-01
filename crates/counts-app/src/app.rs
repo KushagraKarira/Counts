@@ -10,6 +10,7 @@ use crate::views;
 use crate::views::ageing::{AgeingAction, AgeingState};
 use crate::views::connect::{ConnectAction, ConnectState};
 use crate::views::crates::{CratesAction, CratesState};
+use crate::views::credit_notes::{CreditNotesAction, CreditNotesState};
 use crate::views::journal::{JournalAction, JournalState};
 use crate::views::login::{LoginAction, LoginState};
 use crate::views::masters::{MastersAction, MastersState};
@@ -22,14 +23,14 @@ use crate::views::trading::{TradeSection, TradeSectionState, TradeViewAction};
 use crate::views::vouchers::{VoucherSection, VoucherSectionState, VoucherViewAction};
 use chrono::{Local, NaiveDate};
 use counts_core::{
-    AgeingReport, BillSide, Commodity, DaySummaryReport, FinancialReportsBundle,
+    AgeingReport, BillSide, Commodity, CreditNote, DaySummaryReport, FinancialReportsBundle,
     PartyBalanceSummary, PartyStatement, Trade, UserAccount, UserRole, Voucher, VoucherType,
     format_balance_inr, whatsapp_ledger_url,
 };
 use counts_db::config::AppConfig;
 use counts_db::{CrateSnapshot, DaybookSnapshot, DbError, MisSnapshot};
 use counts_print::{
-    PageSize, ThermalWidth, render_ageing_pdf, render_crate_balance_pdf,
+    PageSize, ThermalWidth, render_ageing_pdf, render_crate_balance_pdf, render_credit_note_pdf,
     render_day_summary_escpos, render_day_summary_pdf, render_financial_report_pdf,
     render_mis_batches_pdf, render_party_statement_pdf, render_trade_escpos, render_trade_pdf,
     render_voucher_escpos, render_voucher_pdf,
@@ -37,6 +38,8 @@ use counts_print::{
 use eframe::egui::{self, RichText};
 use std::fs;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -47,6 +50,7 @@ enum NavTab {
     Payments,
     Purchase,
     Sale,
+    CreditNotes,
     Journal,
     Ledger,
     Ageing,
@@ -90,6 +94,9 @@ pub struct CountsApp {
     purchase_trades: Vec<Trade>,
     sale_state: TradeSectionState,
     sale_trades: Vec<Trade>,
+    credit_notes_state: CreditNotesState,
+    credit_notes: Vec<CreditNote>,
+    recent_trades: Vec<Trade>,
     journal_state: JournalState,
     journals: Vec<Voucher>,
 
@@ -114,6 +121,13 @@ pub struct CountsApp {
     updater: Updater,
     update_banner_dismissed: bool,
     toast: Option<Toast>,
+
+    // Multi-PC live auto-refresh via PostgreSQL LISTEN/NOTIFY
+    live_rx: Option<Receiver<String>>,
+    live_connected: Option<Arc<AtomicBool>>,
+    live_dirty: bool,
+    live_last_event: Option<Instant>,
+    live_last_refresh: Option<Instant>,
 }
 
 impl CountsApp {
@@ -148,6 +162,9 @@ impl CountsApp {
             purchase_trades: Vec::new(),
             sale_state: TradeSectionState::new(TradeSection::Sale, today),
             sale_trades: Vec::new(),
+            credit_notes_state: CreditNotesState::new(today),
+            credit_notes: Vec::new(),
+            recent_trades: Vec::new(),
             journal_state: JournalState::default(),
             journals: Vec::new(),
             parties_state: PartiesState::default(),
@@ -170,6 +187,11 @@ impl CountsApp {
             updater,
             update_banner_dismissed: false,
             toast: None,
+            live_rx: None,
+            live_connected: None,
+            live_dirty: false,
+            live_last_event: None,
+            live_last_refresh: None,
         };
 
         // Automatically connect in the background if COUNTS_DATABASE_URL or saved credentials exist.
@@ -202,7 +224,7 @@ impl CountsApp {
         });
     }
 
-    fn poll_connect(&mut self) {
+    fn poll_connect(&mut self, ctx: &egui::Context) {
         let Some(ref pending) = self.pending_connect else {
             return;
         };
@@ -223,6 +245,10 @@ impl CountsApp {
                     }
                     let _ = self.config.save();
                 }
+                let (rx, connected) = backend.spawn_live_listener(ctx.clone());
+                self.live_rx = Some(rx);
+                self.live_connected = Some(connected);
+                self.live_dirty = false;
                 self.needs_root_bootstrap = needs_bootstrap;
                 self.backend = Some(backend);
                 self.current_user = None;
@@ -321,6 +347,8 @@ impl CountsApp {
         self.payments.clear();
         self.purchase_trades.clear();
         self.sale_trades.clear();
+        self.credit_notes.clear();
+        self.recent_trades.clear();
         self.journals.clear();
         self.party_summaries.clear();
         self.party_statement = None;
@@ -349,7 +377,46 @@ impl CountsApp {
     fn disconnect_db(&mut self) {
         self.clear_session_data();
         self.backend = None;
+        self.live_rx = None;
+        self.live_connected = None;
+        self.live_dirty = false;
+        self.live_last_event = None;
+        self.live_last_refresh = None;
         self.needs_root_bootstrap = false;
+    }
+
+    fn poll_live_updates(&mut self, ctx: &egui::Context) {
+        let mut got_change = false;
+        if let Some(ref rx) = self.live_rx {
+            while let Ok(payload) = rx.try_recv() {
+                if !payload.is_empty() {
+                    got_change = true;
+                }
+            }
+        }
+        if got_change && self.current_user.is_some() {
+            self.live_dirty = true;
+            self.live_last_event = Some(Instant::now());
+            ctx.request_repaint_after(Duration::from_millis(420));
+        }
+
+        if self.live_dirty
+            && self.current_user.is_some()
+            && let Some(last_ev) = self.live_last_event
+        {
+            let now = Instant::now();
+            let debounced = now.duration_since(last_ev) >= Duration::from_millis(400);
+            let cooled = self
+                .live_last_refresh
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(800));
+            if debounced && cooled {
+                self.live_dirty = false;
+                self.live_last_refresh = Some(now);
+                self.refresh_snapshot();
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        }
     }
 
     fn refresh_snapshot(&mut self) {
@@ -367,6 +434,7 @@ impl CountsApp {
         self.refresh_payments();
         self.refresh_purchases();
         self.refresh_sales();
+        self.refresh_credit_notes();
         self.refresh_journals();
         self.refresh_parties();
         self.refresh_ageing();
@@ -383,6 +451,87 @@ impl CountsApp {
         }
         if self.can_manage_masters() {
             self.refresh_masters();
+        }
+    }
+
+    fn refresh_credit_notes(&mut self) {
+        let (cn_res, trades_opt) = {
+            let Some(ref backend) = self.backend else {
+                return;
+            };
+            let cn_res = backend.load_credit_notes_range(
+                self.credit_notes_state.from_date,
+                self.credit_notes_state.to_date,
+            );
+            let bill_from = self.selected_date - chrono::Duration::days(180);
+            let trades_opt = backend.load_trades_range(bill_from, self.selected_date).ok();
+            (cn_res, trades_opt)
+        };
+        match cn_res {
+            Ok(list) => self.credit_notes = list,
+            Err(e) => self.notify(format!("Failed to load credit notes: {e}"), true),
+        }
+        if let Some(trades) = trades_opt {
+            self.recent_trades = trades;
+        }
+    }
+
+    fn handle_credit_notes_action(&mut self, action: CreditNotesAction) {
+        let actor = self.current_actor();
+        let ws = self.config.workstation_label.clone();
+        match action {
+            CreditNotesAction::None => {}
+            CreditNotesAction::Refresh => {
+                self.refresh_credit_notes();
+            }
+            CreditNotesAction::Post(mut req) => {
+                if !self.require_write() {
+                    return;
+                }
+                req.created_by = actor;
+                req.workstation = Some(ws);
+                if let Some(ref mut backend) = self.backend {
+                    match backend.post_credit_note(req) {
+                        Ok(note) => {
+                            self.credit_notes_state.clear_form(self.selected_date);
+                            self.live_last_refresh = Some(Instant::now());
+                            self.refresh_snapshot();
+                            self.notify(
+                                format!(
+                                    "Issued {} for {} (ledger & P&L updated)",
+                                    note.display_number(),
+                                    note.party_name
+                                ),
+                                false,
+                            );
+                        }
+                        Err(e) => self.credit_notes_state.form_error = Some(e.to_string()),
+                    }
+                }
+            }
+            CreditNotesAction::Void { note_id, reason } => {
+                if !self.require_write() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.void_credit_note(note_id, &reason, &actor, Some(&ws)) {
+                        Ok(()) => {
+                            self.live_last_refresh = Some(Instant::now());
+                            self.refresh_snapshot();
+                            self.notify("Note voided and ledger entry reversed", false);
+                        }
+                        Err(e) => self.notify(format!("Void failed: {e}"), true),
+                    }
+                }
+            }
+            CreditNotesAction::ExportPdf { note, size } => {
+                let Some(ref snap) = self.snapshot else {
+                    return;
+                };
+                let bytes = render_credit_note_pdf(&snap.firm, &note, size);
+                let name = format!("{}-{}.pdf", note.display_number(), size.label());
+                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
         }
     }
 
@@ -1727,7 +1876,9 @@ impl eframe::App for CountsApp {
         let p = Palette::for_context(&ctx, self.config.theme_mode);
 
         // Poll background PostgreSQL connection attempt
-        self.poll_connect();
+        self.poll_connect(&ctx);
+        // Poll background LISTEN/NOTIFY events for multi-PC live auto-refresh
+        self.poll_live_updates(&ctx);
 
         // Poll background GitHub Releases updater
         if let Some(ev) = self.updater.poll() {
@@ -1836,6 +1987,7 @@ impl eframe::App for CountsApp {
                     (NavTab::Payments, "Payments", Some("F2")),
                     (NavTab::Purchase, "Purchase", Some("F3")),
                     (NavTab::Sale, "Sale", Some("F4")),
+                    (NavTab::CreditNotes, "Credit Notes", None),
                     (NavTab::Journal, "Journal", Some("F5")),
                     (NavTab::Ledger, "Ledger", Some("F6")),
                     (NavTab::Ageing, "Ageing & Bills", Some("F12")),
@@ -1866,6 +2018,7 @@ impl eframe::App for CountsApp {
                             NavTab::Payments => self.refresh_payments(),
                             NavTab::Purchase => self.refresh_purchases(),
                             NavTab::Sale => self.refresh_sales(),
+                            NavTab::CreditNotes => self.refresh_credit_notes(),
                             NavTab::Journal => self.refresh_journals(),
                             NavTab::Ledger => self.refresh_parties(),
                             NavTab::Ageing => self.refresh_ageing(),
@@ -1914,12 +2067,35 @@ impl eframe::App for CountsApp {
                             .strong()
                             .color(role_color),
                     );
-                    ui.label(
-                        RichText::new(&backend_label)
-                            .size(10.5)
-                            .strong()
-                            .color(p.inflow),
-                    );
+                    let live_ok = self
+                        .live_connected
+                        .as_ref()
+                        .is_some_and(|f| f.load(Ordering::Relaxed));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(
+                            RichText::new(&backend_label)
+                                .size(10.5)
+                                .strong()
+                                .color(p.inflow),
+                        );
+                        if live_ok {
+                            ui.label(
+                                RichText::new("● Live")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(p.inflow),
+                            )
+                            .on_hover_text("Multi-PC live auto-refresh active (PostgreSQL LISTEN/NOTIFY)");
+                        } else {
+                            ui.label(
+                                RichText::new("○ Syncing...")
+                                    .size(10.0)
+                                    .color(p.text_muted),
+                            )
+                            .on_hover_text("Reconnecting to live change stream...");
+                        }
+                    });
                 });
             });
 
@@ -2114,6 +2290,25 @@ impl eframe::App for CountsApp {
                             p,
                         );
                         self.handle_trade_action(TradeSection::Sale, action);
+                    }
+                }
+                NavTab::CreditNotes => {
+                    if let Some(snap) = self.snapshot.clone() {
+                        let notes = self.credit_notes.clone();
+                        let trades = self.recent_trades.clone();
+                        let action = views::credit_notes::show(
+                            ui,
+                            self.selected_date,
+                            &snap.parties,
+                            &trades,
+                            &notes,
+                            &mut self.credit_notes_state,
+                            &actor_name,
+                            &self.config.workstation_label,
+                            can_write,
+                            p,
+                        );
+                        self.handle_credit_notes_action(action);
                     }
                 }
                 NavTab::Journal => {

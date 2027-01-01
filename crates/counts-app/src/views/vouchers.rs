@@ -444,25 +444,16 @@ pub fn show(
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Party Name *").size(11.5).color(p.text_muted));
                         ui.horizontal(|ui| {
-                            let selected_label = state
-                                .party_id
-                                .and_then(|id| parties.iter().find(|pt| pt.id == id))
-                                .map(|pt| pt.name.as_str())
-                                .unwrap_or("Select party...");
-                            egui::ComboBox::from_id_salt(("voucher_party", state.section as u8))
-                                .width(220.0)
-                                .selected_text(selected_label)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut state.party_id,
-                                        None,
-                                        "-- Walk-in / General --",
-                                    );
-                                    for pt in parties.iter().filter(|pt| pt.is_active) {
-                                        let lbl = format!("{} ({})", pt.name, pt.party_type.label());
-                                        ui.selectable_value(&mut state.party_id, Some(pt.id), lbl);
-                                    }
-                                });
+                            crate::widgets::searchable_party_picker(
+                                ui,
+                                &format!("voucher_party_{}", state.section as u8),
+                                &mut state.party_id,
+                                parties,
+                                true,
+                                "-- Walk-in / General --",
+                                240.0,
+                                p,
+                            );
                             if can_manage_masters && ui.small_button("+ Party").clicked() {
                                 state.new_party_name.clear();
                                 state.new_party_city.clear();
@@ -1009,6 +1000,7 @@ pub fn show(
                         let city = state.new_party_city.trim();
                         let phone = state.new_party_phone.trim();
                         action = VoucherViewAction::CreateParty(NewPartyRequest {
+                            code: None,
                             name: state.new_party_name.trim().to_string(),
                             party_type: state.new_party_type,
                             village_or_city: if city.is_empty() {

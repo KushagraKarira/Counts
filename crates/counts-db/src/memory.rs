@@ -8,12 +8,13 @@ use chrono::{NaiveDate, Utc};
 use counts_core::{
     Account, AccountSubtype, AccountType, AgeingReport, AuditLogEntry, BalanceSide, BatchRecord,
     BillAllocationRecord, BillSide, ChargeSide, Commodity, CommodityUnit, CrateMovement,
-    CrateMovementStatus, CrateMovementType, CrateType, FinancialReportsBundle, Firm,
-    ManualJournalRequest, MisSummary, NewCrateMovementRequest, NewTradeRequest, NewVoucherRequest,
-    Party, PartyBalanceSummary, PartyStatement, PartyType, PaymentMode, PostedEntryLine,
-    RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLedgerDetail, TradeLine, TradeMode,
-    TradeStatus, UserAccount, UserRole, Voucher, VoucherStatus, VoucherType, build_ageing_report,
-    build_balanced_entries, build_financial_reports, build_manual_journal_entries,
+    CrateMovementStatus, CrateMovementType, CrateType, CreditNote, CreditNoteStatus,
+    FinancialReportsBundle, Firm, ManualJournalRequest, MisSummary, NewCrateMovementRequest,
+    NewCreditNoteRequest, NewTradeRequest, NewVoucherRequest, Party, PartyBalanceSummary,
+    PartyStatement, PartyType, PaymentMode, PostedEntryLine, RawPartyEntry, Trade, TradeAccounts,
+    TradeCharge, TradeLedgerDetail, TradeLine, TradeMode, TradeStatus, UserAccount, UserRole,
+    Voucher, VoucherStatus, VoucherType, build_ageing_report, build_balanced_entries,
+    build_credit_note_entries, build_financial_reports, build_manual_journal_entries,
     build_party_statement, build_trade_voucher, compute_party_crate_balances, signed_amount,
     summarize_crates, validate_bill_allocations,
 };
@@ -29,6 +30,7 @@ pub struct MemoryStore {
     commodities: Vec<Commodity>,
     vouchers: Vec<Voucher>,
     bill_allocations: Vec<BillAllocationRecord>,
+    credit_notes: Vec<CreditNote>,
     trades: Vec<Trade>,
     crate_types: Vec<CrateType>,
     crate_movements: Vec<CrateMovement>,
@@ -37,6 +39,7 @@ pub struct MemoryStore {
     next_audit_id: i64,
     seq: HashMap<String, i64>,
     bill_seq: HashMap<String, i64>,
+    cn_seq: HashMap<String, i64>,
     crate_seq: i64,
 }
 
@@ -176,9 +179,10 @@ impl MemoryStore {
             )
         };
 
-        let mk_fruit = |name: &str, unit: CommodityUnit, rate: i64| Commodity {
+        let mk_fruit = |code: &str, name: &str, unit: CommodityUnit, rate: i64| Commodity {
             id: Uuid::new_v4(),
             firm_id,
+            code: Some(code.into()),
             name: name.into(),
             unit,
             default_rate: Decimal::from(rate),
@@ -188,12 +192,12 @@ impl MemoryStore {
             is_active: true,
         };
         let default_fruits = vec![
-            mk_fruit("Alphonso Mango", CommodityUnit::Kg, 140),
-            mk_fruit("Nashik Grapes", CommodityUnit::Kg, 65),
-            mk_fruit("Shimla Apple", CommodityUnit::Kg, 110),
-            mk_fruit("Banana", CommodityUnit::Crate, 320),
-            mk_fruit("Pomegranate", CommodityUnit::Kg, 125),
-            mk_fruit("Kinnow", CommodityUnit::Box, 450),
+            mk_fruit("AM", "Alphonso Mango", CommodityUnit::Kg, 140),
+            mk_fruit("NG", "Nashik Grapes", CommodityUnit::Kg, 65),
+            mk_fruit("SA", "Shimla Apple", CommodityUnit::Kg, 110),
+            mk_fruit("BN", "Banana", CommodityUnit::Crate, 320),
+            mk_fruit("PM", "Pomegranate", CommodityUnit::Kg, 125),
+            mk_fruit("KN", "Kinnow", CommodityUnit::Box, 450),
         ];
 
         let mut store = Self {
@@ -203,6 +207,7 @@ impl MemoryStore {
             commodities: default_fruits,
             vouchers: Vec::new(),
             bill_allocations: Vec::new(),
+            credit_notes: Vec::new(),
             trades: Vec::new(),
             crate_types: vec![ct_pl20.clone(), ct_mango.clone(), ct_grape, ct_apple.clone(), ct_gunny],
             crate_movements: Vec::new(),
@@ -216,6 +221,7 @@ impl MemoryStore {
             next_audit_id: 1,
             seq: HashMap::new(),
             bill_seq: HashMap::new(),
+            cn_seq: HashMap::new(),
             crate_seq: 0,
         };
 
@@ -797,6 +803,7 @@ impl MemoryStore {
         self.upsert_party(
             None,
             PartyFormRequest {
+                code: req.code,
                 name: req.name,
                 party_type: req.party_type,
                 village_or_city: req.village_or_city,
@@ -822,13 +829,18 @@ impl MemoryStore {
                 "party name",
             )));
         }
+        let code = req
+            .code
+            .as_deref()
+            .map(|c| c.trim().to_uppercase())
+            .filter(|c| !c.is_empty());
 
         let party = match party_id {
             None => {
                 let p = Party {
                     id: Uuid::new_v4(),
                     firm_id: self.firm.id,
-                    code: None,
+                    code,
                     name: name.to_string(),
                     party_type: req.party_type,
                     village_or_city: req.village_or_city,
@@ -850,6 +862,7 @@ impl MemoryStore {
                     .iter_mut()
                     .find(|p| p.id == id)
                     .ok_or_else(|| DbError::NotFound("Party not found".into()))?;
+                p.code = code;
                 p.name = name.to_string();
                 p.party_type = req.party_type;
                 p.village_or_city = req.village_or_city;
@@ -904,6 +917,11 @@ impl MemoryStore {
                 "fruit name",
             )));
         }
+        let code = req
+            .code
+            .as_deref()
+            .map(|c| c.trim().to_uppercase())
+            .filter(|c| !c.is_empty());
         let dup = self.commodities.iter().any(|c| {
             c.name.eq_ignore_ascii_case(name) && Some(c.id) != commodity_id
         });
@@ -928,6 +946,7 @@ impl MemoryStore {
                 let c = Commodity {
                     id: Uuid::new_v4(),
                     firm_id: self.firm.id,
+                    code,
                     name: name.to_string(),
                     unit: req.unit,
                     default_rate,
@@ -945,6 +964,7 @@ impl MemoryStore {
                     .iter_mut()
                     .find(|c| c.id == id)
                     .ok_or_else(|| DbError::NotFound("Fruit not found".into()))?;
+                c.code = code;
                 c.name = name.to_string();
                 c.unit = req.unit;
                 c.default_rate = default_rate;
@@ -1716,6 +1736,203 @@ impl MemoryStore {
         }
         build_financial_reports(from_date, to_date, &self.accounts, &self.parties, &lines)
     }
+
+    pub fn load_credit_notes_range(
+        &self,
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Vec<CreditNote> {
+        let mut out: Vec<CreditNote> = self
+            .credit_notes
+            .iter()
+            .filter(|n| n.note_date >= from_date && n.note_date <= to_date)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| {
+            b.note_date
+                .cmp(&a.note_date)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+                .then_with(|| b.note_no.cmp(&a.note_no))
+        });
+        out
+    }
+
+    pub fn post_credit_note(&mut self, req: NewCreditNoteRequest) -> Result<CreditNote, DbError> {
+        let amt = req.amount.round_dp(2);
+        if amt <= Decimal::ZERO {
+            return Err(DbError::Core(counts_core::CoreError::NonPositiveAmount));
+        }
+
+        let find_acc = |st: AccountSubtype| {
+            self.accounts
+                .iter()
+                .find(|a| a.subtype == st)
+                .map(|a| a.id)
+                .ok_or_else(|| DbError::NotFound(format!("System account '{st:?}' missing")))
+        };
+        let sales_acc = find_acc(AccountSubtype::TradingSales)?;
+        let recv_acc = find_acc(AccountSubtype::Receivable)?;
+        let pur_acc = find_acc(AccountSubtype::TradingPurchase)?;
+        let pay_acc = find_acc(AccountSubtype::Payable)?;
+
+        let prefix = req.note_type.prefix().to_string();
+        let voucher_id = Uuid::new_v4();
+        let entries =
+            build_credit_note_entries(voucher_id, &req, sales_acc, recv_acc, pur_acc, pay_acc)?;
+
+        let side = req.note_type.bill_side();
+        let mut resolved_bill_no = req
+            .original_bill_no
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        if let Some(tid) = req.original_trade_id {
+            let t = self
+                .trades
+                .iter()
+                .find(|t| t.id == tid && t.status == TradeStatus::Posted)
+                .ok_or_else(|| DbError::NotFound("Posted bill not found.".into()))?;
+            let totals = counts_core::compute_trade_totals(t.trade_mode, &t.lines, &t.charges);
+            let bill_amt = match (t.trade_mode, side) {
+                (TradeMode::DirectSale | TradeMode::CommissionAgency, BillSide::Receivable)
+                    if t.buyer_party_id == Some(req.party_id) =>
+                {
+                    totals.buyer_net
+                }
+                (TradeMode::DirectPurchase | TradeMode::CommissionAgency, BillSide::Payable)
+                    if t.seller_party_id == Some(req.party_id) =>
+                {
+                    totals.seller_net
+                }
+                _ => {
+                    return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                        "Selected bill does not belong to this party / note side.".into(),
+                    )));
+                }
+            };
+            let already: Decimal = self
+                .bill_allocations
+                .iter()
+                .filter(|a| {
+                    a.trade_id == tid
+                        && a.side == side
+                        && self
+                            .vouchers
+                            .iter()
+                            .any(|v| v.id == a.voucher_id && v.status == VoucherStatus::Posted)
+                })
+                .map(|a| a.amount)
+                .sum();
+            let remaining = (bill_amt - already).round_dp(2);
+            if amt > remaining {
+                return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                    "Note amount exceeds remaining bill balance.".into(),
+                )));
+            }
+            resolved_bill_no = Some(t.display_number());
+        }
+
+        let next_no = {
+            let e = self.cn_seq.entry(prefix.clone()).or_insert(0);
+            *e += 1;
+            *e
+        };
+        let next_vno = {
+            let e = self.seq.entry(prefix.clone()).or_insert(0);
+            *e += 1;
+            *e
+        };
+        let now = Utc::now();
+        let narration = match (&resolved_bill_no, req.reason.trim().is_empty()) {
+            (Some(bn), false) => format!("{} — {bn} ({})", req.note_type.label(), req.reason.trim()),
+            (Some(bn), true) => format!("{} — {bn}", req.note_type.label()),
+            (None, false) => format!("{} — {}", req.note_type.label(), req.reason.trim()),
+            (None, true) => req.note_type.label().to_string(),
+        };
+
+        self.vouchers.push(Voucher {
+            id: voucher_id,
+            firm_id: self.firm.id,
+            voucher_no: next_vno,
+            voucher_prefix: prefix.clone(),
+            voucher_date: req.note_date,
+            voucher_type: VoucherType::Journal,
+            payment_mode: PaymentMode::Mixed,
+            party_id: Some(req.party_id),
+            party_name_snap: Some(req.party_name.clone()),
+            amount: amt,
+            reference_no: resolved_bill_no.clone(),
+            narration,
+            notes: req.notes.trim().to_string(),
+            status: VoucherStatus::Posted,
+            void_reason: None,
+            created_by: req.created_by.clone(),
+            workstation: req.workstation.clone(),
+            created_at: now,
+            entries,
+        });
+
+        if let Some(tid) = req.original_trade_id {
+            self.bill_allocations.push(BillAllocationRecord {
+                voucher_id,
+                trade_id: tid,
+                party_id: req.party_id,
+                side,
+                amount: amt,
+            });
+        }
+
+        let note = CreditNote {
+            id: Uuid::new_v4(),
+            firm_id: self.firm.id,
+            note_no: next_no,
+            note_prefix: prefix,
+            note_date: req.note_date,
+            note_type: req.note_type,
+            party_id: req.party_id,
+            party_name: req.party_name,
+            original_trade_id: req.original_trade_id,
+            original_bill_no: resolved_bill_no,
+            amount: amt,
+            reason: req.reason.trim().to_string(),
+            notes: req.notes.trim().to_string(),
+            voucher_id: Some(voucher_id),
+            status: CreditNoteStatus::Posted,
+            void_reason: None,
+            created_by: req.created_by,
+            workstation: req.workstation,
+            created_at: now,
+        };
+        self.record_audit(
+            "credit_note",
+            Some(note.id),
+            "create",
+            &note.created_by,
+            note.workstation.as_deref(),
+            format!("{{\"note_no\":\"{}\",\"amount\":\"{}\"}}", note.display_number(), note.amount),
+        );
+        self.credit_notes.push(note.clone());
+        Ok(note)
+    }
+
+    pub fn void_credit_note(&mut self, note_id: Uuid, reason: &str) -> Result<(), DbError> {
+        let idx = self
+            .credit_notes
+            .iter()
+            .position(|n| n.id == note_id && n.status == CreditNoteStatus::Posted)
+            .ok_or_else(|| DbError::NotFound("Posted credit/debit note not found".into()))?;
+        self.credit_notes[idx].status = CreditNoteStatus::Voided;
+        self.credit_notes[idx].void_reason = Some(reason.trim().to_string());
+        if let Some(vid) = self.credit_notes[idx].voucher_id
+            && let Some(v) = self.vouchers.iter_mut().find(|v| v.id == vid)
+        {
+            v.status = VoucherStatus::Voided;
+            v.void_reason = Some(reason.trim().to_string());
+        }
+        Ok(())
+    }
 }
 
 fn escape_json(s: &str) -> String {
@@ -1884,6 +2101,7 @@ mod tests {
                 .upsert_party_as(
                     None,
                     PartyFormRequest {
+                        code: Some(format!("T{}", pt.label().chars().next().unwrap_or('X'))),
                         name: format!("Test {}", pt.label()),
                         party_type: pt,
                         village_or_city: Some("Pune".into()),
@@ -1909,6 +2127,7 @@ mod tests {
             .upsert_commodity_as(
                 None,
                 CommodityFormRequest {
+                    code: Some("DF".into()),
                     name: "Dragon Fruit".into(),
                     unit: CommodityUnit::Box,
                     default_rate: Decimal::from(650),
@@ -1920,6 +2139,7 @@ mod tests {
                 Some("counter-1"),
             )
             .unwrap();
+        assert_eq!(dragon.code.as_deref(), Some("DF"));
         assert_eq!(store.list_commodities(false).len(), initial + 1);
 
         // Duplicate name rejected (case-insensitive)
@@ -1928,6 +2148,7 @@ mod tests {
                 .upsert_commodity_as(
                     None,
                     CommodityFormRequest {
+                        code: None,
                         name: "dragon fruit".into(),
                         unit: CommodityUnit::Kg,
                         default_rate: Decimal::from(100),
@@ -1946,6 +2167,7 @@ mod tests {
             .upsert_commodity_as(
                 Some(dragon.id),
                 CommodityFormRequest {
+                    code: Some("DFR".into()),
                     name: "Dragon Fruit (Red)".into(),
                     unit: CommodityUnit::Box,
                     default_rate: Decimal::from(700),
@@ -1958,6 +2180,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(updated.default_rate, Decimal::from(700));
+        assert_eq!(updated.code.as_deref(), Some("DFR"));
         assert_eq!(updated.name, "Dragon Fruit (Red)");
 
         // Archive and restore
@@ -2060,6 +2283,82 @@ mod tests {
         assert_eq!(
             fin.balance_sheet.total_assets,
             fin.balance_sheet.total_liabilities_and_equity + fin.balance_sheet.difference
+        );
+    }
+
+    #[test]
+    fn credit_note_updates_ledger_pnl_ageing_and_reverts_on_void() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let mut store = MemoryStore::with_sample_data(today);
+
+        let ageing_before = store.load_ageing_report(today);
+        let bill = ageing_before
+            .open_bills
+            .iter()
+            .find(|b| b.side == BillSide::Receivable)
+            .unwrap()
+            .clone();
+        let fin_before = store.load_financial_reports(today, today);
+        let ledger_before = store
+            .fetch_party_summaries(false)
+            .into_iter()
+            .find(|s| s.party.id == bill.party_id)
+            .unwrap();
+
+        let amt = Decimal::from(1500);
+        let cn = store
+            .post_credit_note(NewCreditNoteRequest {
+                note_date: today,
+                note_type: counts_core::CreditNoteType::SaleReturn,
+                party_id: bill.party_id,
+                party_name: bill.party_name.clone(),
+                original_trade_id: Some(bill.trade_id),
+                original_bill_no: Some(bill.bill_no.clone()),
+                amount: amt,
+                reason: "Spoiled boxes returned".into(),
+                notes: "Inspected at gate".into(),
+                created_by: "accountant".into(),
+                workstation: None,
+            })
+            .unwrap();
+        assert_eq!(cn.note_prefix, "CN");
+        assert_eq!(cn.display_number(), "CN-00001");
+
+        // Ageing, Party Ledger, and P&L income all decrease by 1500
+        let ageing_after = store.load_ageing_report(today);
+        assert_eq!(
+            ageing_after.summary.total_receivable,
+            ageing_before.summary.total_receivable - amt
+        );
+        let ledger_after = store
+            .fetch_party_summaries(false)
+            .into_iter()
+            .find(|s| s.party.id == bill.party_id)
+            .unwrap();
+        assert_eq!(ledger_after.closing_balance, ledger_before.closing_balance - amt);
+        let fin_after = store.load_financial_reports(today, today);
+        assert_eq!(
+            fin_after.profit_and_loss.total_income,
+            fin_before.profit_and_loss.total_income - amt
+        );
+
+        // Voiding reverts everything cleanly
+        store.void_credit_note(cn.id, "Issued in error").unwrap();
+        let ageing_void = store.load_ageing_report(today);
+        assert_eq!(
+            ageing_void.summary.total_receivable,
+            ageing_before.summary.total_receivable
+        );
+        let ledger_void = store
+            .fetch_party_summaries(false)
+            .into_iter()
+            .find(|s| s.party.id == bill.party_id)
+            .unwrap();
+        assert_eq!(ledger_void.closing_balance, ledger_before.closing_balance);
+        let fin_void = store.load_financial_reports(today, today);
+        assert_eq!(
+            fin_void.profit_and_loss.total_income,
+            fin_before.profit_and_loss.total_income
         );
     }
 }

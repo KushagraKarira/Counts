@@ -5,6 +5,7 @@ mod backend;
 mod theme;
 mod updater;
 mod views;
+mod widgets;
 
 use app::CountsApp;
 use eframe::egui;

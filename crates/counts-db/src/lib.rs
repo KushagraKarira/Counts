@@ -51,6 +51,7 @@ pub struct MisSnapshot {
 
 #[derive(Debug, Clone)]
 pub struct NewPartyRequest {
+    pub code: Option<String>,
     pub name: String,
     pub party_type: PartyType,
     pub village_or_city: Option<String>,
@@ -60,6 +61,7 @@ pub struct NewPartyRequest {
 
 #[derive(Debug, Clone)]
 pub struct PartyFormRequest {
+    pub code: Option<String>,
     pub name: String,
     pub party_type: PartyType,
     pub village_or_city: Option<String>,
@@ -73,6 +75,7 @@ pub struct PartyFormRequest {
 
 #[derive(Debug, Clone)]
 pub struct CommodityFormRequest {
+    pub code: Option<String>,
     pub name: String,
     pub unit: CommodityUnit,
     pub default_rate: Decimal,

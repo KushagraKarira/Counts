@@ -160,6 +160,7 @@ impl CommodityUnit {
 pub struct Commodity {
     pub id: Uuid,
     pub firm_id: Uuid,
+    pub code: Option<String>,
     pub name: String,
     pub unit: CommodityUnit,
     pub default_rate: Decimal,

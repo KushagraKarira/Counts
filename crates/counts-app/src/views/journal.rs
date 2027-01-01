@@ -330,24 +330,16 @@ pub fn show(
                                         }
                                     });
 
-                                let party_label = line
-                                    .party_id
-                                    .and_then(|id| parties.iter().find(|pt| pt.id == id))
-                                    .map(|pt| pt.name.as_str())
-                                    .unwrap_or("None");
-                                egui::ComboBox::from_id_salt(("jv_party", idx))
-                                    .width(165.0)
-                                    .selected_text(party_label)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut line.party_id, None, "None");
-                                        for pt in parties.iter().filter(|pt| pt.is_active) {
-                                            ui.selectable_value(
-                                                &mut line.party_id,
-                                                Some(pt.id),
-                                                &pt.name,
-                                            );
-                                        }
-                                    });
+                                crate::widgets::searchable_party_picker(
+                                    ui,
+                                    &format!("jv_party_{idx}"),
+                                    &mut line.party_id,
+                                    parties,
+                                    true,
+                                    "None",
+                                    185.0,
+                                    p,
+                                );
 
                                 ui.add(
                                     egui::TextEdit::singleline(&mut line.memo)

@@ -295,4 +295,47 @@ impl DataBackend {
     ) -> Result<(), DbError> {
         self.rt.block_on(self.store.update_firm(firm))
     }
+
+    pub fn load_credit_notes_range(
+        &self,
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Result<Vec<counts_core::CreditNote>, DbError> {
+        self.rt
+            .block_on(self.store.load_credit_notes_range(from_date, to_date))
+    }
+
+    pub fn post_credit_note(
+        &mut self,
+        req: counts_core::NewCreditNoteRequest,
+    ) -> Result<counts_core::CreditNote, DbError> {
+        self.rt.block_on(self.store.post_credit_note(req))
+    }
+
+    pub fn void_credit_note(
+        &mut self,
+        note_id: Uuid,
+        reason: &str,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.rt.block_on(
+            self.store
+                .void_credit_note(note_id, reason, actor, workstation),
+        )
+    }
+
+    /// Spawns a background PostgreSQL `LISTEN counts_changes` thread for live multi-PC auto-refresh.
+    /// Drops cleanly when the returned receiver is dropped.
+    pub fn spawn_live_listener(
+        &self,
+        ctx: egui::Context,
+    ) -> (
+        std::sync::mpsc::Receiver<String>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        self.store.spawn_live_listener(move || {
+            ctx.request_repaint();
+        })
+    }
 }

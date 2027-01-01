@@ -3,8 +3,9 @@ pub mod thermal;
 
 pub use pdf::{
     FinancialPdfKind, PageSize, render_ageing_pdf, render_crate_balance_pdf,
-    render_day_summary_pdf, render_daybook_pdf, render_financial_report_pdf,
-    render_mis_batches_pdf, render_party_statement_pdf, render_trade_pdf, render_voucher_pdf,
+    render_credit_note_pdf, render_day_summary_pdf, render_daybook_pdf,
+    render_financial_report_pdf, render_mis_batches_pdf, render_party_statement_pdf,
+    render_trade_pdf, render_voucher_pdf,
 };
 pub use thermal::{
     ThermalWidth, render_day_summary_escpos, render_day_summary_text, render_trade_escpos,

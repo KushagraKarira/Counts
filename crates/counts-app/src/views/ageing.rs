@@ -317,7 +317,9 @@ fn render_party_ageing_table(
     let filtered: Vec<&PartyAgeingRow> = rows
         .iter()
         .filter(|r| r.max_age_days >= min_age)
-        .filter(|r| query.is_empty() || r.party_name.to_lowercase().contains(query))
+        .filter(|r| {
+            query.is_empty() || counts_core::matches_query(query, &r.party_name, None)
+        })
         .collect();
 
     if filtered.is_empty() {
@@ -421,7 +423,7 @@ fn render_open_bills_table(
         .filter(|b| side_filter.is_none_or(|s| b.side == s))
         .filter(|b| {
             query.is_empty()
-                || b.party_name.to_lowercase().contains(query)
+                || counts_core::matches_query(query, &b.party_name, None)
                 || b.bill_no.to_lowercase().contains(query)
         })
         .collect();

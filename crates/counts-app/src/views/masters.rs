@@ -45,6 +45,7 @@ pub struct MastersState {
     pub show_archived_parties: bool,
     pub party_form_open: bool,
     pub editing_party_id: Option<Uuid>,
+    pub p_code: String,
     pub p_name: String,
     pub p_type: PartyType,
     pub p_city: String,
@@ -61,6 +62,7 @@ pub struct MastersState {
     pub show_archived_fruits: bool,
     pub fruit_form_open: bool,
     pub editing_fruit_id: Option<Uuid>,
+    pub f_code: String,
     pub f_name: String,
     pub f_unit: CommodityUnit,
     pub f_rate: String,
@@ -79,6 +81,7 @@ impl Default for MastersState {
             show_archived_parties: true,
             party_form_open: false,
             editing_party_id: None,
+            p_code: String::new(),
             p_name: String::new(),
             p_type: PartyType::Customer,
             p_city: String::new(),
@@ -93,6 +96,7 @@ impl Default for MastersState {
             show_archived_fruits: true,
             fruit_form_open: false,
             editing_fruit_id: None,
+            f_code: String::new(),
             f_name: String::new(),
             f_unit: CommodityUnit::Kg,
             f_rate: "0.00".into(),
@@ -107,6 +111,7 @@ impl Default for MastersState {
 impl MastersState {
     pub fn open_new_party(&mut self) {
         self.editing_party_id = None;
+        self.p_code.clear();
         self.p_name.clear();
         self.p_type = PartyType::Customer;
         self.p_city.clear();
@@ -122,6 +127,7 @@ impl MastersState {
 
     pub fn open_edit_party(&mut self, pt: &Party) {
         self.editing_party_id = Some(pt.id);
+        self.p_code = pt.code.clone().unwrap_or_default();
         self.p_name = pt.name.clone();
         self.p_type = pt.party_type;
         self.p_city = pt.village_or_city.clone().unwrap_or_default();
@@ -140,6 +146,7 @@ impl MastersState {
 
     pub fn open_new_fruit(&mut self) {
         self.editing_fruit_id = None;
+        self.f_code.clear();
         self.f_name.clear();
         self.f_unit = CommodityUnit::Kg;
         self.f_rate = "0.00".into();
@@ -152,6 +159,7 @@ impl MastersState {
 
     pub fn open_edit_fruit(&mut self, c: &Commodity) {
         self.editing_fruit_id = Some(c.id);
+        self.f_code = c.code.clone().unwrap_or_default();
         self.f_name = c.name.clone();
         self.f_unit = c.unit;
         self.f_rate = format!("{:.2}", c.default_rate);
@@ -255,6 +263,14 @@ pub fn show(
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
+                        ui.label("Short Form / Code");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.p_code)
+                                .desired_width(140.0)
+                                .hint_text("e.g. FM, RKP"),
+                        );
+                        ui.end_row();
+
                         ui.label("Name *");
                         ui.add(egui::TextEdit::singleline(&mut state.p_name).desired_width(250.0));
                         ui.end_row();
@@ -364,6 +380,14 @@ pub fn show(
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
+                        ui.label("Short Form / Code");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.f_code)
+                                .desired_width(120.0)
+                                .hint_text("e.g. AM, NG"),
+                        );
+                        ui.end_row();
+
                         ui.label("Fruit Name *");
                         ui.add(
                             egui::TextEdit::singleline(&mut state.f_name)
@@ -497,21 +521,22 @@ fn show_parties_tab(
 
     ui.add_space(8.0);
 
-    let q = state.party_search.trim().to_lowercase();
+    let q = state.party_search.trim();
+    let ql = q.to_lowercase();
     let rows: Vec<&Party> = parties
         .iter()
         .filter(|pt| state.show_archived_parties || pt.is_active)
         .filter(|pt| state.party_type_filter.is_none_or(|f| pt.party_type == f))
         .filter(|pt| {
             q.is_empty()
-                || pt.name.to_lowercase().contains(&q)
+                || counts_core::matches_query(q, &pt.name, pt.code.as_deref())
                 || pt
                     .village_or_city
                     .as_deref()
                     .unwrap_or("")
                     .to_lowercase()
-                    .contains(&q)
-                || pt.phone.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                    .contains(&ql)
+                || pt.phone.as_deref().unwrap_or("").to_lowercase().contains(&ql)
         })
         .collect();
 
@@ -537,15 +562,17 @@ fn show_parties_tab(
                 .striped(true)
                 .resizable(true)
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::initial(190.0).at_least(130.0)) // Name
-                .column(Column::initial(108.0).at_least(86.0)) // Category
-                .column(Column::initial(120.0).at_least(86.0)) // City
-                .column(Column::initial(110.0).at_least(86.0)) // Phone
-                .column(Column::initial(118.0).at_least(96.0)) // Opening
-                .column(Column::remainder().at_least(100.0)) // Status / Notes
-                .column(Column::initial(124.0).at_least(110.0)) // Actions
+                .column(Column::initial(70.0).at_least(54.0)) // Code
+                .column(Column::initial(180.0).at_least(120.0)) // Name
+                .column(Column::initial(104.0).at_least(84.0)) // Category
+                .column(Column::initial(114.0).at_least(82.0)) // City
+                .column(Column::initial(106.0).at_least(82.0)) // Phone
+                .column(Column::initial(114.0).at_least(92.0)) // Opening
+                .column(Column::remainder().at_least(84.0)) // Status / Notes
+                .column(Column::initial(120.0).at_least(108.0)) // Actions
                 .header(24.0, |mut header| {
                     for lbl in [
+                        "Code",
                         "Name",
                         "Category",
                         "City / Village",
@@ -562,6 +589,14 @@ fn show_parties_tab(
                 .body(|mut body| {
                     for pt in rows {
                         body.row(30.0, |mut r| {
+                            r.col(|ui| {
+                                ui.label(
+                                    RichText::new(pt.code.as_deref().unwrap_or("—"))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(if pt.code.is_some() { p.accent } else { p.text_muted }),
+                                );
+                            });
                             r.col(|ui| {
                                 let rt = RichText::new(&pt.name).strong().size(12.0);
                                 ui.label(if pt.is_active {
@@ -655,15 +690,16 @@ fn show_fruits_tab(
 
     ui.add_space(8.0);
 
-    let q = state.fruit_search.trim().to_lowercase();
+    let q = state.fruit_search.trim();
+    let ql = q.to_lowercase();
     let rows: Vec<&Commodity> = commodities
         .iter()
         .filter(|c| state.show_archived_fruits || c.is_active)
         .filter(|c| {
             q.is_empty()
-                || c.name.to_lowercase().contains(&q)
-                || c.hsn_code.as_deref().unwrap_or("").to_lowercase().contains(&q)
-                || c.notes.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                || counts_core::matches_query(q, &c.name, c.code.as_deref())
+                || c.hsn_code.as_deref().unwrap_or("").to_lowercase().contains(&ql)
+                || c.notes.as_deref().unwrap_or("").to_lowercase().contains(&ql)
         })
         .collect();
 
@@ -689,15 +725,17 @@ fn show_fruits_tab(
                 .striped(true)
                 .resizable(true)
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::initial(190.0).at_least(130.0)) // Fruit
-                .column(Column::initial(80.0).at_least(64.0)) // Unit
-                .column(Column::initial(112.0).at_least(90.0)) // Default Rate
-                .column(Column::initial(86.0).at_least(68.0)) // HSN
-                .column(Column::initial(72.0).at_least(58.0)) // GST %
-                .column(Column::remainder().at_least(120.0)) // Notes / Status
-                .column(Column::initial(124.0).at_least(110.0)) // Actions
+                .column(Column::initial(64.0).at_least(50.0)) // Code
+                .column(Column::initial(180.0).at_least(120.0)) // Fruit
+                .column(Column::initial(78.0).at_least(62.0)) // Unit
+                .column(Column::initial(110.0).at_least(88.0)) // Default Rate
+                .column(Column::initial(84.0).at_least(66.0)) // HSN
+                .column(Column::initial(70.0).at_least(56.0)) // GST %
+                .column(Column::remainder().at_least(100.0)) // Notes / Status
+                .column(Column::initial(120.0).at_least(108.0)) // Actions
                 .header(24.0, |mut header| {
                     for lbl in [
+                        "Code",
                         "Fruit / Commodity",
                         "Unit",
                         "Default Rate",
@@ -714,6 +752,14 @@ fn show_fruits_tab(
                 .body(|mut body| {
                     for c in rows {
                         body.row(30.0, |mut r| {
+                            r.col(|ui| {
+                                ui.label(
+                                    RichText::new(c.code.as_deref().unwrap_or("—"))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(if c.code.is_some() { p.accent } else { p.text_muted }),
+                                );
+                            });
                             r.col(|ui| {
                                 let rt = RichText::new(&c.name).strong().size(12.0);
                                 ui.label(if c.is_active {
@@ -817,6 +863,7 @@ fn build_party_req(state: &MastersState) -> Result<PartyFormRequest, String> {
         }
     };
     Ok(PartyFormRequest {
+        code: opt(&state.p_code),
         name: name.to_string(),
         party_type: state.p_type,
         village_or_city: opt(&state.p_city),
@@ -853,6 +900,7 @@ fn build_fruit_req(state: &MastersState) -> Result<CommodityFormRequest, String>
         }
     };
     Ok(CommodityFormRequest {
+        code: opt(&state.f_code),
         name: name.to_string(),
         unit: state.f_unit,
         default_rate,

@@ -251,24 +251,16 @@ pub fn show(
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Party:");
-                    let p_label = state
-                        .party_id
-                        .and_then(|id| parties.iter().find(|pt| pt.id == id))
-                        .map(|pt| pt.name.as_str())
-                        .unwrap_or("Select party...");
-                    egui::ComboBox::from_id_salt("crate_party_sel")
-                        .selected_text(p_label)
-                        .width(185.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut state.party_id, None, "— Select —");
-                            for pt in parties {
-                                ui.selectable_value(
-                                    &mut state.party_id,
-                                    Some(pt.id),
-                                    format!("{} ({})", pt.name, pt.party_type.label()),
-                                );
-                            }
-                        });
+                    crate::widgets::searchable_party_picker(
+                        ui,
+                        "crate_party_sel",
+                        &mut state.party_id,
+                        parties,
+                        true,
+                        "— Select —",
+                        205.0,
+                        p,
+                    );
 
                     ui.label("Crate / Box:");
                     let c_label = state

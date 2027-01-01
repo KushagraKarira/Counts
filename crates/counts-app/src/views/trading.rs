@@ -537,6 +537,7 @@ pub fn show(
                         if let Some(reqs) = show_bulk_form(
                             ui,
                             parties,
+                            commodities,
                             state,
                             operator_name,
                             workstation,
@@ -873,44 +874,30 @@ fn show_single_form(
     ui.horizontal_wrapped(|ui| {
         if matches!(trade_mode, TradeMode::DirectPurchase | TradeMode::CommissionAgency) {
             ui.label(RichText::new("Vendor / Seller *").size(12.0));
-            let lbl = state
-                .seller_party_id
-                .and_then(|id| parties.iter().find(|pt| pt.id == id))
-                .map(|pt| pt.name.as_str())
-                .unwrap_or("Select vendor...");
-            egui::ComboBox::from_id_salt(("single_seller", state.section as u8))
-                .width(210.0)
-                .selected_text(lbl)
-                .show_ui(ui, |ui| {
-                    for pt in parties.iter().filter(|pt| pt.is_active) {
-                        ui.selectable_value(
-                            &mut state.seller_party_id,
-                            Some(pt.id),
-                            format!("{} ({})", pt.name, pt.party_type.label()),
-                        );
-                    }
-                });
+            crate::widgets::searchable_party_picker(
+                ui,
+                &format!("single_seller_{}", state.section as u8),
+                &mut state.seller_party_id,
+                parties,
+                false,
+                "Select vendor...",
+                230.0,
+                p,
+            );
         }
         if matches!(trade_mode, TradeMode::DirectSale | TradeMode::CommissionAgency) {
             ui.add_space(8.0);
             ui.label(RichText::new("Customer / Buyer *").size(12.0));
-            let lbl = state
-                .buyer_party_id
-                .and_then(|id| parties.iter().find(|pt| pt.id == id))
-                .map(|pt| pt.name.as_str())
-                .unwrap_or("Select customer...");
-            egui::ComboBox::from_id_salt(("single_buyer", state.section as u8))
-                .width(210.0)
-                .selected_text(lbl)
-                .show_ui(ui, |ui| {
-                    for pt in parties.iter().filter(|pt| pt.is_active) {
-                        ui.selectable_value(
-                            &mut state.buyer_party_id,
-                            Some(pt.id),
-                            format!("{} ({})", pt.name, pt.party_type.label()),
-                        );
-                    }
-                });
+            crate::widgets::searchable_party_picker(
+                ui,
+                &format!("single_buyer_{}", state.section as u8),
+                &mut state.buyer_party_id,
+                parties,
+                false,
+                "Select customer...",
+                230.0,
+                p,
+            );
         }
     });
 
@@ -979,10 +966,14 @@ fn show_single_form(
             let line_count = state.lines.len();
             for (idx, line) in state.lines.iter_mut().enumerate() {
                 let computed = line.to_trade_line();
-                ui.add(
-                    egui::TextEdit::singleline(&mut line.commodity)
-                        .desired_width(155.0)
-                        .hint_text("e.g. Alphonso Mango"),
+                crate::widgets::searchable_fruit_picker(
+                    ui,
+                    &format!("single_fruit_{}_{idx}", state.section as u8),
+                    &mut line.commodity,
+                    Some(&mut line.rate),
+                    commodities,
+                    170.0,
+                    p,
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut line.lot_no)
@@ -1195,6 +1186,7 @@ fn show_single_form(
 fn show_bulk_form(
     ui: &mut egui::Ui,
     parties: &[Party],
+    commodities: &[counts_core::Commodity],
     state: &mut TradeSectionState,
     operator_name: &str,
     workstation: &str,
@@ -1246,24 +1238,25 @@ fn show_bulk_form(
                     }
                     ui.label(RichText::new(format!("{}", idx + 1)).size(11.0).color(p.text_muted));
 
-                    let sel_name = row
-                        .party_id
-                        .and_then(|id| parties.iter().find(|pt| pt.id == id))
-                        .map(|pt| pt.name.as_str())
-                        .unwrap_or("Select...");
-                    egui::ComboBox::from_id_salt(("bulk_party", state.section as u8, idx))
-                        .width(145.0)
-                        .selected_text(sel_name)
-                        .show_ui(ui, |ui| {
-                            for pt in parties.iter().filter(|pt| pt.is_active) {
-                                ui.selectable_value(&mut row.party_id, Some(pt.id), &pt.name);
-                            }
-                        });
+                    crate::widgets::searchable_party_picker(
+                        ui,
+                        &format!("bulk_party_{}_{idx}", state.section as u8),
+                        &mut row.party_id,
+                        parties,
+                        false,
+                        "Select...",
+                        160.0,
+                        p,
+                    );
 
-                    ui.add(
-                        egui::TextEdit::singleline(&mut row.commodity)
-                            .desired_width(135.0)
-                            .hint_text("Fruit name"),
+                    crate::widgets::searchable_fruit_picker(
+                        ui,
+                        &format!("bulk_fruit_{}_{idx}", state.section as u8),
+                        &mut row.commodity,
+                        Some(&mut row.rate),
+                        commodities,
+                        155.0,
+                        p,
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut row.lot_no)

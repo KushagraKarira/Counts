@@ -1,11 +1,13 @@
 pub mod ageing;
 pub mod auth;
 pub mod crates;
+pub mod credit_notes;
 pub mod domain;
 pub mod financials;
 pub mod ledger;
 pub mod money;
 pub mod reports;
+pub mod search;
 pub mod trade;
 pub mod voucher;
 
@@ -19,6 +21,10 @@ pub use crates::{
     CrateMovement, CrateMovementStatus, CrateMovementType, CrateOverviewSummary, CrateType,
     NewCrateMovementRequest, PartyCrateBalance, compute_party_crate_balances, summarize_crates,
 };
+pub use credit_notes::{
+    CreditNote, CreditNoteStatus, CreditNoteType, NewCreditNoteRequest, build_credit_note_entries,
+};
+pub use search::{format_code_name, matches_query, rank_match, word_initials};
 pub use domain::{
     Account, AccountSubtype, AccountType, BalanceSide, Commodity, CommodityUnit, Firm, Party,
     PartyType,

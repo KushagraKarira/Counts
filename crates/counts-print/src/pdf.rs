@@ -1,9 +1,9 @@
 use chrono::NaiveDate;
 use counts_core::{
     AgeingReport, BatchRecord, BillSide, CashbookSummary, ChargeSide, CrateOverviewSummary,
-    DaySummaryReport, DayTradeRow, FinancialReportsBundle, Firm, MisSummary, PartyCrateBalance,
-    PartyStatement, Trade, TradeMode, TradeStatus, Voucher, VoucherStatus, VoucherType,
-    amount_in_words_inr, format_balance_plain, format_inr_plain,
+    CreditNote, CreditNoteStatus, DaySummaryReport, DayTradeRow, FinancialReportsBundle, Firm,
+    MisSummary, PartyCrateBalance, PartyStatement, Trade, TradeMode, TradeStatus, Voucher,
+    VoucherStatus, VoucherType, amount_in_words_inr, format_balance_plain, format_inr_plain,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2036,6 +2036,164 @@ fn build_pdf(pages: Vec<(f32, f32, String)>) -> Vec<u8> {
     buf
 }
 
+/// Renders a single Credit Note (`CN`) or Debit Note (`DN`) slip as a crisp vector PDF 1.4 document.
+pub fn render_credit_note_pdf(firm: &Firm, note: &CreditNote, size: PageSize) -> Vec<u8> {
+    let (w, h) = size.dims_pt();
+    let margin = if size == PageSize::A4 { 40.0 } else { 28.0 };
+    let mut c = Canvas::new(w, h);
+    let mut y = h - margin;
+
+    let doc_title = if note.note_type.is_sale_side() {
+        "CREDIT NOTE"
+    } else {
+        "DEBIT NOTE"
+    };
+
+    c.rect(
+        margin - 8.0,
+        margin - 8.0,
+        w - 2.0 * (margin - 8.0),
+        h - 2.0 * (margin - 8.0),
+        0.8,
+    );
+
+    c.text_bold(margin, y - 14.0, 15.0, &firm.name);
+    c.text_right_bold(w - margin, y - 14.0, 13.0, doc_title);
+    y -= 28.0;
+
+    if let Some(m) = firm.mandi_name.as_deref().filter(|s| !s.is_empty()) {
+        c.text(margin, y - 8.0, 9.5, m);
+        y -= 13.0;
+    }
+    let meta = [
+        firm.address.as_deref(),
+        firm.city.as_deref(),
+        firm.phone.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join("  |  ");
+    if !meta.is_empty() {
+        c.text(margin, y - 8.0, 8.5, &meta);
+        y -= 13.0;
+    }
+
+    y -= 6.0;
+    c.line(margin, y, w - margin, y, 1.0);
+    y -= 18.0;
+
+    c.text_bold(
+        margin,
+        y,
+        10.0,
+        &format!("Note No: {}", note.display_number()),
+    );
+    c.text_right(
+        w - margin,
+        y,
+        10.0,
+        &format!("Date: {}", note.note_date.format("%d-%m-%Y")),
+    );
+    y -= 18.0;
+
+    c.text(
+        margin,
+        y,
+        9.5,
+        &format!("Type: {}", note.note_type.label()),
+    );
+    if let Some(ref bill) = note.original_bill_no.as_deref().filter(|s| !s.is_empty()) {
+        c.text_right(w - margin, y, 9.5, &format!("Original Bill: {bill}"));
+    }
+    y -= 22.0;
+
+    let box_h = 104.0;
+    c.rect(margin, y - box_h, w - 2.0 * margin, box_h, 0.6);
+    c.text_bold(margin + 10.0, y - 18.0, 9.5, "Party:");
+    c.text(margin + 78.0, y - 18.0, 10.5, &truncate(&note.party_name, 54));
+
+    c.text_bold(margin + 10.0, y - 40.0, 9.5, "Reason:");
+    c.text(
+        margin + 78.0,
+        y - 40.0,
+        9.5,
+        &truncate(
+            if note.reason.is_empty() { "—" } else { &note.reason },
+            64,
+        ),
+    );
+
+    c.text_bold(margin + 10.0, y - 62.0, 9.5, "Notes:");
+    c.text(
+        margin + 78.0,
+        y - 62.0,
+        9.0,
+        &truncate(if note.notes.is_empty() { "—" } else { &note.notes }, 68),
+    );
+
+    c.text_bold(margin + 10.0, y - 84.0, 9.5, "Status:");
+    c.text(
+        margin + 78.0,
+        y - 84.0,
+        9.5,
+        if note.status == CreditNoteStatus::Voided {
+            "VOIDED"
+        } else {
+            "Posted"
+        },
+    );
+    y -= box_h + 24.0;
+
+    c.filled_rect(margin, y - 38.0, w - 2.0 * margin, 38.0, 0.93);
+    c.rect(margin, y - 38.0, w - 2.0 * margin, 38.0, 0.9);
+    c.text_bold(
+        margin + 12.0,
+        y - 24.0,
+        11.5,
+        if note.note_type.is_sale_side() {
+            "TOTAL CREDITED"
+        } else {
+            "TOTAL DEBITED"
+        },
+    );
+    c.text_right_bold(
+        w - margin - 12.0,
+        y - 24.0,
+        14.0,
+        &format!("Rs. {}", format_inr_plain(note.amount)),
+    );
+    y -= 58.0;
+
+    c.text(
+        margin,
+        y,
+        9.0,
+        &format!("In Words: {}", amount_in_words_inr(note.amount)),
+    );
+
+    let sig_y = margin + 40.0;
+    c.line(margin, sig_y + 14.0, margin + 120.0, sig_y + 14.0, 0.6);
+    c.text(margin, sig_y, 8.5, "Party Acknowledgement");
+
+    c.line(w - margin - 120.0, sig_y + 14.0, w - margin, sig_y + 14.0, 0.6);
+    c.text_right(w - margin, sig_y, 8.5, "Authorised Signatory");
+
+    c.text(
+        margin,
+        margin + 6.0,
+        7.5,
+        &format!(
+            "Counts by Kushagra Karira (kushagrakarira.com) for JJ Fruits  |  Op: {}  |  Station: {}",
+            note.created_by,
+            note.workstation.as_deref().unwrap_or("-")
+        ),
+    );
+
+    build_pdf(vec![c.finish()])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2459,5 +2617,49 @@ mod tests {
             let b = render_financial_report_pdf(&firm, &fin, kind, PageSize::A4);
             assert!(b.starts_with(b"%PDF-1.4") && b.ends_with(b"%%EOF\n"));
         }
+    }
+
+    #[test]
+    fn renders_credit_note_pdf() {
+        let firm = Firm {
+            id: Uuid::new_v4(),
+            name: "JJ Fruits".into(),
+            legal_name: None,
+            mandi_name: Some("Wholesale Mandi".into()),
+            address: None,
+            city: None,
+            state: None,
+            phone: None,
+            gstin: None,
+            license_no: None,
+            default_arhat_pct: Decimal::from(6),
+            default_mandi_tax_pct: Decimal::from(1),
+        };
+        let note = CreditNote {
+            id: Uuid::new_v4(),
+            firm_id: firm.id,
+            note_no: 7,
+            note_prefix: "CN".into(),
+            note_date: NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
+            note_type: counts_core::CreditNoteType::SaleReturn,
+            party_id: Uuid::new_v4(),
+            party_name: "Fresh Mart".into(),
+            original_trade_id: None,
+            original_bill_no: Some("SL-00012".into()),
+            amount: Decimal::from(2400),
+            reason: "Spoiled crates".into(),
+            notes: "Checked at gate".into(),
+            voucher_id: None,
+            status: CreditNoteStatus::Posted,
+            void_reason: None,
+            created_by: "admin".into(),
+            workstation: Some("counter-1".into()),
+            created_at: chrono::Utc::now(),
+        };
+        let bytes = render_credit_note_pdf(&firm, &note, PageSize::A5);
+        assert!(bytes.starts_with(b"%PDF-1.4") && bytes.ends_with(b"%%EOF\n"));
+        let txt = String::from_utf8_lossy(&bytes);
+        assert!(txt.contains("CREDIT NOTE"));
+        assert!(txt.contains("CN-00007"));
     }
 }

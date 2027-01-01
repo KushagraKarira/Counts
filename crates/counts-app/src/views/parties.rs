@@ -56,6 +56,7 @@ pub struct PartiesState {
     // Add / Edit Party modal
     pub form_open: bool,
     pub editing_id: Option<Uuid>,
+    pub form_code: String,
     pub form_name: String,
     pub form_type: PartyType,
     pub form_village: String,
@@ -86,6 +87,7 @@ impl Default for PartiesState {
             detailed_view: false,
             form_open: false,
             editing_id: None,
+            form_code: String::new(),
             form_name: String::new(),
             form_type: PartyType::Farmer,
             form_village: String::new(),
@@ -103,6 +105,7 @@ impl Default for PartiesState {
 impl PartiesState {
     pub fn open_new(&mut self) {
         self.editing_id = None;
+        self.form_code.clear();
         self.form_name.clear();
         self.form_type = PartyType::Farmer;
         self.form_village.clear();
@@ -118,6 +121,7 @@ impl PartiesState {
 
     pub fn open_edit(&mut self, party: &Party) {
         self.editing_id = Some(party.id);
+        self.form_code = party.code.clone().unwrap_or_default();
         self.form_name = party.name.clone();
         self.form_type = party.party_type;
         self.form_village = party.village_or_city.clone().unwrap_or_default();
@@ -308,7 +312,7 @@ pub fn show(
 
     ui.add_space(8.0);
 
-    let q = state.search.trim().to_lowercase();
+    let q = state.search.trim();
     let filtered: Vec<&PartyBalanceSummary> = summaries
         .iter()
         .filter(|s| {
@@ -318,14 +322,23 @@ pub fn show(
                 return false;
             }
             if !q.is_empty() {
-                let hay = format!(
-                    "{} {} {}",
-                    s.party.name,
-                    s.party.village_or_city.as_deref().unwrap_or(""),
-                    s.party.phone.as_deref().unwrap_or("")
-                )
-                .to_lowercase();
-                if !hay.contains(&q) {
+                let ql = q.to_lowercase();
+                let extra_hit = s
+                    .party
+                    .village_or_city
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&ql)
+                    || s.party
+                        .phone
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&ql);
+                if !counts_core::matches_query(q, &s.party.name, s.party.code.as_deref())
+                    && !extra_hit
+                {
                     return false;
                 }
             }
@@ -1097,6 +1110,14 @@ pub fn show(
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
+                        ui.label("Short Form / Code");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.form_code)
+                                .desired_width(140.0)
+                                .hint_text("e.g. FM, RKP"),
+                        );
+                        ui.end_row();
+
                         ui.label("Name *");
                         ui.add(
                             egui::TextEdit::singleline(&mut state.form_name).desired_width(250.0),
@@ -1201,6 +1222,7 @@ pub fn show(
                                     action = PartiesAction::SaveParty {
                                         id: state.editing_id,
                                         req: PartyFormRequest {
+                                            code: opt(&state.form_code),
                                             name: state.form_name.trim().to_string(),
                                             party_type: state.form_type,
                                             village_or_city: opt(&state.form_village),

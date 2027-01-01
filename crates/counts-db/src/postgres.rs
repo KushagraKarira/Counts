@@ -7,12 +7,13 @@ use chrono::{NaiveDate, Utc};
 use counts_core::{
     Account, AccountSubtype, AccountType, AgeingReport, AuditLogEntry, BalanceSide, BatchRecord,
     BillAllocationRecord, BillSide, CashbookSummary, ChargeSide, Commodity, CommodityUnit,
-    CrateMovement, CrateMovementStatus, CrateMovementType, CrateType, FinancialReportsBundle, Firm,
-    ManualJournalRequest, MisSummary, NewCrateMovementRequest, NewTradeRequest, NewVoucherRequest,
-    Party, PartyBalanceSummary, PartyStatement, PartyType, PaymentMode, PostedEntryLine,
-    RawPartyEntry, Trade, TradeAccounts, TradeCharge, TradeLedgerDetail, TradeLine, TradeMode,
-    TradeStatus, UserAccount, UserRole, Voucher, VoucherEntry, VoucherStatus, VoucherType,
-    build_ageing_report, build_balanced_entries, build_financial_reports,
+    CrateMovement, CrateMovementStatus, CrateMovementType, CrateType, CreditNote, CreditNoteStatus,
+    CreditNoteType, FinancialReportsBundle, Firm, ManualJournalRequest, MisSummary,
+    NewCrateMovementRequest, NewCreditNoteRequest, NewTradeRequest, NewVoucherRequest, Party,
+    PartyBalanceSummary, PartyStatement, PartyType, PaymentMode, PostedEntryLine, RawPartyEntry,
+    Trade, TradeAccounts, TradeCharge, TradeLedgerDetail, TradeLine, TradeMode, TradeStatus,
+    UserAccount, UserRole, Voucher, VoucherEntry, VoucherStatus, VoucherType, build_ageing_report,
+    build_balanced_entries, build_credit_note_entries, build_financial_reports,
     build_manual_journal_entries, build_party_statement, build_trade_voucher,
     compute_party_crate_balances, signed_amount, summarize_crates, validate_bill_allocations,
 };
@@ -29,6 +30,7 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
 pub struct PostgresStore {
     pool: PgPool,
     firm_id: Uuid,
+    database_url: String,
 }
 
 impl PostgresStore {
@@ -42,11 +44,19 @@ impl PostgresStore {
 
         MIGRATOR.run(&pool).await?;
         let firm_id = ensure_default_firm_and_accounts(&pool).await?;
-        Ok(Self { pool, firm_id })
+        Ok(Self {
+            pool,
+            firm_id,
+            database_url: database_url.to_string(),
+        })
     }
 
     pub fn firm_id(&self) -> Uuid {
         self.firm_id
+    }
+
+    pub fn database_url(&self) -> &str {
+        &self.database_url
     }
 
     pub async fn load_daybook(&self, date: NaiveDate) -> Result<DaybookSnapshot, DbError> {
@@ -72,7 +82,7 @@ impl PostgresStore {
     pub async fn list_commodities(&self, include_archived: bool) -> Result<Vec<Commodity>, DbError> {
         let rows = if include_archived {
             sqlx::query(
-                r#"SELECT id, firm_id, name, unit, default_rate, hsn_code, gst_rate_pct, notes, is_active
+                r#"SELECT id, firm_id, code, name, unit, default_rate, hsn_code, gst_rate_pct, notes, is_active
                    FROM commodities
                    WHERE firm_id = $1
                    ORDER BY is_active DESC, lower(name)"#,
@@ -82,7 +92,7 @@ impl PostgresStore {
             .await?
         } else {
             sqlx::query(
-                r#"SELECT id, firm_id, name, unit, default_rate, hsn_code, gst_rate_pct, notes, is_active
+                r#"SELECT id, firm_id, code, name, unit, default_rate, hsn_code, gst_rate_pct, notes, is_active
                    FROM commodities
                    WHERE firm_id = $1 AND is_active = TRUE
                    ORDER BY lower(name)"#,
@@ -97,6 +107,7 @@ impl PostgresStore {
             .map(|r| Commodity {
                 id: r.get("id"),
                 firm_id: r.get("firm_id"),
+                code: r.get("code"),
                 name: r.get("name"),
                 unit: CommodityUnit::from_db(r.get::<String, _>("unit").as_str()),
                 default_rate: r.get("default_rate"),
@@ -121,6 +132,10 @@ impl PostgresStore {
                 "fruit name",
             )));
         }
+        let code = req
+            .code
+            .map(|s| s.trim().to_uppercase())
+            .filter(|s| !s.is_empty());
         let default_rate = req.default_rate.max(Decimal::ZERO).round_dp(2);
         let gst_rate = req.gst_rate_pct.max(Decimal::ZERO).round_dp(2);
         let hsn = req
@@ -137,12 +152,13 @@ impl PostgresStore {
                 let id = Uuid::new_v4();
                 sqlx::query(
                     r#"INSERT INTO commodities (
-                           id, firm_id, name, unit, default_rate, hsn_code, gst_rate_pct, notes, is_active
+                           id, firm_id, code, name, unit, default_rate, hsn_code, gst_rate_pct, notes, is_active
                        )
-                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)"#,
+                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE)"#,
                 )
                 .bind(id)
                 .bind(self.firm_id)
+                .bind(&code)
                 .bind(name)
                 .bind(req.unit.as_str())
                 .bind(default_rate)
@@ -156,13 +172,14 @@ impl PostgresStore {
             Some(id) => {
                 let active: Option<bool> = sqlx::query_scalar(
                     r#"UPDATE commodities
-                       SET name = $3, unit = $4, default_rate = $5, hsn_code = $6,
-                           gst_rate_pct = $7, notes = $8
+                       SET code = $3, name = $4, unit = $5, default_rate = $6, hsn_code = $7,
+                           gst_rate_pct = $8, notes = $9
                        WHERE firm_id = $1 AND id = $2
                        RETURNING is_active"#,
                 )
                 .bind(self.firm_id)
                 .bind(id)
+                .bind(&code)
                 .bind(name)
                 .bind(req.unit.as_str())
                 .bind(default_rate)
@@ -186,13 +203,14 @@ impl PostgresStore {
         .bind(action)
         .bind(actor)
         .bind(workstation)
-        .bind(serde_json::json!({ "name": name, "unit": req.unit.as_str() }))
+        .bind(serde_json::json!({ "name": name, "code": code, "unit": req.unit.as_str() }))
         .execute(&self.pool)
         .await?;
 
         Ok(Commodity {
             id,
             firm_id: self.firm_id,
+            code,
             name: name.to_string(),
             unit: req.unit,
             default_rate,
@@ -530,6 +548,7 @@ impl PostgresStore {
         self.upsert_party(
             None,
             PartyFormRequest {
+                code: req.code,
                 name: req.name,
                 party_type: req.party_type,
                 village_or_city: req.village_or_city,
@@ -559,6 +578,11 @@ impl PostgresStore {
                 "party name",
             )));
         }
+        let code = req
+            .code
+            .as_deref()
+            .map(|c| c.trim().to_uppercase())
+            .filter(|c| !c.is_empty());
 
         let mut tx = self.pool.begin().await?;
         let (id, action, created_at) = match party_id {
@@ -567,12 +591,13 @@ impl PostgresStore {
                 let now = Utc::now();
                 sqlx::query(
                     r#"INSERT INTO parties (
-                           id, firm_id, name, party_type, village_or_city, phone, gstin,
+                           id, firm_id, code, name, party_type, village_or_city, phone, gstin,
                            opening_balance, opening_side, credit_limit, notes, created_at
-                       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
+                       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
                 )
                 .bind(id)
                 .bind(self.firm_id)
+                .bind(code.as_deref())
                 .bind(name)
                 .bind(req.party_type.as_str())
                 .bind(req.village_or_city.as_deref())
@@ -590,14 +615,15 @@ impl PostgresStore {
             Some(existing_id) => {
                 let row = sqlx::query(
                     r#"UPDATE parties
-                       SET name = $3, party_type = $4, village_or_city = $5, phone = $6,
-                           gstin = $7, opening_balance = $8, opening_side = $9,
-                           credit_limit = $10, notes = $11, updated_at = now()
+                       SET code = $3, name = $4, party_type = $5, village_or_city = $6, phone = $7,
+                           gstin = $8, opening_balance = $9, opening_side = $10,
+                           credit_limit = $11, notes = $12, updated_at = now()
                        WHERE id = $1 AND firm_id = $2
                        RETURNING created_at"#,
                 )
                 .bind(existing_id)
                 .bind(self.firm_id)
+                .bind(code.as_deref())
                 .bind(name)
                 .bind(req.party_type.as_str())
                 .bind(req.village_or_city.as_deref())
@@ -623,7 +649,7 @@ impl PostgresStore {
         .bind(action)
         .bind(actor)
         .bind(workstation)
-        .bind(serde_json::json!({ "name": name, "type": req.party_type.as_str() }))
+        .bind(serde_json::json!({ "code": code, "name": name, "type": req.party_type.as_str() }))
         .execute(&mut *tx)
         .await?;
 
@@ -632,7 +658,7 @@ impl PostgresStore {
         Ok(Party {
             id,
             firm_id: self.firm_id,
-            code: None,
+            code,
             name: name.to_string(),
             party_type: req.party_type,
             village_or_city: req.village_or_city,
@@ -2329,6 +2355,494 @@ impl PostgresStore {
             &entries,
         ))
     }
+
+    pub async fn load_credit_notes_range(
+        &self,
+        from_date: NaiveDate,
+        to_date: NaiveDate,
+    ) -> Result<Vec<CreditNote>, DbError> {
+        let rows = sqlx::query(
+            r#"SELECT id, firm_id, note_no, note_prefix, note_date, note_type,
+                      party_id, party_name_snap, original_trade_id, original_bill_no,
+                      amount, reason, notes, voucher_id, status, void_reason,
+                      created_by, workstation, created_at
+               FROM credit_notes
+               WHERE firm_id = $1 AND note_date BETWEEN $2 AND $3
+               ORDER BY note_date DESC, created_at DESC, note_no DESC"#,
+        )
+        .bind(self.firm_id)
+        .bind(from_date)
+        .bind(to_date)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| CreditNote {
+                id: r.get("id"),
+                firm_id: r.get("firm_id"),
+                note_no: r.get("note_no"),
+                note_prefix: r.get("note_prefix"),
+                note_date: r.get("note_date"),
+                note_type: CreditNoteType::from_db(r.get::<String, _>("note_type").as_str()),
+                party_id: r.get("party_id"),
+                party_name: r.get("party_name_snap"),
+                original_trade_id: r.get("original_trade_id"),
+                original_bill_no: r.get("original_bill_no"),
+                amount: r.get("amount"),
+                reason: r.get("reason"),
+                notes: r.get("notes"),
+                voucher_id: r.get("voucher_id"),
+                status: CreditNoteStatus::from_db(r.get::<String, _>("status").as_str()),
+                void_reason: r.get("void_reason"),
+                created_by: r.get("created_by"),
+                workstation: r.get("workstation"),
+                created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+
+    pub async fn post_credit_note(
+        &self,
+        req: NewCreditNoteRequest,
+    ) -> Result<CreditNote, DbError> {
+        let amt = req.amount.round_dp(2);
+        if amt <= Decimal::ZERO {
+            return Err(DbError::Core(counts_core::CoreError::NonPositiveAmount));
+        }
+
+        let accounts = self.fetch_accounts().await?;
+        let find_acc = |subtype: AccountSubtype| -> Result<Uuid, DbError> {
+            accounts
+                .iter()
+                .find(|a| a.subtype == subtype)
+                .map(|a| a.id)
+                .ok_or_else(|| {
+                    DbError::NotFound(format!("Required system account '{subtype:?}' missing."))
+                })
+        };
+        let sales_acc = find_acc(AccountSubtype::TradingSales)?;
+        let recv_acc = find_acc(AccountSubtype::Receivable)?;
+        let pur_acc = find_acc(AccountSubtype::TradingPurchase)?;
+        let pay_acc = find_acc(AccountSubtype::Payable)?;
+
+        let prefix = req.note_type.prefix();
+        let voucher_id = Uuid::new_v4();
+        let entries =
+            build_credit_note_entries(voucher_id, &req, sales_acc, recv_acc, pur_acc, pay_acc)?;
+
+        let mut tx = self.pool.begin().await?;
+        let next_no: i64 = sqlx::query_scalar(
+            r#"SELECT COALESCE(MAX(note_no), 0) + 1
+               FROM credit_notes
+               WHERE firm_id = $1 AND note_prefix = $2"#,
+        )
+        .bind(self.firm_id)
+        .bind(prefix)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let next_vno: i64 = sqlx::query_scalar(
+            r#"SELECT COALESCE(MAX(voucher_no), 0) + 1
+               FROM vouchers
+               WHERE firm_id = $1 AND voucher_prefix = $2"#,
+        )
+        .bind(self.firm_id)
+        .bind(prefix)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let mut resolved_bill_no = req
+            .original_bill_no
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let side = req.note_type.bill_side();
+        if let Some(tid) = req.original_trade_id {
+            let trow = sqlx::query(
+                r#"SELECT bill_prefix, bill_no, trade_mode, seller_party_id, buyer_party_id, gross_amount, status
+                   FROM trades
+                   WHERE id = $1 AND firm_id = $2
+                   FOR UPDATE"#,
+            )
+            .bind(tid)
+            .bind(self.firm_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| DbError::NotFound("Referenced bill not found.".into()))?;
+
+            let status: String = trow.get("status");
+            if status != "posted" {
+                return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                    "Cannot link a credit/debit note to a voided bill.".into(),
+                )));
+            }
+            let mode = TradeMode::from_db(trow.get::<String, _>("trade_mode").as_str());
+            let seller_id: Option<Uuid> = trow.get("seller_party_id");
+            let buyer_id: Option<Uuid> = trow.get("buyer_party_id");
+            let gross: Decimal = trow.get("gross_amount");
+            let bp: String = trow.get("bill_prefix");
+            let bn: i64 = trow.get("bill_no");
+            resolved_bill_no = Some(format!("{bp}-{bn:05}"));
+
+            let ch_rows =
+                sqlx::query("SELECT label, side, amount FROM trade_charges WHERE trade_id = $1")
+                    .bind(tid)
+                    .fetch_all(&mut *tx)
+                    .await?;
+            let charges: Vec<TradeCharge> = ch_rows
+                .into_iter()
+                .map(|r| TradeCharge {
+                    label: r.get("label"),
+                    side: ChargeSide::from_db(r.get::<String, _>("side").as_str()),
+                    amount: r.get("amount"),
+                })
+                .collect();
+            let gross_line = TradeLine {
+                commodity_name: String::new(),
+                lot_no: None,
+                bags_or_crates: 0,
+                gross_weight: Decimal::ZERO,
+                tare_weight: Decimal::ZERO,
+                net_weight: Decimal::ZERO,
+                rate: Decimal::ZERO,
+                amount: gross,
+            };
+            let totals = counts_core::compute_trade_totals(mode, &[gross_line], &charges);
+            let bill_amt = match (mode, side) {
+                (TradeMode::DirectSale | TradeMode::CommissionAgency, BillSide::Receivable)
+                    if buyer_id == Some(req.party_id) =>
+                {
+                    totals.buyer_net
+                }
+                (TradeMode::DirectPurchase | TradeMode::CommissionAgency, BillSide::Payable)
+                    if seller_id == Some(req.party_id) =>
+                {
+                    totals.seller_net
+                }
+                _ => {
+                    return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                        "Selected bill does not belong to this party / note side.".into(),
+                    )));
+                }
+            };
+
+            let already_alloc: Decimal = sqlx::query_scalar(
+                r#"SELECT COALESCE(SUM(a.amount), 0)
+                   FROM voucher_bill_allocations a
+                   JOIN vouchers v ON v.id = a.voucher_id
+                   WHERE a.firm_id = $1 AND a.trade_id = $2 AND a.side = $3 AND v.status = 'posted'"#,
+            )
+            .bind(self.firm_id)
+            .bind(tid)
+            .bind(side.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+
+            let remaining = (bill_amt - already_alloc).round_dp(2);
+            if amt > remaining {
+                return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                    format!(
+                        "Note amount {} exceeds remaining bill balance {}. Leave Original Bill blank for an on-account adjustment.",
+                        counts_core::format_inr(amt),
+                        counts_core::format_inr(remaining.max(Decimal::ZERO))
+                    ),
+                )));
+            }
+        }
+
+        let now = Utc::now();
+        let narration = {
+            let base = req.note_type.label();
+            let reason = req.reason.trim();
+            match (&resolved_bill_no, reason.is_empty()) {
+                (Some(bn), false) => format!("{base} — {bn} ({reason})"),
+                (Some(bn), true) => format!("{base} — {bn}"),
+                (None, false) => format!("{base} — {reason}"),
+                (None, true) => base.to_string(),
+            }
+        };
+
+        sqlx::query(
+            r#"INSERT INTO vouchers (
+                   id, firm_id, voucher_no, voucher_prefix, voucher_date, voucher_type,
+                   payment_mode, party_id, party_name_snap, amount, reference_no,
+                   narration, notes, status, created_by, workstation, created_at
+               ) VALUES (
+                   $1, $2, $3, $4, $5, 'journal',
+                   'mixed', $6, $7, $8, $9,
+                   $10, $11, 'posted', $12, $13, $14
+               )"#,
+        )
+        .bind(voucher_id)
+        .bind(self.firm_id)
+        .bind(next_vno)
+        .bind(prefix)
+        .bind(req.note_date)
+        .bind(req.party_id)
+        .bind(&req.party_name)
+        .bind(amt)
+        .bind(resolved_bill_no.as_deref())
+        .bind(&narration)
+        .bind(req.notes.trim())
+        .bind(&req.created_by)
+        .bind(req.workstation.as_deref())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+
+        for entry in &entries {
+            sqlx::query(
+                r#"INSERT INTO voucher_entries (id, voucher_id, line_no, account_id, party_id, debit, credit, memo)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"#,
+            )
+            .bind(entry.id)
+            .bind(voucher_id)
+            .bind(entry.line_no)
+            .bind(entry.account_id)
+            .bind(entry.party_id)
+            .bind(entry.debit)
+            .bind(entry.credit)
+            .bind(entry.memo.as_deref())
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        if let Some(tid) = req.original_trade_id {
+            sqlx::query(
+                r#"INSERT INTO voucher_bill_allocations (
+                       id, firm_id, voucher_id, trade_id, party_id, side, amount
+                   ) VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(self.firm_id)
+            .bind(voucher_id)
+            .bind(tid)
+            .bind(req.party_id)
+            .bind(side.as_str())
+            .bind(amt)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        let note_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO credit_notes (
+                   id, firm_id, note_no, note_prefix, note_date, note_type,
+                   party_id, party_name_snap, original_trade_id, original_bill_no,
+                   amount, reason, notes, voucher_id, status, created_by, workstation, created_at
+               ) VALUES (
+                   $1, $2, $3, $4, $5, $6,
+                   $7, $8, $9, $10,
+                   $11, $12, $13, $14, 'posted', $15, $16, $17
+               )"#,
+        )
+        .bind(note_id)
+        .bind(self.firm_id)
+        .bind(next_no)
+        .bind(prefix)
+        .bind(req.note_date)
+        .bind(req.note_type.as_str())
+        .bind(req.party_id)
+        .bind(&req.party_name)
+        .bind(req.original_trade_id)
+        .bind(resolved_bill_no.as_deref())
+        .bind(amt)
+        .bind(req.reason.trim())
+        .bind(req.notes.trim())
+        .bind(voucher_id)
+        .bind(&req.created_by)
+        .bind(req.workstation.as_deref())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
+               VALUES ($1, 'credit_note', $2, 'create', $3, $4, $5)"#,
+        )
+        .bind(self.firm_id)
+        .bind(note_id)
+        .bind(&req.created_by)
+        .bind(req.workstation.as_deref())
+        .bind(serde_json::json!({
+            "note_no": format!("{prefix}-{next_no:05}"),
+            "type": req.note_type.as_str(),
+            "amount": amt.to_string(),
+            "bill": resolved_bill_no,
+        }))
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+
+        Ok(CreditNote {
+            id: note_id,
+            firm_id: self.firm_id,
+            note_no: next_no,
+            note_prefix: prefix.to_string(),
+            note_date: req.note_date,
+            note_type: req.note_type,
+            party_id: req.party_id,
+            party_name: req.party_name,
+            original_trade_id: req.original_trade_id,
+            original_bill_no: resolved_bill_no,
+            amount: amt,
+            reason: req.reason.trim().to_string(),
+            notes: req.notes.trim().to_string(),
+            voucher_id: Some(voucher_id),
+            status: CreditNoteStatus::Posted,
+            void_reason: None,
+            created_by: req.created_by,
+            workstation: req.workstation,
+            created_at: now,
+        })
+    }
+
+    pub async fn void_credit_note(
+        &self,
+        note_id: Uuid,
+        reason: &str,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        let row: Option<Option<Uuid>> = sqlx::query_scalar(
+            r#"UPDATE credit_notes
+               SET status = 'voided', void_reason = $3
+               WHERE id = $1 AND firm_id = $2 AND status = 'posted'
+               RETURNING voucher_id"#,
+        )
+        .bind(note_id)
+        .bind(self.firm_id)
+        .bind(reason.trim())
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let Some(maybe_vid) = row else {
+            return Err(DbError::NotFound("Posted credit/debit note not found".into()));
+        };
+
+        if let Some(vid) = maybe_vid {
+            sqlx::query(
+                r#"UPDATE vouchers SET status = 'voided', void_reason = $3, updated_at = now()
+                   WHERE id = $1 AND firm_id = $2"#,
+            )
+            .bind(vid)
+            .bind(self.firm_id)
+            .bind(reason.trim())
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query(
+            r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
+               VALUES ($1, 'credit_note', $2, 'void', $3, $4, $5)"#,
+        )
+        .bind(self.firm_id)
+        .bind(note_id)
+        .bind(actor)
+        .bind(workstation)
+        .bind(serde_json::json!({ "reason": reason.trim() }))
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Spawns a background PostgreSQL `LISTEN counts_changes` thread for live multi-PC auto-refresh.
+    /// The thread exits cleanly when the returned receiver is dropped.
+    pub fn spawn_live_listener<F>(
+        &self,
+        on_wake: F,
+    ) -> (
+        std::sync::mpsc::Receiver<String>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    )
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        let db_url = self.database_url.clone();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let connected = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let connected_flag = connected.clone();
+
+        std::thread::Builder::new()
+            .name("counts-pg-listener".into())
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                rt.block_on(async move {
+                    let mut backoff_secs = 3u64;
+                    loop {
+                        match sqlx::postgres::PgListener::connect(&db_url).await {
+                            Ok(mut listener) => {
+                                if listener.listen("counts_changes").await.is_ok() {
+                                    connected_flag
+                                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                                    on_wake();
+                                    backoff_secs = 3;
+                                    loop {
+                                        match tokio::time::timeout(
+                                            std::time::Duration::from_secs(20),
+                                            listener.recv(),
+                                        )
+                                        .await
+                                        {
+                                            Ok(Ok(notif)) => {
+                                                let payload = notif.payload().to_string();
+                                                if tx.send(payload).is_err() {
+                                                    connected_flag.store(
+                                                        false,
+                                                        std::sync::atomic::Ordering::Relaxed,
+                                                    );
+                                                    return;
+                                                }
+                                                on_wake();
+                                            }
+                                            Ok(Err(_)) => break,
+                                            Err(_) => {
+                                                // Periodic check if receiver dropped
+                                                if tx.send(String::new()).is_err() {
+                                                    connected_flag.store(
+                                                        false,
+                                                        std::sync::atomic::Ordering::Relaxed,
+                                                    );
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    connected_flag
+                                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                                    on_wake();
+                                }
+                            }
+                            Err(_) => {
+                                connected_flag.store(false, std::sync::atomic::Ordering::Relaxed);
+                                on_wake();
+                            }
+                        }
+
+                        tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
+                        if tx.send(String::new()).is_err() {
+                            return;
+                        }
+                        backoff_secs = (backoff_secs + 2).min(10);
+                    }
+                });
+            })
+            .ok();
+
+        (rx, connected)
+    }
 }
 
 pub fn summarize_daybook(opening_balance: Decimal, vouchers: &[Voucher]) -> CashbookSummary {
@@ -2470,21 +2984,22 @@ async fn ensure_default_firm_and_accounts(pool: &PgPool) -> Result<Uuid, DbError
     }
 
     let default_fruits = [
-        ("Alphonso Mango", "kg", Decimal::from(140)),
-        ("Nashik Grapes", "kg", Decimal::from(65)),
-        ("Shimla Apple", "kg", Decimal::from(110)),
-        ("Banana", "crate", Decimal::from(320)),
-        ("Pomegranate", "kg", Decimal::from(125)),
-        ("Kinnow", "box", Decimal::from(450)),
+        ("AM", "Alphonso Mango", "kg", Decimal::from(140)),
+        ("NG", "Nashik Grapes", "kg", Decimal::from(65)),
+        ("SA", "Shimla Apple", "kg", Decimal::from(110)),
+        ("BN", "Banana", "crate", Decimal::from(320)),
+        ("PM", "Pomegranate", "kg", Decimal::from(125)),
+        ("KN", "Kinnow", "box", Decimal::from(450)),
     ];
 
-    for (name, unit, rate) in default_fruits {
+    for (code, name, unit, rate) in default_fruits {
         sqlx::query(
-            r#"INSERT INTO commodities (firm_id, name, unit, default_rate)
-               VALUES ($1, $2, $3, $4)
+            r#"INSERT INTO commodities (firm_id, code, name, unit, default_rate)
+               VALUES ($1, $2, $3, $4, $5)
                ON CONFLICT (firm_id, name) DO NOTHING"#,
         )
         .bind(firm_id)
+        .bind(code)
         .bind(name)
         .bind(unit)
         .bind(rate)
