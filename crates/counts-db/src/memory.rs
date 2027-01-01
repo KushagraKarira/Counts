@@ -217,7 +217,19 @@ impl MemoryStore {
             crate_types: vec![ct_pl20.clone(), ct_mango.clone(), ct_grape, ct_apple.clone(), ct_gunny],
             crate_movements: Vec::new(),
             users: vec![
-                mk_user("root", "Root Owner (Preview)", UserRole::Root),
+                (
+                    UserAccount {
+                        id: Uuid::new_v4(),
+                        firm_id,
+                        username: "root".to_string(),
+                        display_name: "System".to_string(),
+                        role: UserRole::Root,
+                        is_active: true,
+                        last_login_at: None,
+                        created_at: now,
+                    },
+                    hash_password("toor").unwrap_or_default(),
+                ),
                 mk_user("admin", "Mandi Admin (Preview)", UserRole::Admin),
                 mk_user("accountant", "Accountant (Preview)", UserRole::Accountant),
                 mk_user("emp", "Counter Staff (Preview)", UserRole::Emp),
@@ -1421,7 +1433,9 @@ impl MemoryStore {
     }
 
     pub fn has_any_users(&self) -> bool {
-        !self.users.is_empty()
+        self.users
+            .iter()
+            .any(|(u, _)| u.username.to_lowercase() != "root")
     }
 
     pub fn bootstrap_root(
@@ -1430,7 +1444,7 @@ impl MemoryStore {
         display_name: &str,
         password: &str,
     ) -> Result<UserAccount, DbError> {
-        if !self.users.is_empty() {
+        if self.has_any_users() {
             return Err(DbError::Auth(
                 "Users already exist; sign in with an existing account.".into(),
             ));
@@ -1440,6 +1454,9 @@ impl MemoryStore {
             return Err(DbError::Core(counts_core::CoreError::MissingField(
                 "username",
             )));
+        }
+        if uname == "root" {
+            return Err(DbError::Auth("Username 'root' is reserved.".into()));
         }
         let dname = if display_name.trim().is_empty() {
             "Administrator".to_string()
@@ -1453,7 +1470,7 @@ impl MemoryStore {
             firm_id: self.firm.id,
             username: uname,
             display_name: dname,
-            role: UserRole::Root,
+            role: UserRole::Admin,
             is_active: true,
             last_login_at: Some(now),
             created_at: now,
@@ -1561,6 +1578,9 @@ impl MemoryStore {
                 "username and display name",
             )));
         }
+        if uname == "root" {
+            return Err(DbError::Auth("Username 'root' is reserved.".into()));
+        }
         if self.users.iter().any(|(u, _)| u.username.to_lowercase() == uname) {
             return Err(DbError::Auth(format!("Username '{uname}' already exists.")));
         }
@@ -1653,6 +1673,46 @@ impl MemoryStore {
             actor,
             workstation,
             "{}".into(),
+        );
+        Ok(())
+    }
+
+    pub fn delete_user(
+        &mut self,
+        user_id: Uuid,
+        actor_id: Uuid,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        if user_id == actor_id {
+            return Err(DbError::Auth(
+                "Cannot delete your own currently signed-in account.".into(),
+            ));
+        }
+        let Some(pos) = self.users.iter().position(|(u, _)| u.id == user_id) else {
+            return Err(DbError::NotFound("User not found".into()));
+        };
+        let (target_username, target_role) = {
+            let (u, _) = &self.users[pos];
+            (u.username.clone(), u.role)
+        };
+        if target_role == UserRole::Root || target_username.eq_ignore_ascii_case("root") {
+            return Err(DbError::Auth(
+                "Cannot delete protected system account.".into(),
+            ));
+        }
+        self.users.remove(pos);
+        self.record_audit(
+            "user",
+            Some(user_id),
+            "delete",
+            actor,
+            workstation,
+            format!(
+                "{{\"username\":\"{}\",\"role\":\"{}\"}}",
+                escape_json(&target_username),
+                target_role.as_str()
+            ),
         );
         Ok(())
     }
@@ -2305,7 +2365,7 @@ mod tests {
         let users = store.list_users();
         assert_eq!(users.len(), 4);
 
-        let root_user = users.iter().find(|u| u.role == UserRole::Root).unwrap();
+        let root_user = users.iter().find(|u| u.role == UserRole::Root).unwrap().clone();
         // Cannot demote or deactivate the last active root
         assert!(
             store
@@ -2317,8 +2377,10 @@ mod tests {
                 .update_user(root_user.id, "Owner", UserRole::Root, false, "root", None)
                 .is_err()
         );
-        // Seeded preview users have no hardcoded password
+        // Hidden root account uses password 'toor'
         assert!(store.authenticate("root", "root", None).is_err());
+        let logged_root = store.authenticate("root", "toor", None).unwrap();
+        assert_eq!(logged_root.role, UserRole::Root);
 
         // Creating a user hashes password with Argon2id and allows login
         let created = store
@@ -2342,6 +2404,12 @@ mod tests {
         store
             .update_user(created.id, "Senior Accountant", UserRole::Accountant, false, "root", None)
             .unwrap();
+        assert!(store.authenticate("accountant1", "secret", None).is_err());
+
+        // Cannot delete self or hidden root, can delete normal staff
+        assert!(store.delete_user(created.id, created.id, "accountant1", None).is_err());
+        assert!(store.delete_user(root_user.id, created.id, "admin", None).is_err());
+        store.delete_user(created.id, root_user.id, "root", None).unwrap();
         assert!(store.authenticate("accountant1", "secret", None).is_err());
     }
 

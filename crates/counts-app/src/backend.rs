@@ -94,6 +94,19 @@ impl DataBackend {
         )
     }
 
+    pub fn delete_user(
+        &mut self,
+        user_id: Uuid,
+        actor_id: Uuid,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.rt.block_on(
+            self.store
+                .delete_user(user_id, actor_id, actor, workstation),
+        )
+    }
+
     pub fn load_mis_snapshot(
         &self,
         from_date: NaiveDate,

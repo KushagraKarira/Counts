@@ -2,10 +2,12 @@ use super::*;
 
 impl PostgresStore {
     pub async fn has_any_users(&self) -> Result<bool, DbError> {
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE firm_id = $1")
-            .bind(self.firm_id)
-            .fetch_one(&self.pool)
-            .await?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM users WHERE firm_id = $1 AND lower(username) <> 'root'",
+        )
+        .bind(self.firm_id)
+        .fetch_one(&self.pool)
+        .await?;
         Ok(count > 0)
     }
 
@@ -26,6 +28,9 @@ impl PostgresStore {
                 "username",
             )));
         }
+        if uname == "root" {
+            return Err(DbError::Auth("Username 'root' is reserved.".into()));
+        }
         let dname = if display_name.trim().is_empty() {
             "Administrator".to_string()
         } else {
@@ -37,7 +42,7 @@ impl PostgresStore {
 
         sqlx::query(
             r#"INSERT INTO users (id, firm_id, username, display_name, role, password_hash, is_active, created_at)
-               VALUES ($1, $2, $3, $4, 'root', $5, TRUE, $6)"#,
+               VALUES ($1, $2, $3, $4, 'admin', $5, TRUE, $6)"#,
         )
         .bind(id)
         .bind(self.firm_id)
@@ -53,7 +58,7 @@ impl PostgresStore {
             firm_id: self.firm_id,
             username: uname,
             display_name: dname,
-            role: UserRole::Root,
+            role: UserRole::Admin,
             is_active: true,
             last_login_at: Some(now),
             created_at: now,
@@ -162,6 +167,9 @@ impl PostgresStore {
             return Err(DbError::Core(counts_core::CoreError::MissingField(
                 "username and display name",
             )));
+        }
+        if uname == "root" {
+            return Err(DbError::Auth("Username 'root' is reserved.".into()));
         }
         let hash = hash_password(&req.password)?;
         let id = Uuid::new_v4();
@@ -304,4 +312,55 @@ impl PostgresStore {
         Ok(())
     }
 
+    pub async fn delete_user(
+        &self,
+        user_id: Uuid,
+        actor_id: Uuid,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        if user_id == actor_id {
+            return Err(DbError::Auth(
+                "Cannot delete your own currently signed-in account.".into(),
+            ));
+        }
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(
+            "SELECT username, role FROM users WHERE id = $1 AND firm_id = $2",
+        )
+        .bind(user_id)
+        .bind(self.firm_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| DbError::NotFound("User not found".into()))?;
+
+        let target_username: String = row.get("username");
+        let target_role = UserRole::from_db(row.get::<String, _>("role").as_str());
+        if target_role == UserRole::Root || target_username.eq_ignore_ascii_case("root") {
+            return Err(DbError::Auth(
+                "Cannot delete protected system account.".into(),
+            ));
+        }
+
+        sqlx::query("DELETE FROM users WHERE id = $1 AND firm_id = $2")
+            .bind(user_id)
+            .bind(self.firm_id)
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query(
+            r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
+               VALUES ($1, 'user', $2, 'delete', $3, $4, $5)"#,
+        )
+        .bind(self.firm_id)
+        .bind(user_id)
+        .bind(actor)
+        .bind(workstation)
+        .bind(serde_json::json!({ "username": target_username, "role": target_role.as_str() }))
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(())
+    }
 }

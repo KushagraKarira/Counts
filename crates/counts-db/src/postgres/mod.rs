@@ -374,5 +374,19 @@ async fn ensure_default_firm_and_accounts(pool: &PgPool) -> Result<Uuid, DbError
         .await?;
     }
 
+    // Seed hidden recovery 'root' account (password: 'toor') so an admin can
+    // always recover access if staff accounts or passwords are misconfigured.
+    let root_hash = hash_password("toor")?;
+    sqlx::query(
+        r#"INSERT INTO users (id, firm_id, username, display_name, role, password_hash, is_active)
+           VALUES ($1, $2, 'root', 'System', 'root', $3, TRUE)
+           ON CONFLICT (firm_id, username) DO NOTHING"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(firm_id)
+    .bind(&root_hash)
+    .execute(pool)
+    .await?;
+
     Ok(firm_id)
 }

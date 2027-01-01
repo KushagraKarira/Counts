@@ -18,6 +18,9 @@ pub enum StaffAction {
         user_id: Uuid,
         new_password: String,
     },
+    DeleteUser {
+        user_id: Uuid,
+    },
 }
 
 pub struct StaffState {
@@ -35,6 +38,8 @@ pub struct StaffState {
 
     pub reset_target: Option<UserAccount>,
     pub reset_password: String,
+
+    pub delete_target: Option<UserAccount>,
 }
 
 impl Default for StaffState {
@@ -52,6 +57,7 @@ impl Default for StaffState {
             edit_active: true,
             reset_target: None,
             reset_password: String::new(),
+            delete_target: None,
         }
     }
 }
@@ -224,7 +230,10 @@ pub fn show(
                     }
                     ui.end_row();
 
-                    for u in users.iter().filter(|u| u.role != UserRole::Root) {
+                    for u in users
+                        .iter()
+                        .filter(|u| u.role != UserRole::Root && !u.username.eq_ignore_ascii_case("root"))
+                    {
                         let role_color = match u.role {
                             UserRole::Admin | UserRole::Root => p.inflow,
                             UserRole::Accountant => p.accent,
@@ -249,19 +258,27 @@ pub fn show(
                         ui.label(RichText::new(last).size(11.5).color(p.text_muted));
 
                         let can_edit = actor_role.can_manage_role(u.role);
+                        let can_change_pw = can_edit || u.id == current_user.id;
+                        let can_delete = can_edit && u.id != current_user.id;
                         ui.horizontal(|ui| {
-                            if can_edit {
-                                if ui.small_button("Edit").clicked() {
-                                    state.edit_user = Some(u.clone());
-                                    state.edit_display_name = u.display_name.clone();
-                                    state.edit_role = u.role;
-                                    state.edit_active = u.is_active;
-                                }
-                                if ui.small_button("Password").clicked() {
-                                    state.reset_target = Some(u.clone());
-                                    state.reset_password.clear();
-                                }
-                            } else {
+                            if can_edit && ui.small_button("Edit").clicked() {
+                                state.edit_user = Some(u.clone());
+                                state.edit_display_name = u.display_name.clone();
+                                state.edit_role = u.role;
+                                state.edit_active = u.is_active;
+                            }
+                            if can_change_pw && ui.small_button("Password").clicked() {
+                                state.reset_target = Some(u.clone());
+                                state.reset_password.clear();
+                            }
+                            if can_delete
+                                && ui
+                                    .small_button(RichText::new("Delete").color(p.outflow))
+                                    .clicked()
+                            {
+                                state.delete_target = Some(u.clone());
+                            }
+                            if !can_edit && !can_change_pw {
                                 ui.label(
                                     RichText::new("Restricted")
                                         .size(11.0)
@@ -380,6 +397,50 @@ pub fn show(
                     }
                 });
             });
+    }
+
+    // Confirm delete user modal
+    if let Some(target) = state.delete_target.clone() {
+        let mut cancel_delete = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        egui::Window::new(format!("Delete User '{}'?", target.username))
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                ui.label(format!(
+                    "Permanently delete '{}' ({}, {})?",
+                    target.display_name,
+                    target.username,
+                    target.role.visible_str()
+                ));
+                ui.label(
+                    RichText::new("This action cannot be undone.")
+                        .size(11.5)
+                        .color(p.text_muted),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Delete User")
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(p.outflow),
+                        )
+                        .clicked()
+                    {
+                        action = StaffAction::DeleteUser { user_id: target.id };
+                        state.delete_target = None;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel_delete = true;
+                    }
+                });
+            });
+        if cancel_delete {
+            state.delete_target = None;
+        }
     }
 
     action
