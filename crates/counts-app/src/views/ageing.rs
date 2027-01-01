@@ -4,7 +4,6 @@ use chrono::{Local, NaiveDate};
 use counts_core::{
     AgeingReport, BillSide, OpenBillRow, PartyAgeingRow, format_inr, whatsapp_reminder_url,
 };
-use counts_print::PageSize;
 use eframe::egui::{self, RichText};
 use rust_decimal::Decimal;
 use uuid::Uuid;
@@ -20,9 +19,11 @@ pub enum AgeingAction {
     None,
     ChangeDate(NaiveDate),
     Refresh,
-    ExportPdf {
+    SavePdf {
         side_filter: Option<BillSide>,
-        size: PageSize,
+    },
+    PrintPdf {
+        side_filter: Option<BillSide>,
     },
     ExportCsv,
     SettleParty {
@@ -84,19 +85,18 @@ pub fn show(
                 AgeingTab::OpenBills => state.bills_side_filter,
             };
             if ui
-                .add(crate::theme::primary_button("Export A4 PDF", p))
+                .add(crate::theme::primary_button("Save", p))
+                .on_hover_text("Save PDF")
                 .clicked()
             {
-                action = AgeingAction::ExportPdf {
-                    side_filter,
-                    size: PageSize::A4,
-                };
+                action = AgeingAction::SavePdf { side_filter };
             }
-            if ui.button("A5 PDF").clicked() {
-                action = AgeingAction::ExportPdf {
-                    side_filter,
-                    size: PageSize::A5,
-                };
+            if ui
+                .button("Print")
+                .on_hover_text("Print half-A4 (A5) across pages")
+                .clicked()
+            {
+                action = AgeingAction::PrintPdf { side_filter };
             }
             if ui.button("CSV").clicked() {
                 action = AgeingAction::ExportCsv;

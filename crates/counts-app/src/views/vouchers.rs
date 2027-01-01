@@ -7,7 +7,7 @@ use counts_core::{
     format_inr_plain, parse_amount,
 };
 use counts_db::NewPartyRequest;
-use counts_print::{PageSize, ThermalWidth, render_voucher_text};
+use counts_print::{ThermalWidth, render_voucher_text};
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use rust_decimal::Decimal;
@@ -56,7 +56,8 @@ pub enum VoucherViewAction {
     CreateParty(NewPartyRequest),
     VoidVoucher { voucher_id: Uuid, reason: String },
     SaveThermalEscpos(Voucher),
-    SaveVoucherPdf(Voucher, PageSize),
+    SaveVoucherPdf(Voucher),
+    PrintVoucherPdf(Voucher),
     ExportCsv(Vec<Voucher>),
 }
 
@@ -1127,11 +1128,19 @@ pub fn show(
                                     if ui.small_button("Slip").clicked() {
                                         state.preview_voucher = Some(v.clone());
                                     }
-                                    if ui.small_button("PDF").clicked() {
-                                        action = VoucherViewAction::SaveVoucherPdf(
-                                            v.clone(),
-                                            PageSize::A5,
-                                        );
+                                    if ui
+                                        .small_button("Save")
+                                        .on_hover_text("Save PDF")
+                                        .clicked()
+                                    {
+                                        action = VoucherViewAction::SaveVoucherPdf(v.clone());
+                                    }
+                                    if ui
+                                        .small_button("Print")
+                                        .on_hover_text("Print half-A4 (A5) across pages")
+                                        .clicked()
+                                    {
+                                        action = VoucherViewAction::PrintVoucherPdf(v.clone());
                                     }
                                     if can_write && !voided && ui.small_button("Void").clicked() {
                                         state.void_target = Some(v.clone());
@@ -1240,8 +1249,15 @@ pub fn show(
                     if ui.button("Save ESC/POS").clicked() {
                         action = VoucherViewAction::SaveThermalEscpos(target.clone());
                     }
-                    if ui.button("A5 PDF").clicked() {
-                        action = VoucherViewAction::SaveVoucherPdf(target.clone(), PageSize::A5);
+                    if ui.button("Save").on_hover_text("Save PDF").clicked() {
+                        action = VoucherViewAction::SaveVoucherPdf(target.clone());
+                    }
+                    if ui
+                        .button("Print")
+                        .on_hover_text("Print half-A4 (A5) across pages")
+                        .clicked()
+                    {
+                        action = VoucherViewAction::PrintVoucherPdf(target.clone());
                     }
                     if ui.button("Close").clicked() {
                         state.preview_voucher = None;

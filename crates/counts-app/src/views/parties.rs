@@ -6,7 +6,6 @@ use counts_core::{
     format_balance_inr, format_inr, format_inr_plain, parse_amount,
 };
 use counts_db::PartyFormRequest;
-use counts_print::PageSize;
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 use rust_decimal::Decimal;
@@ -26,8 +25,7 @@ pub enum PartiesAction {
         party_id: Uuid,
         active: bool,
     },
-    ExportStatementPdf {
-        size: PageSize,
+    SaveStatementPdf {
         only_purchase_sale: bool,
         detailed: bool,
     },
@@ -557,7 +555,7 @@ pub fn show(
                         }
                         if ui
                             .button("Print")
-                            .on_hover_text("Send PDF to system printer or open viewer")
+                            .on_hover_text("Print half-A4 (A5) across pages")
                             .clicked()
                         {
                             action = PartiesAction::PrintStatementPdf {
@@ -570,19 +568,12 @@ pub fn show(
                                 only_purchase_sale: state.only_purchase_sale,
                             };
                         }
-                        if ui.button("A5 PDF").clicked() {
-                            action = PartiesAction::ExportStatementPdf {
-                                size: PageSize::A5,
-                                only_purchase_sale: state.only_purchase_sale,
-                                detailed: state.detailed_view,
-                            };
-                        }
                         if ui
-                            .add(crate::theme::primary_button("Export PDF", p))
+                            .add(crate::theme::primary_button("Save", p))
+                            .on_hover_text("Save PDF")
                             .clicked()
                         {
-                            action = PartiesAction::ExportStatementPdf {
-                                size: PageSize::A4,
+                            action = PartiesAction::SaveStatementPdf {
                                 only_purchase_sale: state.only_purchase_sale,
                                 detailed: state.detailed_view,
                             };

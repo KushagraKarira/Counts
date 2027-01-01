@@ -6,7 +6,6 @@ use counts_core::{
     Party, format_inr, parse_amount,
 };
 use counts_db::{CrateSnapshot, CrateTypeFormRequest};
-use counts_print::PageSize;
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use rust_decimal::Decimal;
@@ -18,7 +17,8 @@ pub enum CratesAction {
     PostMovement(NewCrateMovementRequest),
     CreateCrateType(CrateTypeFormRequest),
     VoidMovement { movement_id: Uuid, reason: String },
-    ExportBalancePdf(PageSize),
+    SaveBalancePdf,
+    PrintBalancePdf,
     ExportCsv,
 }
 
@@ -147,14 +147,19 @@ pub fn show(
             if ui.button("CSV").clicked() {
                 action = CratesAction::ExportCsv;
             }
-            if ui.button("A5 PDF").clicked() {
-                action = CratesAction::ExportBalancePdf(PageSize::A5);
-            }
             if ui
-                .add(crate::theme::primary_button("Export A4 PDF", p))
+                .button("Print")
+                .on_hover_text("Print half-A4 (A5) across pages")
                 .clicked()
             {
-                action = CratesAction::ExportBalancePdf(PageSize::A4);
+                action = CratesAction::PrintBalancePdf;
+            }
+            if ui
+                .add(crate::theme::primary_button("Save", p))
+                .on_hover_text("Save PDF")
+                .clicked()
+            {
+                action = CratesAction::SaveBalancePdf;
             }
             if can_write && ui.button("+ Crate Type").clicked() {
                 state.type_modal_error = None;

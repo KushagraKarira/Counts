@@ -430,6 +430,18 @@ impl CountsApp {
             Err(e) => self.notify(format!("Save failed: {e}"), true),
         }
     }
+
+    pub(super) fn print_pdf_bytes(&mut self, file_name: &str, bytes: &[u8]) {
+        let path = std::env::temp_dir().join(file_name);
+        if let Err(e) = fs::write(&path, bytes) {
+            self.notify(format!("Failed to prepare PDF for printing: {e}"), true);
+            return;
+        }
+        match print_pdf_file(&path) {
+            Ok(msg) => self.notify(msg, false),
+            Err(e) => self.notify(e, true),
+        }
+    }
 }
 
 pub(super) fn print_pdf_file(path: &std::path::Path) -> Result<String, String> {

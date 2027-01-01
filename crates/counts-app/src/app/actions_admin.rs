@@ -37,12 +37,14 @@ impl CountsApp {
                 self.refresh_ageing();
                 self.notify("Ageing & Open Bills refreshed", false);
             }
-            AgeingAction::ExportPdf { side_filter, size } => {
+            AgeingAction::SavePdf { side_filter } | AgeingAction::PrintPdf { side_filter } => {
+                let is_print = matches!(action, AgeingAction::PrintPdf { .. });
                 let (Some(snap), Some(rep)) =
                     (self.snapshot.as_ref(), self.ageing_report.as_ref())
                 else {
                     return;
                 };
+                let size = if is_print { PageSize::A5 } else { PageSize::A4 };
                 let bytes = render_ageing_pdf(&snap.firm, rep, side_filter, size);
                 let kind = match side_filter {
                     Some(BillSide::Receivable) => "receivables",
@@ -50,11 +52,14 @@ impl CountsApp {
                     None => "all",
                 };
                 let name = format!(
-                    "ageing-{kind}-{}-{}.pdf",
+                    "ageing-{kind}-{}.pdf",
                     rep.as_of_date.format("%Y-%m-%d"),
-                    size.label()
                 );
-                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+                if is_print {
+                    self.print_pdf_bytes(&name, &bytes);
+                } else {
+                    self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+                }
             }
             AgeingAction::ExportCsv => {
                 let Some(rep) = self.ageing_report.as_ref() else {
@@ -139,26 +144,30 @@ impl CountsApp {
                 self.refresh_snapshot();
                 self.notify("Reports refreshed", false);
             }
-            ReportsAction::ExportPdf(size) => {
+            ReportsAction::SavePdf | ReportsAction::PrintPdf => {
+                let is_print = matches!(action, ReportsAction::PrintPdf);
                 let (Some(snap), Some(rep)) =
                     (self.snapshot.as_ref(), self.day_summary_report.as_ref())
                 else {
                     return;
                 };
+                let size = if is_print { PageSize::A5 } else { PageSize::A4 };
                 let bytes = render_day_summary_pdf(&snap.firm, rep, size);
-                let name = format!(
-                    "day-summary-{}-{}.pdf",
-                    rep.date.format("%Y-%m-%d"),
-                    size.label()
-                );
-                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+                let name = format!("day-summary-{}.pdf", rep.date.format("%Y-%m-%d"));
+                if is_print {
+                    self.print_pdf_bytes(&name, &bytes);
+                } else {
+                    self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+                }
             }
-            ReportsAction::ExportFinancialPdf(kind, size) => {
+            ReportsAction::SaveFinancialPdf(kind) | ReportsAction::PrintFinancialPdf(kind) => {
+                let is_print = matches!(action, ReportsAction::PrintFinancialPdf(_));
                 let (Some(snap), Some(bundle)) =
                     (self.snapshot.as_ref(), self.financial_bundle.as_ref())
                 else {
                     return;
                 };
+                let size = if is_print { PageSize::A5 } else { PageSize::A4 };
                 let bytes = render_financial_report_pdf(&snap.firm, bundle, kind, size);
                 let slug = match kind {
                     counts_print::FinancialPdfKind::ProfitAndLoss => "profit-loss",
@@ -166,12 +175,12 @@ impl CountsApp {
                     counts_print::FinancialPdfKind::TrialBalance => "trial-balance",
                     counts_print::FinancialPdfKind::ExpenseBreakdown => "expenses",
                 };
-                let name = format!(
-                    "{slug}-{}-{}.pdf",
-                    bundle.to_date.format("%Y-%m-%d"),
-                    size.label()
-                );
-                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+                let name = format!("{slug}-{}.pdf", bundle.to_date.format("%Y-%m-%d"));
+                if is_print {
+                    self.print_pdf_bytes(&name, &bytes);
+                } else {
+                    self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+                }
             }
             ReportsAction::ExportDaySummaryCsv => {
                 let Some(rep) = self.day_summary_report.as_ref() else {
@@ -305,7 +314,8 @@ impl CountsApp {
                 self.mis_state.to_date = to;
                 self.refresh_mis();
             }
-            MisAction::ExportBatchesPdf(size) => {
+            MisAction::SaveBatchesPdf | MisAction::PrintBatchesPdf => {
+                let is_print = matches!(action, MisAction::PrintBatchesPdf);
                 let (Some(snap), Some(mis)) = (self.snapshot.as_ref(), self.mis_snapshot.as_ref())
                 else {
                     return;
@@ -318,6 +328,7 @@ impl CountsApp {
                     })
                     .cloned()
                     .collect();
+                let size = if is_print { PageSize::A5 } else { PageSize::A4 };
                 let bytes = render_mis_batches_pdf(
                     &snap.firm,
                     mis.from_date,
@@ -326,12 +337,12 @@ impl CountsApp {
                     &filtered,
                     size,
                 );
-                let name = format!(
-                    "mis-batches-{}-{}.pdf",
-                    mis.to_date.format("%Y-%m-%d"),
-                    size.label()
-                );
-                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+                let name = format!("mis-batches-{}.pdf", mis.to_date.format("%Y-%m-%d"));
+                if is_print {
+                    self.print_pdf_bytes(&name, &bytes);
+                } else {
+                    self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+                }
             }
             MisAction::ExportBatchesCsv => {
                 let Some(mis) = self.mis_snapshot.as_ref() else {
@@ -563,7 +574,8 @@ impl CountsApp {
                     }
                 }
             }
-            CratesAction::ExportBalancePdf(size) => {
+            CratesAction::SaveBalancePdf | CratesAction::PrintBalancePdf => {
+                let is_print = matches!(action, CratesAction::PrintBalancePdf);
                 let (Some(snap), Some(csnap)) =
                     (self.snapshot.as_ref(), self.crate_snapshot.as_ref())
                 else {
@@ -575,6 +587,7 @@ impl CountsApp {
                     .filter(|b| !self.crates_state.only_pending || b.pending_qty > 0)
                     .cloned()
                     .collect();
+                let size = if is_print { PageSize::A5 } else { PageSize::A4 };
                 let bytes = render_crate_balance_pdf(
                     &snap.firm,
                     self.selected_date,
@@ -582,12 +595,12 @@ impl CountsApp {
                     &pending_only,
                     size,
                 );
-                let name = format!(
-                    "crates-boxes-{}-{}.pdf",
-                    self.selected_date.format("%Y-%m-%d"),
-                    size.label()
-                );
-                self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+                let name = format!("crates-boxes-{}.pdf", self.selected_date.format("%Y-%m-%d"));
+                if is_print {
+                    self.print_pdf_bytes(&name, &bytes);
+                } else {
+                    self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+                }
             }
             CratesAction::ExportCsv => {
                 let Some(csnap) = self.crate_snapshot.as_ref() else {
@@ -816,8 +829,7 @@ impl CountsApp {
                     }
                 }
             }
-            PartiesAction::ExportStatementPdf {
-                size,
+            PartiesAction::SaveStatementPdf {
                 only_purchase_sale,
                 detailed,
             } => {
@@ -825,9 +837,14 @@ impl CountsApp {
                 else {
                     return;
                 };
-                let bytes =
-                    render_party_statement_pdf(&snap.firm, stmt, only_purchase_sale, detailed, size);
-                let default_name = Self::ledger_pdf_filename(stmt, only_purchase_sale, size);
+                let bytes = render_party_statement_pdf(
+                    &snap.firm,
+                    stmt,
+                    only_purchase_sale,
+                    detailed,
+                    PageSize::A4,
+                );
+                let default_name = Self::ledger_pdf_filename(stmt, only_purchase_sale, PageSize::A4);
                 self.save_bytes_dialog(&default_name, &bytes, "PDF Document", "pdf");
             }
             PartiesAction::PrintStatementPdf {
@@ -843,19 +860,11 @@ impl CountsApp {
                     stmt,
                     only_purchase_sale,
                     detailed,
-                    PageSize::A4,
+                    PageSize::A5,
                 );
                 let default_name =
-                    Self::ledger_pdf_filename(stmt, only_purchase_sale, PageSize::A4);
-                let path = std::env::temp_dir().join(default_name);
-                if let Err(e) = fs::write(&path, &bytes) {
-                    self.notify(format!("Failed to prepare PDF for printing: {e}"), true);
-                    return;
-                }
-                match print_pdf_file(&path) {
-                    Ok(msg) => self.notify(msg, false),
-                    Err(e) => self.notify(e, true),
-                }
+                    Self::ledger_pdf_filename(stmt, only_purchase_sale, PageSize::A5);
+                self.print_pdf_bytes(&default_name, &bytes);
             }
             PartiesAction::ShareWhatsApp {
                 only_purchase_sale,

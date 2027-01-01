@@ -6,7 +6,7 @@ use counts_core::{
     DaySummaryReport, DayTradeRow, FinancialReportsBundle, Firm, TradeStatus, format_inr,
     format_inr_plain,
 };
-use counts_print::{FinancialPdfKind, PageSize, ThermalWidth, render_day_summary_text};
+use counts_print::{FinancialPdfKind, ThermalWidth, render_day_summary_text};
 use eframe::egui::{self, RichText};
 use rust_decimal::Decimal;
 
@@ -38,8 +38,10 @@ pub enum ReportsAction {
     ChangeDate(NaiveDate),
     ChangeFinancialRange { from: NaiveDate, to: NaiveDate },
     Refresh,
-    ExportPdf(PageSize),
-    ExportFinancialPdf(FinancialPdfKind, PageSize),
+    SavePdf,
+    PrintPdf,
+    SaveFinancialPdf(FinancialPdfKind),
+    PrintFinancialPdf(FinancialPdfKind),
     ExportDaySummaryCsv,
     ExportTrialBalanceCsv,
     SaveThermalEscpos,
@@ -115,26 +117,36 @@ pub fn show(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(fk) = fin_kind {
                 if ui
-                    .add(crate::theme::primary_button("Export A4 PDF", p))
+                    .add(crate::theme::primary_button("Save", p))
+                    .on_hover_text("Save PDF")
                     .clicked()
                 {
-                    action = ReportsAction::ExportFinancialPdf(fk, PageSize::A4);
+                    action = ReportsAction::SaveFinancialPdf(fk);
                 }
-                if ui.button("A5 PDF").clicked() {
-                    action = ReportsAction::ExportFinancialPdf(fk, PageSize::A5);
+                if ui
+                    .button("Print")
+                    .on_hover_text("Print half-A4 (A5) across pages")
+                    .clicked()
+                {
+                    action = ReportsAction::PrintFinancialPdf(fk);
                 }
                 if ui.button("CSV").clicked() {
                     action = ReportsAction::ExportTrialBalanceCsv;
                 }
             } else {
                 if ui
-                    .add(crate::theme::primary_button("Export A4 PDF", p))
+                    .add(crate::theme::primary_button("Save", p))
+                    .on_hover_text("Save PDF")
                     .clicked()
                 {
-                    action = ReportsAction::ExportPdf(PageSize::A4);
+                    action = ReportsAction::SavePdf;
                 }
-                if ui.button("A5 PDF").clicked() {
-                    action = ReportsAction::ExportPdf(PageSize::A5);
+                if ui
+                    .button("Print")
+                    .on_hover_text("Print half-A4 (A5) across pages")
+                    .clicked()
+                {
+                    action = ReportsAction::PrintPdf;
                 }
                 if ui.button("CSV").clicked() {
                     action = ReportsAction::ExportDaySummaryCsv;
@@ -558,11 +570,15 @@ pub fn show(
                 {
                     action = ReportsAction::SaveThermalEscpos;
                 }
-                if ui.button("Export A5 PDF").clicked() {
-                    action = ReportsAction::ExportPdf(PageSize::A5);
+                if ui
+                    .button("Print")
+                    .on_hover_text("Print half-A4 (A5) across pages")
+                    .clicked()
+                {
+                    action = ReportsAction::PrintPdf;
                 }
-                if ui.button("Export A4 PDF").clicked() {
-                    action = ReportsAction::ExportPdf(PageSize::A4);
+                if ui.button("Save").on_hover_text("Save PDF").clicked() {
+                    action = ReportsAction::SavePdf;
                 }
             });
         });

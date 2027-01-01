@@ -5,7 +5,6 @@ use counts_core::{
     Dispatch, DispatchStatus, NewDispatchRequest, Party, PaymentMode, Trade, TradeStatus,
     format_inr, matches_query, parse_amount, summarize_dispatches,
 };
-use counts_print::PageSize;
 use eframe::egui::{self, CornerRadius, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
 use rust_decimal::Decimal;
@@ -24,10 +23,8 @@ pub enum DispatchAction {
         dispatch_id: Uuid,
         reason: String,
     },
-    ExportPdf {
-        dispatch: Dispatch,
-        size: PageSize,
-    },
+    SavePdf(Dispatch),
+    PrintPdf(Dispatch),
     PrintThermal(Dispatch),
     ExportCsv(Vec<Dispatch>),
 }
@@ -649,11 +646,19 @@ pub fn show(
                                     if ui.small_button("Thermal").clicked() {
                                         action = DispatchAction::PrintThermal(d.clone());
                                     }
-                                    if ui.small_button("LR PDF").clicked() {
-                                        action = DispatchAction::ExportPdf {
-                                            dispatch: d.clone(),
-                                            size: PageSize::A5,
-                                        };
+                                    if ui
+                                        .small_button("Save")
+                                        .on_hover_text("Save LR PDF")
+                                        .clicked()
+                                    {
+                                        action = DispatchAction::SavePdf(d.clone());
+                                    }
+                                    if ui
+                                        .small_button("Print")
+                                        .on_hover_text("Print LR half-A4 (A5) across pages")
+                                        .clicked()
+                                    {
+                                        action = DispatchAction::PrintPdf(d.clone());
                                     }
                                     if can_write && !voided && ui.small_button("Void").clicked() {
                                         state.void_target = Some(d.clone());

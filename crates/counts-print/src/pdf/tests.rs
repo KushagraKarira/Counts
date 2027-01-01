@@ -228,6 +228,27 @@
         let slip = crate::thermal::render_trade_text(&firm, &trade, crate::ThermalWidth::Mm80);
         assert!(slip.contains("Alphonso Mango"));
         assert!(slip.contains("BUYER TOTAL"));
+
+        // 30 line items on A5 (half of A4) must split across multiple pages without dropping lines
+        let mut big_trade = trade.clone();
+        big_trade.lines = (1..=30)
+            .map(|idx| TradeLine {
+                commodity_name: format!("Lot Fruit #{idx:02}"),
+                lot_no: Some(format!("L-{idx}")),
+                bags_or_crates: 5,
+                gross_weight: Decimal::from(52),
+                tare_weight: Decimal::from(2),
+                net_weight: Decimal::from(50),
+                rate: Decimal::from(100),
+                amount: Decimal::from(5000),
+            })
+            .collect();
+        let multi_pdf = render_trade_pdf(&firm, &big_trade, PageSize::A5);
+        let multi_text = String::from_utf8_lossy(&multi_pdf);
+        assert!(multi_pdf.starts_with(b"%PDF-1.4"));
+        assert!(multi_text.contains("Lot Fruit #01"));
+        assert!(multi_text.contains("Lot Fruit #30"));
+        assert!(multi_text.contains("Page 2"));
     }
 
     #[test]

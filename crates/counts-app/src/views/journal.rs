@@ -4,7 +4,6 @@ use counts_core::{
     Account, JournalLineRequest, ManualJournalRequest, Party, Voucher, VoucherStatus, format_inr,
     format_inr_plain,
 };
-use counts_print::PageSize;
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use rust_decimal::Decimal;
@@ -17,7 +16,8 @@ pub enum JournalAction {
     Refresh,
     PostJournal(ManualJournalRequest),
     VoidVoucher { voucher_id: Uuid, reason: String },
-    SaveVoucherPdf(Voucher, PageSize),
+    SaveVoucherPdf(Voucher),
+    PrintVoucherPdf(Voucher),
 }
 
 #[derive(Clone, Default)]
@@ -565,11 +565,19 @@ pub fn show(
                                     {
                                         state.expanded_id = if is_open { None } else { Some(v.id) };
                                     }
-                                    if ui.small_button("PDF").clicked() {
-                                        action = JournalAction::SaveVoucherPdf(
-                                            v.clone(),
-                                            PageSize::A5,
-                                        );
+                                    if ui
+                                        .small_button("Save")
+                                        .on_hover_text("Save PDF")
+                                        .clicked()
+                                    {
+                                        action = JournalAction::SaveVoucherPdf(v.clone());
+                                    }
+                                    if ui
+                                        .small_button("Print")
+                                        .on_hover_text("Print half-A4 (A5) across pages")
+                                        .clicked()
+                                    {
+                                        action = JournalAction::PrintVoucherPdf(v.clone());
                                     }
                                     if can_write && !voided && ui.small_button("Void").clicked() {
                                         state.void_target = Some(v.clone());

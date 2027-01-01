@@ -5,7 +5,7 @@ use counts_core::{
     ChargeSide, Firm, NewTradeRequest, Party, Trade, TradeCharge, TradeLine, TradeMode,
     TradeStatus, compute_trade_totals, format_inr, format_inr_plain, parse_amount,
 };
-use counts_print::{PageSize, ThermalWidth, render_trade_text};
+use counts_print::{ThermalWidth, render_trade_text};
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use rust_decimal::Decimal;
@@ -60,7 +60,8 @@ pub enum TradeViewAction {
     PostBulkTrades(Vec<NewTradeRequest>),
     VoidTrade { trade_id: Uuid, reason: String },
     SaveThermalEscpos(Trade),
-    SaveTradePdf(Trade, PageSize),
+    SaveTradePdf(Trade),
+    PrintTradePdf(Trade),
     ExportCsv(Vec<Trade>),
 }
 
@@ -725,13 +726,19 @@ pub fn show(
                                     if ui.small_button("Slip").clicked() {
                                         state.preview_trade = Some(t.clone());
                                     }
-                                    if ui.small_button("A5").clicked() {
-                                        action =
-                                            TradeViewAction::SaveTradePdf(t.clone(), PageSize::A5);
+                                    if ui
+                                        .small_button("Save")
+                                        .on_hover_text("Save PDF")
+                                        .clicked()
+                                    {
+                                        action = TradeViewAction::SaveTradePdf(t.clone());
                                     }
-                                    if ui.small_button("A4").clicked() {
-                                        action =
-                                            TradeViewAction::SaveTradePdf(t.clone(), PageSize::A4);
+                                    if ui
+                                        .small_button("Print")
+                                        .on_hover_text("Print half-A4 (A5) across pages")
+                                        .clicked()
+                                    {
+                                        action = TradeViewAction::PrintTradePdf(t.clone());
                                     }
                                     if can_write && !voided && ui.small_button("Void").clicked() {
                                         state.void_target = Some(t.clone());
@@ -768,11 +775,15 @@ pub fn show(
                     if ui.button("Save ESC/POS").clicked() {
                         action = TradeViewAction::SaveThermalEscpos(target.clone());
                     }
-                    if ui.button("A5 PDF").clicked() {
-                        action = TradeViewAction::SaveTradePdf(target.clone(), PageSize::A5);
+                    if ui.button("Save").on_hover_text("Save PDF").clicked() {
+                        action = TradeViewAction::SaveTradePdf(target.clone());
                     }
-                    if ui.button("A4 PDF").clicked() {
-                        action = TradeViewAction::SaveTradePdf(target.clone(), PageSize::A4);
+                    if ui
+                        .button("Print")
+                        .on_hover_text("Print half-A4 (A5) across pages")
+                        .clicked()
+                    {
+                        action = TradeViewAction::PrintTradePdf(target.clone());
                     }
                     if ui.button("Close").clicked() {
                         state.preview_trade = None;

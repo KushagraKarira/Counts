@@ -6,10 +6,41 @@ pub fn render_trade_pdf(firm: &Firm, trade: &Trade, size: PageSize) -> Vec<u8> {
     let margin = if size == PageSize::A4 { 38.0 } else { 24.0 };
     let usable = w - 2.0 * margin;
     let totals = trade.totals();
+    let row_h = 18.0;
+
+    let c_item = margin + 4.0;
+    let c_bags = margin + usable * 0.43;
+    let c_wt = margin + usable * 0.58;
+    let c_rate = margin + usable * 0.77;
+    let c_amt = w - margin - 4.0;
+
+    let draw_frame = |c: &mut Canvas| {
+        c.rect(
+            margin - 6.0,
+            margin - 6.0,
+            usable + 12.0,
+            h - 2.0 * (margin - 6.0),
+            0.7,
+        );
+    };
+
+    let draw_table_header = |c: &mut Canvas, y: &mut f32| {
+        c.filled_rect(margin, *y - row_h, usable, row_h, 0.88);
+        c.rect(margin, *y - row_h, usable, row_h, 0.6);
+        c.text_bold(c_item, *y - 12.0, 8.0, "Commodity / Lot");
+        c.text_right_bold(c_bags, *y - 12.0, 8.0, "Pkg");
+        c.text_right_bold(c_wt, *y - 12.0, 8.0, "Net Wt");
+        c.text_right_bold(c_rate, *y - 12.0, 8.0, "Rate (Rs)");
+        c.text_right_bold(c_amt, *y - 12.0, 8.0, "Amount (Rs)");
+        *y -= row_h;
+    };
+
+    let mut pages = Vec::new();
+    let mut page_no = 1usize;
     let mut c = Canvas::new(w, h);
     let mut y = h - margin;
 
-    c.rect(margin - 6.0, margin - 6.0, usable + 12.0, h - 2.0 * (margin - 6.0), 0.7);
+    draw_frame(&mut c);
 
     // Header
     c.text_bold(margin, y - 12.0, 14.5, &firm.name);
@@ -40,41 +71,61 @@ pub fn render_trade_pdf(firm: &Firm, trade: &Trade, size: PageSize) -> Vec<u8> {
     );
     y -= 16.0;
 
-    if let Some(ref s) = trade.seller_name.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(s) = trade.seller_name.as_deref().filter(|s| !s.is_empty()) {
         c.text(margin, y, 9.2, &format!("Seller / Farmer: {s}"));
         y -= 14.0;
     }
-    if let Some(ref b) = trade.buyer_name.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(b) = trade.buyer_name.as_deref().filter(|s| !s.is_empty()) {
         c.text(margin, y, 9.2, &format!("Buyer / Party: {b}"));
         y -= 14.0;
     }
     y -= 6.0;
 
-    // Line items table
-    let row_h = 18.0;
-    c.filled_rect(margin, y - row_h, usable, row_h, 0.88);
-    c.rect(margin, y - row_h, usable, row_h, 0.6);
+    draw_table_header(&mut c, &mut y);
 
-    let c_item = margin + 4.0;
-    let c_bags = margin + usable * 0.43;
-    let c_wt = margin + usable * 0.58;
-    let c_rate = margin + usable * 0.77;
-    let c_amt = w - margin - 4.0;
-
-    c.text_bold(c_item, y - 12.0, 8.0, "Commodity / Lot");
-    c.text_right_bold(c_bags, y - 12.0, 8.0, "Pkg");
-    c.text_right_bold(c_wt, y - 12.0, 8.0, "Net Wt");
-    c.text_right_bold(c_rate, y - 12.0, 8.0, "Rate (Rs)");
-    c.text_right_bold(c_amt, y - 12.0, 8.0, "Amount (Rs)");
-    y -= row_h;
+    let start_continuation_page = |pages: &mut Vec<(f32, f32, String)>,
+                                   c: &mut Canvas,
+                                   page_no: &mut usize,
+                                   y: &mut f32,
+                                   with_table_header: bool| {
+        c.text(
+            margin,
+            margin + 6.0,
+            7.3,
+            &format!("Page {}  |  Counts by Kushagra Karira (kushagrakarira.com)", *page_no),
+        );
+        let finished = std::mem::replace(c, Canvas::new(w, h));
+        pages.push(finished.finish());
+        *page_no += 1;
+        *y = h - margin;
+        draw_frame(c);
+        c.text_bold(
+            margin,
+            *y - 10.0,
+            10.5,
+            &format!("{} — {} (contd.)", firm.name, trade.display_number()),
+        );
+        c.text_right(
+            w - margin,
+            *y - 10.0,
+            8.5,
+            &format!("Page {}  |  {}", *page_no, trade.trade_date.format("%d-%m-%Y")),
+        );
+        *y -= 18.0;
+        c.line(margin, *y, w - margin, *y, 0.7);
+        *y -= 10.0;
+        if with_table_header {
+            draw_table_header(c, y);
+        }
+    };
 
     for line in &trade.lines {
-        if y - row_h < margin + 150.0 {
-            break;
+        if y - row_h < margin + 26.0 {
+            start_continuation_page(&mut pages, &mut c, &mut page_no, &mut y, true);
         }
         c.rect(margin, y - row_h, usable, row_h, 0.3);
         let mut label = line.commodity_name.clone();
-        if let Some(ref lot) = line.lot_no.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(lot) = line.lot_no.as_deref().filter(|s| !s.is_empty()) {
             label.push_str(&format!(" [{lot}]"));
         }
         c.text(c_item, y - 12.0, 8.0, &truncate(&label, 28));
@@ -88,6 +139,26 @@ pub fn render_trade_pdf(firm: &Firm, trade: &Trade, size: PageSize) -> Vec<u8> {
         c.text_right(c_rate, y - 12.0, 8.0, &format_inr_plain(line.rate));
         c.text_right(c_amt, y - 12.0, 8.0, &format_inr_plain(line.amount));
         y -= row_h;
+    }
+
+    let extra_charges = trade
+        .charges
+        .iter()
+        .filter(|ch| ch.side != ChargeSide::FirmExpense)
+        .count() as f32;
+    let net_block_h = if trade.trade_mode == TradeMode::CommissionAgency {
+        46.0
+    } else {
+        28.0
+    };
+    let notes_h = if trade.notes.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        14.0
+    } else {
+        0.0
+    };
+    let footer_needed = 10.0 + 15.0 + extra_charges * 13.0 + 6.0 + net_block_h + 18.0 + notes_h + 52.0;
+    if y - footer_needed < margin + 6.0 {
+        start_continuation_page(&mut pages, &mut c, &mut page_no, &mut y, false);
     }
 
     y -= 10.0;
@@ -155,14 +226,15 @@ pub fn render_trade_pdf(firm: &Firm, trade: &Trade, size: PageSize) -> Vec<u8> {
     c.line(w - margin - 115.0, sig_y + 12.0, w - margin, sig_y + 12.0, 0.6);
     c.text_right(w - margin, sig_y, 8.0, "Authorised Signatory");
 
-    c.text(
-        margin,
-        margin + 6.0,
-        7.3,
-        "Counts by Kushagra Karira (kushagrakarira.com)",
-    );
+    let footer_label = if page_no > 1 {
+        format!("Page {page_no}  |  Counts by Kushagra Karira (kushagrakarira.com)")
+    } else {
+        "Counts by Kushagra Karira (kushagrakarira.com)".to_string()
+    };
+    c.text(margin, margin + 6.0, 7.3, &footer_label);
 
-    build_pdf(vec![c.finish()])
+    pages.push(c.finish());
+    build_pdf(pages)
 }
 
 

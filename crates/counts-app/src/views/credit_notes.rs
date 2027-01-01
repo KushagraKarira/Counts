@@ -5,7 +5,6 @@ use counts_core::{
     CreditNote, CreditNoteStatus, CreditNoteType, NewCreditNoteRequest, Party, Trade, TradeMode,
     TradeStatus, format_inr, matches_query, parse_amount,
 };
-use counts_print::PageSize;
 use eframe::egui::{self, CornerRadius, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
 use rust_decimal::Decimal;
@@ -16,7 +15,8 @@ pub enum CreditNotesAction {
     Refresh,
     Post(NewCreditNoteRequest),
     Void { note_id: Uuid, reason: String },
-    ExportPdf { note: CreditNote, size: PageSize },
+    SavePdf(CreditNote),
+    PrintPdf(CreditNote),
     ExportCsv(Vec<CreditNote>),
 }
 
@@ -547,11 +547,19 @@ pub fn show(
                             row.col(|ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
-                                    if ui.small_button("PDF").clicked() {
-                                        action = CreditNotesAction::ExportPdf {
-                                            note: note.clone(),
-                                            size: PageSize::A5,
-                                        };
+                                    if ui
+                                        .small_button("Save")
+                                        .on_hover_text("Save PDF")
+                                        .clicked()
+                                    {
+                                        action = CreditNotesAction::SavePdf(note.clone());
+                                    }
+                                    if ui
+                                        .small_button("Print")
+                                        .on_hover_text("Print half-A4 (A5) across pages")
+                                        .clicked()
+                                    {
+                                        action = CreditNotesAction::PrintPdf(note.clone());
                                     }
                                     if can_write && !voided && ui.small_button("Void").clicked() {
                                         state.void_target = Some(note.clone());

@@ -3,7 +3,6 @@ use crate::widgets::kpi_card;
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use counts_core::{CrateMovementStatus, TradeStatus, format_inr};
 use counts_db::MisSnapshot;
-use counts_print::PageSize;
 use eframe::egui::{self, RichText};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,7 +17,8 @@ pub enum MisAction {
     None,
     Refresh,
     ApplyDateRange { from: NaiveDate, to: NaiveDate },
-    ExportBatchesPdf(PageSize),
+    SaveBatchesPdf,
+    PrintBatchesPdf,
     ExportBatchesCsv,
     ExportFruitStockCsv,
 }
@@ -68,11 +68,19 @@ pub fn show(
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Export A4 PDF").clicked() {
-                action = MisAction::ExportBatchesPdf(PageSize::A4);
+            if ui
+                .button("Print")
+                .on_hover_text("Print half-A4 (A5) across pages")
+                .clicked()
+            {
+                action = MisAction::PrintBatchesPdf;
             }
-            if ui.button("Export A5 PDF").clicked() {
-                action = MisAction::ExportBatchesPdf(PageSize::A5);
+            if ui
+                .add(crate::theme::primary_button("Save", p))
+                .on_hover_text("Save PDF")
+                .clicked()
+            {
+                action = MisAction::SaveBatchesPdf;
             }
             if ui.button("Export CSV").clicked() {
                 action = match state.active_sub_tab {

@@ -79,13 +79,21 @@ impl CountsApp {
                     }
                 }
             }
-            DispatchAction::ExportPdf { dispatch, size } => {
+            DispatchAction::SavePdf(dispatch) => {
                 let Some(ref snap) = self.snapshot else {
                     return;
                 };
-                let bytes = render_dispatch_pdf(&snap.firm, &dispatch, size);
-                let name = format!("{}-{}.pdf", dispatch.display_number(), size.label());
+                let bytes = render_dispatch_pdf(&snap.firm, &dispatch, PageSize::A4);
+                let name = format!("{}.pdf", dispatch.display_number());
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+            DispatchAction::PrintPdf(dispatch) => {
+                let Some(ref snap) = self.snapshot else {
+                    return;
+                };
+                let bytes = render_dispatch_pdf(&snap.firm, &dispatch, PageSize::A5);
+                let name = format!("{}-print.pdf", dispatch.display_number());
+                self.print_pdf_bytes(&name, &bytes);
             }
             DispatchAction::PrintThermal(dispatch) => {
                 let Some(ref snap) = self.snapshot else {
@@ -168,13 +176,21 @@ impl CountsApp {
                     }
                 }
             }
-            CreditNotesAction::ExportPdf { note, size } => {
+            CreditNotesAction::SavePdf(note) => {
                 let Some(ref snap) = self.snapshot else {
                     return;
                 };
-                let bytes = render_credit_note_pdf(&snap.firm, &note, size);
-                let name = format!("{}-{}.pdf", note.display_number(), size.label());
+                let bytes = render_credit_note_pdf(&snap.firm, &note, PageSize::A4);
+                let name = format!("{}.pdf", note.display_number());
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+            CreditNotesAction::PrintPdf(note) => {
+                let Some(ref snap) = self.snapshot else {
+                    return;
+                };
+                let bytes = render_credit_note_pdf(&snap.firm, &note, PageSize::A5);
+                let name = format!("{}-print.pdf", note.display_number());
+                self.print_pdf_bytes(&name, &bytes);
             }
             CreditNotesAction::ExportCsv(rows) => {
                 let bytes = export_credit_notes_csv(&rows);
@@ -373,13 +389,21 @@ impl CountsApp {
                 let name = format!("{}-thermal.bin", v.display_number());
                 self.send_thermal_escpos(&name, &bytes);
             }
-            VoucherViewAction::SaveVoucherPdf(v, size) => {
+            VoucherViewAction::SaveVoucherPdf(v) => {
                 let Some(ref snap) = self.snapshot else {
                     return;
                 };
-                let bytes = render_voucher_pdf(&snap.firm, &v, size);
-                let name = format!("{}-{}.pdf", v.display_number(), size.label());
+                let bytes = render_voucher_pdf(&snap.firm, &v, PageSize::A4);
+                let name = format!("{}.pdf", v.display_number());
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+            VoucherViewAction::PrintVoucherPdf(v) => {
+                let Some(ref snap) = self.snapshot else {
+                    return;
+                };
+                let bytes = render_voucher_pdf(&snap.firm, &v, PageSize::A5);
+                let name = format!("{}-print.pdf", v.display_number());
+                self.print_pdf_bytes(&name, &bytes);
             }
             VoucherViewAction::ExportCsv(rows) => {
                 let kind = match section {
@@ -518,13 +542,21 @@ impl CountsApp {
                 let name = format!("{}-thermal.bin", t.display_number());
                 self.send_thermal_escpos(&name, &bytes);
             }
-            TradeViewAction::SaveTradePdf(t, size) => {
+            TradeViewAction::SaveTradePdf(t) => {
                 let Some(ref snap) = self.snapshot else {
                     return;
                 };
-                let bytes = render_trade_pdf(&snap.firm, &t, size);
-                let name = format!("{}-{}.pdf", t.display_number(), size.label());
+                let bytes = render_trade_pdf(&snap.firm, &t, PageSize::A4);
+                let name = format!("{}.pdf", t.display_number());
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+            TradeViewAction::PrintTradePdf(t) => {
+                let Some(ref snap) = self.snapshot else {
+                    return;
+                };
+                let bytes = render_trade_pdf(&snap.firm, &t, PageSize::A5);
+                let name = format!("{}-print.pdf", t.display_number());
+                self.print_pdf_bytes(&name, &bytes);
             }
             TradeViewAction::ExportCsv(rows) => {
                 let kind = match section {
@@ -586,13 +618,21 @@ impl CountsApp {
                     }
                 }
             }
-            JournalAction::SaveVoucherPdf(v, size) => {
+            JournalAction::SaveVoucherPdf(v) => {
                 let Some(ref snap) = self.snapshot else {
                     return;
                 };
-                let bytes = render_voucher_pdf(&snap.firm, &v, size);
-                let name = format!("{}-{}.pdf", v.display_number(), size.label());
+                let bytes = render_voucher_pdf(&snap.firm, &v, PageSize::A4);
+                let name = format!("{}.pdf", v.display_number());
                 self.save_bytes_dialog(&name, &bytes, "PDF Document", "pdf");
+            }
+            JournalAction::PrintVoucherPdf(v) => {
+                let Some(ref snap) = self.snapshot else {
+                    return;
+                };
+                let bytes = render_voucher_pdf(&snap.firm, &v, PageSize::A5);
+                let name = format!("{}-print.pdf", v.display_number());
+                self.print_pdf_bytes(&name, &bytes);
             }
         }
     }
