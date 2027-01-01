@@ -428,6 +428,20 @@ impl DataBackend {
             .block_on(self.store.restore_firm_backup(bytes, actor, workstation))
     }
 
+    pub fn list_narration_presets(&self) -> Result<Vec<String>, DbError> {
+        self.rt.block_on(self.store.list_narration_presets())
+    }
+
+    pub fn import_bulk_csv(
+        &mut self,
+        rows: &[counts_core::BulkImportRow],
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<counts_db::postgres::BulkImportSummary, DbError> {
+        self.rt
+            .block_on(self.store.import_bulk_csv(rows, actor, workstation))
+    }
+
     /// Spawns a background PostgreSQL `LISTEN counts_changes` thread for live multi-PC auto-refresh.
     /// Drops cleanly when the returned receiver is dropped.
     pub fn spawn_live_listener(

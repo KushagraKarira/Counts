@@ -618,4 +618,229 @@ impl PostgresStore {
         }
         Ok(())
     }
+
+    pub async fn list_narration_presets(&self) -> Result<Vec<String>, DbError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT text FROM narration_presets WHERE firm_id = $1 ORDER BY lower(text) ASC",
+        )
+        .bind(self.firm_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    pub async fn import_bulk_csv(
+        &self,
+        rows: &[counts_core::BulkImportRow],
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<BulkImportSummary, DbError> {
+        use counts_core::BulkImportKind;
+
+        let mut summary = BulkImportSummary::default();
+        let mut tx = self.pool.begin().await?;
+        let mut auto_acc_seq = 5300i32;
+
+        for r in rows {
+            let name = r.name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let code = r.code.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let notes = r.notes.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let phone = r.phone.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let city = r.city.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+            match r.kind {
+                BulkImportKind::Fruit => {
+                    let unit = CommodityUnit::from_db(r.unit_or_side.trim());
+                    sqlx::query(
+                        r#"INSERT INTO commodities (firm_id, code, name, unit, default_rate, notes, is_active)
+                           VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+                           ON CONFLICT (firm_id, name) DO UPDATE
+                           SET code = COALESCE(EXCLUDED.code, commodities.code),
+                               unit = EXCLUDED.unit,
+                               default_rate = EXCLUDED.default_rate,
+                               notes = COALESCE(EXCLUDED.notes, commodities.notes),
+                               is_active = TRUE"#,
+                    )
+                    .bind(self.firm_id)
+                    .bind(code)
+                    .bind(name)
+                    .bind(unit.as_str())
+                    .bind(r.rate_or_opening.abs().round_dp(2))
+                    .bind(notes)
+                    .execute(&mut *tx)
+                    .await?;
+                    summary.fruits += 1;
+                }
+                BulkImportKind::Customer | BulkImportKind::Supplier | BulkImportKind::Transporter => {
+                    let ptype = match r.kind {
+                        BulkImportKind::Customer => PartyType::Customer,
+                        BulkImportKind::Supplier => PartyType::Supplier,
+                        BulkImportKind::Transporter => PartyType::Transporter,
+                        _ => PartyType::Other,
+                    };
+                    let side = if r.unit_or_side.trim().eq_ignore_ascii_case("cr") {
+                        BalanceSide::Cr
+                    } else if r.unit_or_side.trim().eq_ignore_ascii_case("dr")
+                        || ptype == PartyType::Customer
+                    {
+                        BalanceSide::Dr
+                    } else {
+                        BalanceSide::Cr
+                    };
+                    let existing_id: Option<Uuid> = sqlx::query_scalar(
+                        "SELECT id FROM parties WHERE firm_id = $1 AND lower(name) = lower($2) LIMIT 1",
+                    )
+                    .bind(self.firm_id)
+                    .bind(name)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+
+                    if let Some(pid) = existing_id {
+                        sqlx::query(
+                            r#"UPDATE parties
+                               SET code = COALESCE($3, code),
+                                   party_type = $4,
+                                   village_or_city = COALESCE($5, village_or_city),
+                                   phone = COALESCE($6, phone),
+                                   opening_balance = $7,
+                                   opening_side = $8,
+                                   credit_limit = COALESCE($9, credit_limit),
+                                   notes = COALESCE($10, notes),
+                                   is_active = TRUE,
+                                   updated_at = now()
+                               WHERE id = $1 AND firm_id = $2"#,
+                        )
+                        .bind(pid)
+                        .bind(self.firm_id)
+                        .bind(code)
+                        .bind(ptype.as_str())
+                        .bind(city)
+                        .bind(phone)
+                        .bind(r.rate_or_opening.abs().round_dp(2))
+                        .bind(side.as_str())
+                        .bind(r.credit_limit.map(|d| d.abs().round_dp(2)))
+                        .bind(notes)
+                        .execute(&mut *tx)
+                        .await?;
+                    } else {
+                        sqlx::query(
+                            r#"INSERT INTO parties (
+                                   id, firm_id, code, name, party_type, village_or_city, phone,
+                                   opening_balance, opening_side, credit_limit, notes
+                               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
+                        )
+                        .bind(Uuid::new_v4())
+                        .bind(self.firm_id)
+                        .bind(code)
+                        .bind(name)
+                        .bind(ptype.as_str())
+                        .bind(city)
+                        .bind(phone)
+                        .bind(r.rate_or_opening.abs().round_dp(2))
+                        .bind(side.as_str())
+                        .bind(r.credit_limit.map(|d| d.abs().round_dp(2)))
+                        .bind(notes)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                    summary.parties += 1;
+                }
+                BulkImportKind::DirectExpense | BulkImportKind::IndirectExpense => {
+                    let subtype = if r.kind == BulkImportKind::DirectExpense {
+                        "hamali_expense"
+                    } else {
+                        "general"
+                    };
+                    let acc_code = match code {
+                        Some(c) => c.to_string(),
+                        None => {
+                            auto_acc_seq += 1;
+                            auto_acc_seq.to_string()
+                        }
+                    };
+                    sqlx::query(
+                        r#"INSERT INTO accounts (firm_id, code, name, account_type, subtype, opening_balance, opening_side, is_system)
+                           VALUES ($1, $2, $3, 'expense', $4, $5, 'dr', FALSE)
+                           ON CONFLICT (firm_id, code) DO NOTHING"#,
+                    )
+                    .bind(self.firm_id)
+                    .bind(&acc_code)
+                    .bind(name)
+                    .bind(subtype)
+                    .bind(r.rate_or_opening.abs().round_dp(2))
+                    .execute(&mut *tx)
+                    .await?;
+
+                    let existing_party: Option<Uuid> = sqlx::query_scalar(
+                        "SELECT id FROM parties WHERE firm_id = $1 AND lower(name) = lower($2) LIMIT 1",
+                    )
+                    .bind(self.firm_id)
+                    .bind(name)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    if existing_party.is_none() {
+                        sqlx::query(
+                            r#"INSERT INTO parties (
+                                   id, firm_id, code, name, party_type, opening_balance, opening_side, notes
+                               ) VALUES ($1, $2, $3, $4, 'expenses', $5, 'dr', $6)"#,
+                        )
+                        .bind(Uuid::new_v4())
+                        .bind(self.firm_id)
+                        .bind(code)
+                        .bind(name)
+                        .bind(r.rate_or_opening.abs().round_dp(2))
+                        .bind(notes)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                    summary.expenses += 1;
+                }
+                BulkImportKind::Narration => {
+                    sqlx::query(
+                        r#"INSERT INTO narration_presets (id, firm_id, kind, text)
+                           VALUES ($1, $2, 'all', $3)
+                           ON CONFLICT (firm_id, text) DO NOTHING"#,
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(self.firm_id)
+                    .bind(name)
+                    .execute(&mut *tx)
+                    .await?;
+                    summary.narrations += 1;
+                }
+            }
+        }
+
+        self.sync_control_account_openings(&mut tx).await?;
+
+        sqlx::query(
+            r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
+               VALUES ($1, 'masters', NULL, 'bulk_import', $2, $3, $4)"#,
+        )
+        .bind(self.firm_id)
+        .bind(actor)
+        .bind(workstation)
+        .bind(serde_json::json!({
+            "fruits": summary.fruits,
+            "parties": summary.parties,
+            "expenses": summary.expenses,
+            "narrations": summary.narrations,
+        }))
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(summary)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BulkImportSummary {
+    pub fruits: usize,
+    pub parties: usize,
+    pub expenses: usize,
+    pub narrations: usize,
 }

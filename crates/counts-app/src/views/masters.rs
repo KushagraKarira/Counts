@@ -34,6 +34,8 @@ pub enum MastersAction {
         commodity_id: Uuid,
         active: bool,
     },
+    BulkImportCsv,
+    SaveCsvTemplate,
 }
 
 pub struct MastersState {
@@ -205,6 +207,20 @@ pub fn show(
                     MastersTab::Parties => state.open_new_party(),
                     MastersTab::Fruits => state.open_new_fruit(),
                 }
+            }
+            if ui
+                .button("Bulk Import CSV…")
+                .on_hover_text("Import fruits, customers, suppliers, transporters, direct/indirect expenses, and narrations from a CSV file")
+                .clicked()
+            {
+                action = MastersAction::BulkImportCsv;
+            }
+            if ui
+                .button("CSV Template")
+                .on_hover_text("Save blank/sample CSV template for bulk import")
+                .clicked()
+            {
+                action = MastersAction::SaveCsvTemplate;
             }
             if ui.button("Refresh").clicked() {
                 action = MastersAction::Refresh;

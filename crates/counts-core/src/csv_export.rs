@@ -498,6 +498,138 @@ pub fn export_fruit_stock_csv(rows: &[crate::FruitStockRow]) -> Vec<u8> {
     c.finish()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkImportKind {
+    Fruit,
+    Customer,
+    Supplier,
+    Transporter,
+    DirectExpense,
+    IndirectExpense,
+    Narration,
+}
+
+impl BulkImportKind {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_lowercase().as_str() {
+            "fruit" | "fruits" | "commodity" => Some(Self::Fruit),
+            "customer" | "customers" | "buyer" => Some(Self::Customer),
+            "supplier" | "suppliers" | "vendor" | "farmer" => Some(Self::Supplier),
+            "transporter" | "transporters" => Some(Self::Transporter),
+            "direct_expense" | "direct expense" | "direct" => Some(Self::DirectExpense),
+            "indirect_expense" | "indirect expense" | "indirect" | "expense" | "expenses" => {
+                Some(Self::IndirectExpense)
+            }
+            "narration" | "narrations" => Some(Self::Narration),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BulkImportRow {
+    pub kind: BulkImportKind,
+    pub code: Option<String>,
+    pub name: String,
+    pub unit_or_side: String,
+    pub rate_or_opening: rust_decimal::Decimal,
+    pub credit_limit: Option<rust_decimal::Decimal>,
+    pub phone: Option<String>,
+    pub city: Option<String>,
+    pub notes: Option<String>,
+}
+
+fn split_csv_line(line: &str) -> Vec<String> {
+    let mut cols = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    cur.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == ',' {
+            cols.push(cur.trim().to_string());
+            cur.clear();
+        } else {
+            cur.push(ch);
+        }
+    }
+    cols.push(cur.trim().to_string());
+    cols
+}
+
+pub fn parse_bulk_import_csv(csv_text: &str) -> Result<Vec<BulkImportRow>, String> {
+    let text = csv_text.strip_prefix('\u{feff}').unwrap_or(csv_text);
+    let mut out = Vec::new();
+    for (idx, raw_line) in text.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cols = split_csv_line(line);
+        let first = cols.first().map(|s| s.as_str()).unwrap_or("");
+        if idx == 0 && first.eq_ignore_ascii_case("kind") {
+            continue;
+        }
+        let Some(kind) = BulkImportKind::parse(first) else {
+            return Err(format!(
+                "Line {}: unknown kind '{}'. Expected fruit, customer, supplier, transporter, direct_expense, indirect_expense, or narration.",
+                idx + 1,
+                first
+            ));
+        };
+        let get = |i: usize| cols.get(i).map(|s| s.trim()).unwrap_or("");
+        let opt = |i: usize| {
+            let s = get(i);
+            if s.is_empty() { None } else { Some(s.to_string()) }
+        };
+        let name = get(2).to_string();
+        if name.is_empty() {
+            return Err(format!("Line {}: missing name/text in column 3.", idx + 1));
+        }
+        let rate_or_opening = if get(4).is_empty() {
+            rust_decimal::Decimal::ZERO
+        } else {
+            crate::money::parse_amount(get(4)).map_err(|e| {
+                format!("Line {}: invalid rate/opening '{}': {e}", idx + 1, get(4))
+            })?
+        };
+        let credit_limit = if get(5).is_empty() {
+            None
+        } else {
+            Some(crate::money::parse_amount(get(5)).map_err(|e| {
+                format!("Line {}: invalid credit limit '{}': {e}", idx + 1, get(5))
+            })?)
+        };
+        out.push(BulkImportRow {
+            kind,
+            code: opt(1),
+            name,
+            unit_or_side: get(3).to_string(),
+            rate_or_opening,
+            credit_limit,
+            phone: opt(6),
+            city: opt(7),
+            notes: opt(8),
+        });
+    }
+    if out.is_empty() {
+        return Err("CSV file has no data rows.".into());
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,5 +643,18 @@ mod tests {
         assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
         let text = std::str::from_utf8(&bytes[3..]).unwrap();
         assert_eq!(text, "Header,Notes\r\n\"JJ, \"\"Fruits\"\"\",\"Line1\nLine2\"\r\n");
+    }
+
+    #[test]
+    fn parses_repo_bulk_import_template() {
+        let tpl = include_str!("../../../templates/counts_bulk_import_template.csv");
+        let rows = parse_bulk_import_csv(tpl).unwrap();
+        assert!(rows.iter().any(|r| r.kind == BulkImportKind::Fruit));
+        assert!(rows.iter().any(|r| r.kind == BulkImportKind::Customer));
+        assert!(rows.iter().any(|r| r.kind == BulkImportKind::Supplier));
+        assert!(rows.iter().any(|r| r.kind == BulkImportKind::Transporter));
+        assert!(rows.iter().any(|r| r.kind == BulkImportKind::DirectExpense));
+        assert!(rows.iter().any(|r| r.kind == BulkImportKind::IndirectExpense));
+        assert!(rows.iter().any(|r| r.kind == BulkImportKind::Narration));
     }
 }

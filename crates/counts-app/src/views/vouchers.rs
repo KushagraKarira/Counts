@@ -258,6 +258,7 @@ pub fn show(
     parties: &[Party],
     vouchers: &[Voucher],
     open_bills: &[OpenBillRow],
+    narration_presets: &[String],
     state: &mut VoucherSectionState,
     operator_name: &str,
     workstation: &str,
@@ -734,11 +735,28 @@ pub fn show(
                 ui.horizontal_wrapped(|ui| {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Narration").size(11.5).color(p.text_muted));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut state.narration)
-                                .desired_width(290.0)
-                                .hint_text("e.g. Settlement against invoice / balance"),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut state.narration)
+                                    .desired_width(250.0)
+                                    .hint_text("e.g. Settlement against invoice / balance"),
+                            );
+                            if !narration_presets.is_empty() {
+                                egui::ComboBox::from_id_salt(format!(
+                                    "narr_preset_{}",
+                                    state.section as u8
+                                ))
+                                .selected_text("Preset")
+                                .width(72.0)
+                                .show_ui(ui, |ui| {
+                                    for np in narration_presets {
+                                        if ui.selectable_label(false, np).clicked() {
+                                            state.narration = np.clone();
+                                        }
+                                    }
+                                });
+                            }
+                        });
                     });
                     ui.add_space(6.0);
                     ui.vertical(|ui| {

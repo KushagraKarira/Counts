@@ -284,6 +284,7 @@ impl CountsApp {
         self.refresh_ageing();
         self.refresh_crates();
         self.refresh_financial_years();
+        self.refresh_narration_presets();
         if self.can_view_mis() {
             self.refresh_mis();
         }

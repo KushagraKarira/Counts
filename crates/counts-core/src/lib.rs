@@ -27,9 +27,10 @@ pub use credit_notes::{
     CreditNote, CreditNoteStatus, CreditNoteType, NewCreditNoteRequest, build_credit_note_entries,
 };
 pub use csv_export::{
-    CsvBuilder, export_ageing_csv, export_crate_balances_csv, export_credit_notes_csv,
-    export_day_summary_csv, export_dispatches_csv, export_fruit_stock_csv, export_mis_batches_csv,
-    export_party_statement_csv, export_trades_csv, export_trial_balance_csv, export_vouchers_csv,
+    BulkImportKind, BulkImportRow, CsvBuilder, export_ageing_csv, export_crate_balances_csv,
+    export_credit_notes_csv, export_day_summary_csv, export_dispatches_csv, export_fruit_stock_csv,
+    export_mis_batches_csv, export_party_statement_csv, export_trades_csv,
+    export_trial_balance_csv, export_vouchers_csv, parse_bulk_import_csv,
 };
 pub use dispatch::{
     Dispatch, DispatchStatus, DispatchSummary, NewDispatchRequest, build_dispatch_entries,

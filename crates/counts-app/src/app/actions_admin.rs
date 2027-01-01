@@ -651,6 +651,15 @@ impl CountsApp {
         }
     }
 
+    pub(super) fn refresh_narration_presets(&mut self) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        if let Ok(list) = backend.list_narration_presets() {
+            self.narration_presets = list;
+        }
+    }
+
     pub(super) fn handle_masters_action(&mut self, action: MastersAction) {
         let actor = self.current_actor();
         let ws = self.config.workstation_label.clone();
@@ -721,6 +730,57 @@ impl CountsApp {
                             self.notify(msg, false);
                         }
                         Err(e) => self.notify(format!("Update failed: {e}"), true),
+                    }
+                }
+            }
+            MastersAction::SaveCsvTemplate => {
+                let tpl = include_str!("../../../../templates/counts_bulk_import_template.csv");
+                self.save_bytes_dialog(
+                    "counts_bulk_import_template.csv",
+                    tpl.as_bytes(),
+                    "CSV Spreadsheet",
+                    "csv",
+                );
+            }
+            MastersAction::BulkImportCsv => {
+                if !self.require_masters() {
+                    return;
+                }
+                let Some(path) = rfd::FileDialog::new()
+                    .add_filter("CSV File", &["csv"])
+                    .pick_file()
+                else {
+                    return;
+                };
+                let text = match fs::read_to_string(&path) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.notify(format!("Could not read CSV: {e}"), true);
+                        return;
+                    }
+                };
+                let rows = match counts_core::parse_bulk_import_csv(&text) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        self.notify(format!("CSV error: {e}"), true);
+                        return;
+                    }
+                };
+                if let Some(ref mut backend) = self.backend {
+                    match backend.import_bulk_csv(&rows, &actor, Some(&ws)) {
+                        Ok(sum) => {
+                            self.refresh_snapshot();
+                            self.refresh_masters();
+                            self.refresh_narration_presets();
+                            self.notify(
+                                format!(
+                                    "Imported {} fruit(s), {} part(y/ies), {} expense(s), {} narration(s).",
+                                    sum.fruits, sum.parties, sum.expenses, sum.narrations
+                                ),
+                                false,
+                            );
+                        }
+                        Err(e) => self.notify(format!("Bulk import failed: {e}"), true),
                     }
                 }
             }

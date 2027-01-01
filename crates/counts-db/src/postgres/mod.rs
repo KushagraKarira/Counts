@@ -39,6 +39,7 @@ mod trades;
 mod vouchers;
 
 pub use backup::{BackupSummaryInfo, inspect_backup_bytes};
+pub use masters::BulkImportSummary;
 pub use vouchers::summarize_daybook;
 
 #[derive(Clone)]

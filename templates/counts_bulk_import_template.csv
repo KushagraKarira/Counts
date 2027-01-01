@@ -1,0 +1,19 @@
+kind,code,name,unit_or_side,rate_or_opening,credit_limit,phone,city,notes
+fruit,AM,Alphonso Mango,kg,140.00,,,,Seasonal mango
+fruit,NG,Nashik Grapes,kg,65.00,,,,Green/Black grapes
+fruit,SA,Shimla Apple,box,1100.00,,,,20kg carton
+fruit,BN,Banana,crate,320.00,,,,Ripe crate
+customer,FM,Fresh Mart,Dr,15000.00,50000.00,9876543210,Delhi,Regular retail buyer
+customer,RK,R.K. Fruit Corner,Dr,0.00,30000.00,9811100022,Noida,Cash + 7-day credit
+supplier,NP,Nashik Produce Co.,Cr,25000.00,,9822200011,Nashik,Grape & onion supplier
+supplier,KF,Kashmir Orchards,Cr,0.00,,9419000011,Srinagar,Apple grower
+transporter,ST,Sharma Transport,Cr,0.00,,9811122233,Azadpur,Daily mandi tempo
+direct_expense,5101,Loading & Hamali,Dr,0.00,,,,Direct mandi labour expense
+direct_expense,5102,Mandi Cess & Weighing,Dr,0.00,,,,Direct market fee
+indirect_expense,5201,Shop Rent,Dr,0.00,,,,Monthly shop rent
+indirect_expense,5202,Electricity & Cold Room,Dr,0.00,,,,Monthly utility bill
+indirect_expense,5203,Staff Tea & Office,Dr,0.00,,,,Daily office expense
+narration,,Cash auction settlement,,,,,,Receipt narration preset
+narration,,Part payment against bill,,,,,,Receipt/Payment preset
+narration,,Advance paid to farmer,,,,,,Payment narration preset
+narration,,Freight & unloading charges,,,,,,Expense narration preset
