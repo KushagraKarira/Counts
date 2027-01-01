@@ -3,7 +3,7 @@ use crate::theme::{
     Palette, apply_theme, brand_header, install_fonts, os_theme_label, sidebar_nav_button,
 };
 use crate::updater::{
-    AUTHOR_URL, CURRENT_VERSION, UpdateEvent, Updater, UpdaterState, open_url,
+    AUTHOR_URL, UpdateEvent, Updater, UpdaterState, open_url,
     restart_application,
 };
 use crate::views;
