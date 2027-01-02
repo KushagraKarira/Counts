@@ -492,6 +492,10 @@ pub fn show(
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
             let avail_h = ui.available_height().max(220.0);
+            egui::ScrollArea::horizontal()
+                .id_salt("dispatch_hscroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
             TableBuilder::new(ui)
                 .striped(true)
                 .resizable(true)
@@ -670,6 +674,7 @@ pub fn show(
                             });
                         });
                     }
+                });
                 });
         });
 

@@ -71,7 +71,8 @@ jobs:
           # 1. Resolve release tag (default: today's IST date vYYYY.MM.DD)
           TODAY_TAG="v$(TZ=Asia/Kolkata date +%Y.%m.%d)"
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "${INPUT_VERSION}" ]; then
-            TAG="${INPUT_VERSION}"
+            TAG="${INPUT_VERSION#Counts }"
+            TAG="${TAG// /}"
           else
             TAG="${TODAY_TAG}"
           fi

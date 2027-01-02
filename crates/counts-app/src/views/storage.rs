@@ -333,6 +333,10 @@ pub fn show(
         })
         .collect();
 
+    egui::ScrollArea::horizontal()
+        .id_salt("storage_lots_hscroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
     TableBuilder::new(ui)
         .striped(true)
         .resizable(true)
@@ -430,6 +434,7 @@ pub fn show(
                     });
                 });
             });
+        });
         });
 
     // Outward Dispatch Modal
