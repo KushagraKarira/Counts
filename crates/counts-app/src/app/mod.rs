@@ -640,7 +640,19 @@ pub(super) fn print_pdf_file(path: &std::path::Path) -> Result<String, String> {
         }
         Err("Could not print or open PDF.".into())
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(status) = Command::new("lp").arg(path).status()
+            && status.success()
+        {
+            return Ok("Sent to default printer.".into());
+        }
+        if Command::new("open").arg(path).spawn().is_ok() {
+            return Ok("No default printer configured — opened PDF (press Cmd+P to print).".into());
+        }
+        Err("Could not print or open PDF.".into())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         Err(format!(
             "Prepared PDF at {} — please print from your viewer.",

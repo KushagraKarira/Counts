@@ -172,9 +172,18 @@ jobs:
           - os: ubuntu-24.04
             target_label: linux-x86_64
             archive_ext: tar.gz
+          - os: ubuntu-24.04-arm
+            target_label: linux-arm64
+            archive_ext: tar.gz
           - os: windows-latest
             target_label: windows-x86_64
             archive_ext: zip
+          - os: macos-latest
+            target_label: macos-arm64
+            archive_ext: tar.gz
+          - os: macos-15-intel
+            target_label: macos-x86_64
+            archive_ext: tar.gz
 
     steps:
       - name: Checkout repository
@@ -274,6 +283,21 @@ jobs:
           Compress-Archive -Path "dist/$stage" -DestinationPath "dist/$stage.zip" -Force
           $hash = (Get-FileHash -Algorithm SHA256 "dist/$stage.zip").Hash.ToLower()
           "$hash  $stage.zip" | Out-File -Encoding ascii "dist/$stage.zip.sha256"
+
+      - name: Package macOS archive
+        if: runner.os == 'macOS'
+        env:
+          VERSION: ${{ needs.check.outputs.tag }}
+          TARGET: ${{ matrix.target_label }}
+        run: |
+          STAGE="counts-${VERSION}-${TARGET}"
+          mkdir -p "dist/${STAGE}"
+          cp target/release/counts "dist/${STAGE}/counts"
+          strip -x "dist/${STAGE}/counts" || true
+          cp README.md LICENSE "dist/${STAGE}/"
+          cp -r migrations INSTALL templates "dist/${STAGE}/"
+          tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+          (cd dist && shasum -a 256 "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256")
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7

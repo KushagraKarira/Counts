@@ -1,7 +1,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -17,7 +17,7 @@ pub enum ThermalTransport {
 pub fn discover_thermal_printers() -> Vec<String> {
     let mut found = Vec::new();
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         if let Ok(out) = Command::new("lpstat").arg("-e").output()
             && out.status.success()
@@ -163,7 +163,7 @@ pub fn send_escpos_raw(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn send_via_system_queue(queue: &str, payload: &[u8]) -> Result<String, String> {
     let tmp_path = std::env::temp_dir().join(format!(
         "counts-thermal-{}.bin",

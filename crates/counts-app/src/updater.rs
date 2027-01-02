@@ -193,13 +193,28 @@ fn platform_asset_suffix() -> Option<&'static str> {
     {
         Some("linux-x86_64.tar.gz")
     }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        Some("linux-arm64.tar.gz")
+    }
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
         Some("windows-x86_64.zip")
     }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        Some("macos-arm64.tar.gz")
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        Some("macos-x86_64.tar.gz")
+    }
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "windows", target_arch = "x86_64")
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64")
     )))]
     {
         None
