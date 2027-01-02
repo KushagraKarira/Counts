@@ -366,9 +366,9 @@ fn send_via_system_queue(queue: &str, payload: &[u8]) -> Result<String, String> 
     Ok(format!("Sent raw thermal slip to {printer_name}."))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 fn send_via_system_queue(_queue: &str, _payload: &[u8]) -> Result<String, String> {
-    Err("Direct OS queue printing is supported on Windows and Linux.".into())
+    Err("Direct OS queue printing is supported on Windows, Linux, and macOS.".into())
 }
 
 #[cfg(test)]
