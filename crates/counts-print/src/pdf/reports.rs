@@ -301,6 +301,8 @@ pub fn render_day_summary_pdf(
 pub enum FinancialPdfKind {
     ProfitAndLoss,
     BalanceSheet,
+    ScheduleIii,
+    CashFlow,
     TrialBalance,
     ExpenseBreakdown,
 }
@@ -476,6 +478,22 @@ pub fn render_financial_report_pdf(
             "BALANCE SHEET",
             format!("As of {}", bundle.balance_sheet.as_of_date.format("%d-%m-%Y")),
         ),
+        FinancialPdfKind::ScheduleIii => (
+            "SCHEDULE III STATEMENTS",
+            format!(
+                "Period: {} to {}",
+                bundle.from_date.format("%d-%m-%Y"),
+                bundle.to_date.format("%d-%m-%Y")
+            ),
+        ),
+        FinancialPdfKind::CashFlow => (
+            "CASH FLOW STATEMENT (AS-3)",
+            format!(
+                "Period: {} to {}",
+                bundle.from_date.format("%d-%m-%Y"),
+                bundle.to_date.format("%d-%m-%Y")
+            ),
+        ),
         FinancialPdfKind::TrialBalance => (
             "TRIAL BALANCE",
             format!(
@@ -609,6 +627,163 @@ pub fn render_financial_report_pdf(
                     bold: true,
                 });
             }
+        }
+        FinancialPdfKind::ScheduleIii => {
+            let s3 = &bundle.schedule_iii;
+            rows.push(Row::Section("PART I - BALANCE SHEET: EQUITY & LIABILITIES"));
+            for g in &s3.equity_and_liabilities {
+                rows.push(Row::Pair {
+                    label: format!("{}  {}", g.code, g.heading),
+                    amount: format!("Rs. {}", format_inr_plain(g.total)),
+                    bold: true,
+                });
+                for l in &g.lines {
+                    rows.push(Row::Pair {
+                        label: format!("    {} - {}", l.code, l.name),
+                        amount: format!("Rs. {}", format_inr_plain(l.amount)),
+                        bold: false,
+                    });
+                }
+            }
+            rows.push(Row::Pair {
+                label: "Total Equity & Liabilities".into(),
+                amount: format!("Rs. {}", format_inr_plain(s3.total_equity_and_liabilities)),
+                bold: true,
+            });
+            rows.push(Row::Spacer);
+
+            rows.push(Row::Section("PART I - BALANCE SHEET: ASSETS"));
+            for g in &s3.assets {
+                rows.push(Row::Pair {
+                    label: format!("{}  {}", g.code, g.heading),
+                    amount: format!("Rs. {}", format_inr_plain(g.total)),
+                    bold: true,
+                });
+                for l in &g.lines {
+                    rows.push(Row::Pair {
+                        label: format!("    {} - {}", l.code, l.name),
+                        amount: format!("Rs. {}", format_inr_plain(l.amount)),
+                        bold: false,
+                    });
+                }
+            }
+            rows.push(Row::Pair {
+                label: "Total Assets".into(),
+                amount: format!("Rs. {}", format_inr_plain(s3.total_assets)),
+                bold: true,
+            });
+            rows.push(Row::Spacer);
+
+            rows.push(Row::Section("PART II - STATEMENT OF PROFIT & LOSS"));
+            for g in &s3.revenue {
+                rows.push(Row::Pair {
+                    label: format!("{}  {}", g.code, g.heading),
+                    amount: format!("Rs. {}", format_inr_plain(g.total)),
+                    bold: true,
+                });
+            }
+            rows.push(Row::Pair {
+                label: "Total Revenue".into(),
+                amount: format!("Rs. {}", format_inr_plain(s3.total_revenue)),
+                bold: true,
+            });
+            for g in &s3.expenses {
+                rows.push(Row::Pair {
+                    label: format!("{}  {}", g.code, g.heading),
+                    amount: format!("Rs. {}", format_inr_plain(g.total)),
+                    bold: true,
+                });
+            }
+            rows.push(Row::Pair {
+                label: "Total Expenses".into(),
+                amount: format!("Rs. {}", format_inr_plain(s3.total_expenses)),
+                bold: true,
+            });
+            rows.push(Row::Pair {
+                label: "Profit before Tax".into(),
+                amount: format!("Rs. {}", format_inr_plain(s3.profit_before_tax)),
+                bold: true,
+            });
+        }
+        FinancialPdfKind::CashFlow => {
+            let cf = &bundle.cash_flow;
+            rows.push(Row::Section("A. CASH FLOW FROM OPERATING ACTIVITIES"));
+            for l in &cf.operating_lines {
+                rows.push(Row::Pair {
+                    label: l.label.clone(),
+                    amount: format!("Rs. {}", format_inr_plain(l.amount)),
+                    bold: false,
+                });
+            }
+            rows.push(Row::Pair {
+                label: "Net Cash from Operating Activities (A)".into(),
+                amount: format!("Rs. {}", format_inr_plain(cf.net_operating)),
+                bold: true,
+            });
+            rows.push(Row::Spacer);
+
+            rows.push(Row::Section("B. CASH FLOW FROM INVESTING ACTIVITIES"));
+            if cf.investing_lines.is_empty() {
+                rows.push(Row::Pair {
+                    label: "No investing cash flows".into(),
+                    amount: "Rs. 0.00".into(),
+                    bold: false,
+                });
+            } else {
+                for l in &cf.investing_lines {
+                    rows.push(Row::Pair {
+                        label: l.label.clone(),
+                        amount: format!("Rs. {}", format_inr_plain(l.amount)),
+                        bold: false,
+                    });
+                }
+            }
+            rows.push(Row::Pair {
+                label: "Net Cash from Investing Activities (B)".into(),
+                amount: format!("Rs. {}", format_inr_plain(cf.net_investing)),
+                bold: true,
+            });
+            rows.push(Row::Spacer);
+
+            rows.push(Row::Section("C. CASH FLOW FROM FINANCING ACTIVITIES"));
+            if cf.financing_lines.is_empty() {
+                rows.push(Row::Pair {
+                    label: "No financing cash flows".into(),
+                    amount: "Rs. 0.00".into(),
+                    bold: false,
+                });
+            } else {
+                for l in &cf.financing_lines {
+                    rows.push(Row::Pair {
+                        label: l.label.clone(),
+                        amount: format!("Rs. {}", format_inr_plain(l.amount)),
+                        bold: false,
+                    });
+                }
+            }
+            rows.push(Row::Pair {
+                label: "Net Cash from Financing Activities (C)".into(),
+                amount: format!("Rs. {}", format_inr_plain(cf.net_financing)),
+                bold: true,
+            });
+            rows.push(Row::Spacer);
+
+            rows.push(Row::Section("CASH & CASH EQUIVALENTS RECONCILIATION"));
+            rows.push(Row::Pair {
+                label: "Net Increase / (Decrease) in Cash (A + B + C)".into(),
+                amount: format!("Rs. {}", format_inr_plain(cf.net_change_in_cash)),
+                bold: true,
+            });
+            rows.push(Row::Pair {
+                label: "Opening Cash & Bank".into(),
+                amount: format!("Rs. {}", format_inr_plain(cf.opening_cash)),
+                bold: false,
+            });
+            rows.push(Row::Pair {
+                label: "Closing Cash & Bank".into(),
+                amount: format!("Rs. {}", format_inr_plain(cf.closing_cash)),
+                bold: true,
+            });
         }
         FinancialPdfKind::TrialBalance => {
             rows.push(Row::TbHeader);

@@ -107,6 +107,52 @@ pub struct ExpenseBreakdownReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduleGroup {
+    pub code: String,
+    pub heading: String,
+    pub total: Decimal,
+    pub lines: Vec<StatementLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduleIiiReport {
+    pub from_date: NaiveDate,
+    pub to_date: NaiveDate,
+    pub equity_and_liabilities: Vec<ScheduleGroup>,
+    pub total_equity_and_liabilities: Decimal,
+    pub assets: Vec<ScheduleGroup>,
+    pub total_assets: Decimal,
+    pub balance_difference: Decimal,
+    pub revenue: Vec<ScheduleGroup>,
+    pub total_revenue: Decimal,
+    pub expenses: Vec<ScheduleGroup>,
+    pub total_expenses: Decimal,
+    pub profit_before_tax: Decimal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CashFlowLine {
+    pub label: String,
+    pub amount: Decimal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CashFlowStatement {
+    pub from_date: NaiveDate,
+    pub to_date: NaiveDate,
+    pub operating_lines: Vec<CashFlowLine>,
+    pub net_operating: Decimal,
+    pub investing_lines: Vec<CashFlowLine>,
+    pub net_investing: Decimal,
+    pub financing_lines: Vec<CashFlowLine>,
+    pub net_financing: Decimal,
+    pub net_change_in_cash: Decimal,
+    pub opening_cash: Decimal,
+    pub closing_cash: Decimal,
+    pub reconciliation_diff: Decimal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FinancialReportsBundle {
     pub from_date: NaiveDate,
     pub to_date: NaiveDate,
@@ -114,6 +160,8 @@ pub struct FinancialReportsBundle {
     pub profit_and_loss: ProfitAndLossReport,
     pub balance_sheet: BalanceSheetReport,
     pub expense_breakdown: ExpenseBreakdownReport,
+    pub schedule_iii: ScheduleIiiReport,
+    pub cash_flow: CashFlowStatement,
 }
 
 fn split_dr_cr(signed_dr: Decimal) -> (Decimal, Decimal) {
@@ -414,6 +462,43 @@ pub fn build_financial_reports(
         .collect();
     by_party.sort_by_key(|a| std::cmp::Reverse(a.amount));
 
+    let pnl_report = ProfitAndLossReport {
+        from_date,
+        to_date,
+        income_lines,
+        total_income: total_income.round_dp(2),
+        direct_purchase_lines,
+        total_direct_purchases: total_direct_purchases.round_dp(2),
+        operating_expense_lines,
+        total_operating_expenses: total_operating_expenses.round_dp(2),
+        total_expenses,
+        gross_profit,
+        net_profit,
+    };
+    let bs_report = BalanceSheetReport {
+        as_of_date: to_date,
+        assets,
+        total_assets: total_assets.round_dp(2),
+        liabilities,
+        total_liabilities: total_liabilities.round_dp(2),
+        equity,
+        total_equity: total_equity.round_dp(2),
+        retained_earnings,
+        total_liabilities_and_equity,
+        difference,
+        party_opening_diff,
+    };
+
+    let schedule_iii = build_schedule_iii(from_date, to_date, &pnl_report, &bs_report);
+    let cash_flow = build_cash_flow(
+        from_date,
+        to_date,
+        net_profit,
+        accounts,
+        &opening_signed,
+        &closing_signed,
+    );
+
     FinancialReportsBundle {
         from_date,
         to_date,
@@ -429,32 +514,8 @@ pub fn build_financial_reports(
             total_closing_cr: tot_cl_cr.round_dp(2),
             is_balanced: tot_cl_dr.round_dp(2) == tot_cl_cr.round_dp(2),
         },
-        profit_and_loss: ProfitAndLossReport {
-            from_date,
-            to_date,
-            income_lines,
-            total_income: total_income.round_dp(2),
-            direct_purchase_lines,
-            total_direct_purchases: total_direct_purchases.round_dp(2),
-            operating_expense_lines,
-            total_operating_expenses: total_operating_expenses.round_dp(2),
-            total_expenses,
-            gross_profit,
-            net_profit,
-        },
-        balance_sheet: BalanceSheetReport {
-            as_of_date: to_date,
-            assets,
-            total_assets: total_assets.round_dp(2),
-            liabilities,
-            total_liabilities: total_liabilities.round_dp(2),
-            equity,
-            total_equity: total_equity.round_dp(2),
-            retained_earnings,
-            total_liabilities_and_equity,
-            difference,
-            party_opening_diff,
-        },
+        profit_and_loss: pnl_report,
+        balance_sheet: bs_report,
         expense_breakdown: ExpenseBreakdownReport {
             from_date,
             to_date,
@@ -463,6 +524,335 @@ pub fn build_financial_reports(
             by_account,
             by_party,
         },
+        schedule_iii,
+        cash_flow,
+    }
+}
+
+fn is_fixed_asset(acc: &Account) -> bool {
+    acc.account_type == AccountType::Asset
+        && (acc.code.starts_with("15")
+            || acc.code.starts_with("16")
+            || acc.code.starts_with("17")
+            || acc.code.starts_with("18")
+            || acc.code.starts_with("19"))
+}
+
+fn group_lines(code: &str, heading: &str, lines: Vec<StatementLine>) -> ScheduleGroup {
+    let total: Decimal = lines.iter().map(|l| l.amount).sum::<Decimal>().round_dp(2);
+    ScheduleGroup {
+        code: code.to_string(),
+        heading: heading.to_string(),
+        total,
+        lines,
+    }
+}
+
+fn build_schedule_iii(
+    from_date: NaiveDate,
+    to_date: NaiveDate,
+    pnl: &ProfitAndLossReport,
+    bs: &BalanceSheetReport,
+) -> ScheduleIiiReport {
+    // I. Equity & Liabilities
+    let share_cap_lines = bs.equity.clone();
+    let mut reserves_lines = Vec::new();
+    if bs.retained_earnings != Decimal::ZERO {
+        reserves_lines.push(StatementLine {
+            code: "RES".into(),
+            name: "Retained Earnings (Surplus / Deficit)".into(),
+            subtype: AccountSubtype::General,
+            amount: bs.retained_earnings,
+        });
+    }
+    let trade_payables: Vec<StatementLine> = bs
+        .liabilities
+        .iter()
+        .filter(|l| l.subtype == AccountSubtype::Payable)
+        .cloned()
+        .collect();
+    let other_curr_liab: Vec<StatementLine> = bs
+        .liabilities
+        .iter()
+        .filter(|l| l.subtype != AccountSubtype::Payable)
+        .cloned()
+        .collect();
+
+    let equity_and_liabilities = vec![
+        group_lines("I.1(a)", "Share / Owner's Capital", share_cap_lines),
+        group_lines("I.1(b)", "Reserves and Surplus", reserves_lines),
+        group_lines("I.2(a)", "Trade Payables", trade_payables),
+        group_lines("I.2(b)", "Other Current Liabilities", other_curr_liab),
+    ];
+    let total_equity_and_liabilities: Decimal = equity_and_liabilities
+        .iter()
+        .map(|g| g.total)
+        .sum::<Decimal>()
+        .round_dp(2);
+
+    // II. Assets
+    let mut non_current_assets = Vec::new();
+    let mut trade_receivables = Vec::new();
+    let mut cash_equivalents = Vec::new();
+    let mut short_term_advances = Vec::new();
+    let mut other_curr_assets = Vec::new();
+
+    for l in &bs.assets {
+        if l.code.starts_with("15")
+            || l.code.starts_with("16")
+            || l.code.starts_with("17")
+            || l.code.starts_with("18")
+            || l.code.starts_with("19")
+        {
+            non_current_assets.push(l.clone());
+        } else {
+            match l.subtype {
+                AccountSubtype::Receivable => trade_receivables.push(l.clone()),
+                AccountSubtype::Cash | AccountSubtype::Bank | AccountSubtype::Upi => {
+                    cash_equivalents.push(l.clone());
+                }
+                AccountSubtype::AdvanceUdhaar => short_term_advances.push(l.clone()),
+                _ => other_curr_assets.push(l.clone()),
+            }
+        }
+    }
+
+    let mut assets = Vec::new();
+    if !non_current_assets.is_empty() {
+        assets.push(group_lines(
+            "II.1(a)",
+            "Property, Plant & Equipment",
+            non_current_assets,
+        ));
+    }
+    assets.push(group_lines("II.2(a)", "Trade Receivables", trade_receivables));
+    assets.push(group_lines(
+        "II.2(b)",
+        "Cash and Cash Equivalents",
+        cash_equivalents,
+    ));
+    assets.push(group_lines(
+        "II.2(c)",
+        "Short-Term Loans and Advances",
+        short_term_advances,
+    ));
+    if !other_curr_assets.is_empty() {
+        assets.push(group_lines(
+            "II.2(d)",
+            "Other Current Assets",
+            other_curr_assets,
+        ));
+    }
+    let total_assets: Decimal = assets.iter().map(|g| g.total).sum::<Decimal>().round_dp(2);
+
+    // III. Revenue & IV. Expenses (Schedule III Part II)
+    let rev_ops: Vec<StatementLine> = pnl
+        .income_lines
+        .iter()
+        .filter(|l| matches!(l.subtype, AccountSubtype::TradingSales | AccountSubtype::CommissionIncome))
+        .cloned()
+        .collect();
+    let other_inc: Vec<StatementLine> = pnl
+        .income_lines
+        .iter()
+        .filter(|l| !matches!(l.subtype, AccountSubtype::TradingSales | AccountSubtype::CommissionIncome))
+        .cloned()
+        .collect();
+    let mut revenue = vec![group_lines("III.1", "Revenue from Operations", rev_ops)];
+    if !other_inc.is_empty() {
+        revenue.push(group_lines("III.2", "Other Income", other_inc));
+    }
+    let total_revenue: Decimal = revenue.iter().map(|g| g.total).sum::<Decimal>().round_dp(2);
+
+    let purchases = pnl.direct_purchase_lines.clone();
+    let labour: Vec<StatementLine> = pnl
+        .operating_expense_lines
+        .iter()
+        .filter(|l| l.subtype == AccountSubtype::HamaliExpense)
+        .cloned()
+        .collect();
+    let freight: Vec<StatementLine> = pnl
+        .operating_expense_lines
+        .iter()
+        .filter(|l| l.subtype == AccountSubtype::Freight)
+        .cloned()
+        .collect();
+    let other_exp: Vec<StatementLine> = pnl
+        .operating_expense_lines
+        .iter()
+        .filter(|l| !matches!(l.subtype, AccountSubtype::HamaliExpense | AccountSubtype::Freight))
+        .cloned()
+        .collect();
+
+    let mut expenses = vec![group_lines("IV.1", "Purchases of Stock-in-Trade", purchases)];
+    if !labour.is_empty() {
+        expenses.push(group_lines("IV.2", "Direct Labour / Hamali", labour));
+    }
+    if !freight.is_empty() {
+        expenses.push(group_lines("IV.3", "Freight & Transport", freight));
+    }
+    expenses.push(group_lines("IV.4", "Other Expenses", other_exp));
+    let total_expenses: Decimal = expenses.iter().map(|g| g.total).sum::<Decimal>().round_dp(2);
+
+    ScheduleIiiReport {
+        from_date,
+        to_date,
+        equity_and_liabilities,
+        total_equity_and_liabilities,
+        assets,
+        total_assets,
+        balance_difference: (total_assets - total_equity_and_liabilities).round_dp(2),
+        revenue,
+        total_revenue,
+        expenses,
+        total_expenses,
+        profit_before_tax: (total_revenue - total_expenses).round_dp(2),
+    }
+}
+
+fn build_cash_flow(
+    from_date: NaiveDate,
+    to_date: NaiveDate,
+    net_profit: Decimal,
+    accounts: &[Account],
+    opening_signed: &HashMap<Uuid, Decimal>,
+    closing_signed: &HashMap<Uuid, Decimal>,
+) -> CashFlowStatement {
+    let mut opening_cash = Decimal::ZERO;
+    let mut closing_cash = Decimal::ZERO;
+
+    let mut d_receivables = Decimal::ZERO;
+    let mut d_advances = Decimal::ZERO;
+    let mut d_other_ca = Decimal::ZERO;
+    let mut d_fixed_assets = Decimal::ZERO;
+
+    let mut d_payables = Decimal::ZERO;
+    let mut d_other_cl = Decimal::ZERO;
+    let mut d_equity = Decimal::ZERO;
+
+    for acc in accounts {
+        let op = opening_signed.get(&acc.id).copied().unwrap_or(Decimal::ZERO);
+        let cl = closing_signed.get(&acc.id).copied().unwrap_or(Decimal::ZERO);
+        let delta_dr = cl - op;
+
+        match acc.account_type {
+            AccountType::Asset => {
+                if matches!(
+                    acc.subtype,
+                    AccountSubtype::Cash | AccountSubtype::Bank | AccountSubtype::Upi
+                ) {
+                    opening_cash += op;
+                    closing_cash += cl;
+                } else if is_fixed_asset(acc) {
+                    d_fixed_assets -= delta_dr;
+                } else if acc.subtype == AccountSubtype::Receivable {
+                    d_receivables -= delta_dr;
+                } else if acc.subtype == AccountSubtype::AdvanceUdhaar {
+                    d_advances -= delta_dr;
+                } else {
+                    d_other_ca -= delta_dr;
+                }
+            }
+            AccountType::Liability => {
+                // Normal Cr balance: increase in liability is positive cash inflow (-delta_dr)
+                let delta_cr = -delta_dr;
+                if acc.subtype == AccountSubtype::Payable {
+                    d_payables += delta_cr;
+                } else {
+                    d_other_cl += delta_cr;
+                }
+            }
+            AccountType::Equity => {
+                d_equity += -delta_dr;
+            }
+            AccountType::Income | AccountType::Expense => {}
+        }
+    }
+
+    let mut operating_lines = vec![CashFlowLine {
+        label: "Net Profit before Tax".into(),
+        amount: net_profit.round_dp(2),
+    }];
+    if d_receivables != Decimal::ZERO {
+        operating_lines.push(CashFlowLine {
+            label: "(Increase) / Decrease in Trade Receivables".into(),
+            amount: d_receivables.round_dp(2),
+        });
+    }
+    if d_advances != Decimal::ZERO {
+        operating_lines.push(CashFlowLine {
+            label: "(Increase) / Decrease in Short-Term Advances".into(),
+            amount: d_advances.round_dp(2),
+        });
+    }
+    if d_other_ca != Decimal::ZERO {
+        operating_lines.push(CashFlowLine {
+            label: "(Increase) / Decrease in Other Current Assets".into(),
+            amount: d_other_ca.round_dp(2),
+        });
+    }
+    if d_payables != Decimal::ZERO {
+        operating_lines.push(CashFlowLine {
+            label: "Increase / (Decrease) in Trade Payables".into(),
+            amount: d_payables.round_dp(2),
+        });
+    }
+    if d_other_cl != Decimal::ZERO {
+        operating_lines.push(CashFlowLine {
+            label: "Increase / (Decrease) in Other Current Liabilities".into(),
+            amount: d_other_cl.round_dp(2),
+        });
+    }
+    let net_operating: Decimal = operating_lines
+        .iter()
+        .map(|l| l.amount)
+        .sum::<Decimal>()
+        .round_dp(2);
+
+    let mut investing_lines = Vec::new();
+    if d_fixed_assets != Decimal::ZERO {
+        investing_lines.push(CashFlowLine {
+            label: "(Purchase) / Sale of Property & Equipment".into(),
+            amount: d_fixed_assets.round_dp(2),
+        });
+    }
+    let net_investing: Decimal = investing_lines
+        .iter()
+        .map(|l| l.amount)
+        .sum::<Decimal>()
+        .round_dp(2);
+
+    let mut financing_lines = Vec::new();
+    if d_equity != Decimal::ZERO {
+        financing_lines.push(CashFlowLine {
+            label: "Capital Introduced / (Drawings)".into(),
+            amount: d_equity.round_dp(2),
+        });
+    }
+    let net_financing: Decimal = financing_lines
+        .iter()
+        .map(|l| l.amount)
+        .sum::<Decimal>()
+        .round_dp(2);
+
+    let net_change_in_cash = (net_operating + net_investing + net_financing).round_dp(2);
+    let opening_cash = opening_cash.round_dp(2);
+    let closing_cash = closing_cash.round_dp(2);
+    let reconciliation_diff = ((opening_cash + net_change_in_cash) - closing_cash).round_dp(2);
+
+    CashFlowStatement {
+        from_date,
+        to_date,
+        operating_lines,
+        net_operating,
+        investing_lines,
+        net_investing,
+        financing_lines,
+        net_financing,
+        net_change_in_cash,
+        opening_cash,
+        closing_cash,
+        reconciliation_diff,
     }
 }
 
@@ -553,6 +943,23 @@ mod tests {
         assert_eq!(bundle.expense_breakdown.by_party[0].category, "Fast Logistics");
         assert_eq!(bundle.expense_breakdown.by_party[0].share_pct, Decimal::from(100));
         assert_eq!(bundle.balance_sheet.party_opening_diff, Decimal::ZERO);
+
+        // Schedule III
+        assert_eq!(bundle.schedule_iii.total_assets, Decimal::from(13800));
+        assert_eq!(
+            bundle.schedule_iii.total_equity_and_liabilities,
+            Decimal::from(13800)
+        );
+        assert_eq!(bundle.schedule_iii.balance_difference, Decimal::ZERO);
+        assert_eq!(bundle.schedule_iii.total_revenue, Decimal::from(15000));
+        assert_eq!(bundle.schedule_iii.profit_before_tax, Decimal::from(3800));
+
+        // AS-3 Cash Flow: Net Profit (3,800) - AR (+15,000) + AP (+10,000) = -1,200 Cash
+        assert_eq!(bundle.cash_flow.net_operating, Decimal::from(-1200));
+        assert_eq!(bundle.cash_flow.net_investing, Decimal::ZERO);
+        assert_eq!(bundle.cash_flow.net_financing, Decimal::ZERO);
+        assert_eq!(bundle.cash_flow.closing_cash, Decimal::from(-1200));
+        assert_eq!(bundle.cash_flow.reconciliation_diff, Decimal::ZERO);
     }
 
     #[test]

@@ -518,3 +518,294 @@ fn fin_kpi(
             ui.label(semibold_text(value, 17.0, color));
         });
 }
+
+pub fn show_schedule_iii(ui: &mut egui::Ui, bundle: &FinancialReportsBundle, p: Palette) {
+    let s3 = &bundle.schedule_iii;
+
+    ui.columns(4, |cols| {
+        fin_kpi(&mut cols[0], "Total Assets", &format_inr(s3.total_assets), p.accent, p);
+        fin_kpi(
+            &mut cols[1],
+            "Equity & Liabilities",
+            &format_inr(s3.total_equity_and_liabilities),
+            p.text_primary,
+            p,
+        );
+        fin_kpi(&mut cols[2], "Total Revenue", &format_inr(s3.total_revenue), p.inflow, p);
+        fin_kpi(
+            &mut cols[3],
+            "Profit before Tax",
+            &format_inr(s3.profit_before_tax),
+            if s3.profit_before_tax >= Decimal::ZERO {
+                p.inflow
+            } else {
+                p.outflow
+            },
+            p,
+        );
+    });
+    ui.add_space(10.0);
+
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.columns(2, |cols| {
+                egui::Frame::new()
+                    .fill(p.bg_card)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(14))
+                    .show(&mut cols[0], |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(semibold_text(
+                            "Part I — Equity & Liabilities",
+                            15.0,
+                            p.text_primary,
+                        ));
+                        ui.add_space(8.0);
+                        for g in &s3.equity_and_liabilities {
+                            schedule_group_block(ui, g, p);
+                        }
+                        ui.separator();
+                        pair_total_row(
+                            ui,
+                            "Total Equity & Liabilities",
+                            s3.total_equity_and_liabilities,
+                            p.text_primary,
+                        );
+                    });
+
+                egui::Frame::new()
+                    .fill(p.bg_card)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(14))
+                    .show(&mut cols[1], |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(semibold_text("Part I — Assets", 15.0, p.text_primary));
+                        ui.add_space(8.0);
+                        for g in &s3.assets {
+                            schedule_group_block(ui, g, p);
+                        }
+                        ui.separator();
+                        pair_total_row(ui, "Total Assets", s3.total_assets, p.accent);
+                    });
+            });
+
+            ui.add_space(12.0);
+            egui::Frame::new()
+                .fill(p.bg_card)
+                .stroke(egui::Stroke::new(1.0, p.border))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(semibold_text(
+                        "Part II — Statement of Profit & Loss",
+                        15.0,
+                        p.text_primary,
+                    ));
+                    ui.add_space(8.0);
+                    for g in &s3.revenue {
+                        schedule_group_block(ui, g, p);
+                    }
+                    pair_total_row(ui, "Total Revenue", s3.total_revenue, p.inflow);
+                    ui.add_space(8.0);
+                    for g in &s3.expenses {
+                        schedule_group_block(ui, g, p);
+                    }
+                    pair_total_row(ui, "Total Expenses", s3.total_expenses, p.outflow);
+                    ui.separator();
+                    pair_total_row(
+                        ui,
+                        "Profit before Tax",
+                        s3.profit_before_tax,
+                        if s3.profit_before_tax >= Decimal::ZERO {
+                            p.inflow
+                        } else {
+                            p.outflow
+                        },
+                    );
+                });
+        });
+}
+
+fn schedule_group_block(
+    ui: &mut egui::Ui,
+    g: &counts_core::ScheduleGroup,
+    p: Palette,
+) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{}  {}", g.code, g.heading)).strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new(format_inr(g.total))
+                    .strong()
+                    .monospace()
+                    .color(p.text_primary),
+            );
+        });
+    });
+    for l in &g.lines {
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            ui.label(
+                RichText::new(format!("{} — {}", l.code, l.name))
+                    .size(12.0)
+                    .color(p.text_muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format_inr(l.amount))
+                        .size(12.0)
+                        .monospace()
+                        .color(p.text_muted),
+                );
+            });
+        });
+    }
+    ui.add_space(4.0);
+}
+
+pub fn show_cash_flow(ui: &mut egui::Ui, bundle: &FinancialReportsBundle, p: Palette) {
+    let cf = &bundle.cash_flow;
+
+    ui.columns(4, |cols| {
+        fin_kpi(
+            &mut cols[0],
+            "Operating (A)",
+            &format_inr(cf.net_operating),
+            if cf.net_operating >= Decimal::ZERO {
+                p.inflow
+            } else {
+                p.outflow
+            },
+            p,
+        );
+        fin_kpi(
+            &mut cols[1],
+            "Investing (B)",
+            &format_inr(cf.net_investing),
+            p.text_primary,
+            p,
+        );
+        fin_kpi(
+            &mut cols[2],
+            "Financing (C)",
+            &format_inr(cf.net_financing),
+            p.text_primary,
+            p,
+        );
+        fin_kpi(
+            &mut cols[3],
+            "Closing Cash & Bank",
+            &format_inr(cf.closing_cash),
+            p.accent,
+            p,
+        );
+    });
+    ui.add_space(10.0);
+
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Frame::new()
+                .fill(p.bg_card)
+                .stroke(egui::Stroke::new(1.0, p.border))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(semibold_text(
+                        "Cash Flow Statement (AS-3 Indirect Method)",
+                        15.0,
+                        p.text_primary,
+                    ));
+                    ui.add_space(10.0);
+
+                    cash_flow_section(
+                        ui,
+                        "A. Cash Flow from Operating Activities",
+                        &cf.operating_lines,
+                        "Net Cash from Operating Activities (A)",
+                        cf.net_operating,
+                        p,
+                    );
+                    ui.add_space(8.0);
+                    cash_flow_section(
+                        ui,
+                        "B. Cash Flow from Investing Activities",
+                        &cf.investing_lines,
+                        "Net Cash from Investing Activities (B)",
+                        cf.net_investing,
+                        p,
+                    );
+                    ui.add_space(8.0);
+                    cash_flow_section(
+                        ui,
+                        "C. Cash Flow from Financing Activities",
+                        &cf.financing_lines,
+                        "Net Cash from Financing Activities (C)",
+                        cf.net_financing,
+                        p,
+                    );
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    pair_total_row(
+                        ui,
+                        "Net Increase / (Decrease) in Cash (A + B + C)",
+                        cf.net_change_in_cash,
+                        p.text_primary,
+                    );
+                    pair_total_row(
+                        ui,
+                        "Opening Cash & Bank",
+                        cf.opening_cash,
+                        p.text_muted,
+                    );
+                    pair_total_row(ui, "Closing Cash & Bank", cf.closing_cash, p.accent);
+                });
+        });
+}
+
+fn cash_flow_section(
+    ui: &mut egui::Ui,
+    title: &str,
+    lines: &[counts_core::CashFlowLine],
+    total_label: &str,
+    total: Decimal,
+    p: Palette,
+) {
+    ui.label(RichText::new(title).strong().color(p.text_primary));
+    ui.add_space(4.0);
+    if lines.is_empty() {
+        ui.label(RichText::new("  No activity in period").size(12.0).color(p.text_muted));
+    } else {
+        for l in lines {
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                ui.label(RichText::new(&l.label).size(12.5).color(p.text_muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format_inr(l.amount))
+                            .size(12.5)
+                            .monospace()
+                            .color(p.text_primary),
+                    );
+                });
+            });
+        }
+    }
+    pair_total_row(
+        ui,
+        total_label,
+        total,
+        if total >= Decimal::ZERO {
+            p.inflow
+        } else {
+            p.outflow
+        },
+    );
+}
+

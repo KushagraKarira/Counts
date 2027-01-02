@@ -17,6 +17,8 @@ pub enum ReportsSubTab {
     CashAndBardana,
     ProfitAndLoss,
     BalanceSheet,
+    ScheduleIii,
+    CashFlow,
     TrialBalance,
     Expenses,
 }
@@ -26,6 +28,8 @@ impl ReportsSubTab {
         match self {
             Self::ProfitAndLoss => Some(FinancialPdfKind::ProfitAndLoss),
             Self::BalanceSheet => Some(FinancialPdfKind::BalanceSheet),
+            Self::ScheduleIii => Some(FinancialPdfKind::ScheduleIii),
+            Self::CashFlow => Some(FinancialPdfKind::CashFlow),
             Self::TrialBalance => Some(FinancialPdfKind::TrialBalance),
             Self::Expenses => Some(FinancialPdfKind::ExpenseBreakdown),
             _ => None,
@@ -191,6 +195,8 @@ pub fn show(
             (ReportsSubTab::CashAndBardana, "Cash & Crates"),
             (ReportsSubTab::ProfitAndLoss, "Profit & Loss"),
             (ReportsSubTab::BalanceSheet, "Balance Sheet"),
+            (ReportsSubTab::ScheduleIii, "Schedule III"),
+            (ReportsSubTab::CashFlow, "Cash Flow"),
             (ReportsSubTab::TrialBalance, "Trial Balance"),
             (ReportsSubTab::Expenses, "Expenses"),
         ] {
@@ -269,6 +275,8 @@ pub fn show(
         match state.active_sub_tab {
             ReportsSubTab::ProfitAndLoss => financials_ui::show_profit_and_loss(ui, bundle, p),
             ReportsSubTab::BalanceSheet => financials_ui::show_balance_sheet(ui, bundle, p),
+            ReportsSubTab::ScheduleIii => financials_ui::show_schedule_iii(ui, bundle, p),
+            ReportsSubTab::CashFlow => financials_ui::show_cash_flow(ui, bundle, p),
             ReportsSubTab::TrialBalance => financials_ui::show_trial_balance(ui, bundle, p),
             ReportsSubTab::Expenses => financials_ui::show_expense_breakdown(ui, bundle, p),
             _ => {}

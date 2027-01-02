@@ -172,6 +172,8 @@ impl CountsApp {
                 let slug = match kind {
                     counts_print::FinancialPdfKind::ProfitAndLoss => "profit-loss",
                     counts_print::FinancialPdfKind::BalanceSheet => "balance-sheet",
+                    counts_print::FinancialPdfKind::ScheduleIii => "schedule-iii",
+                    counts_print::FinancialPdfKind::CashFlow => "cash-flow",
                     counts_print::FinancialPdfKind::TrialBalance => "trial-balance",
                     counts_print::FinancialPdfKind::ExpenseBreakdown => "expenses",
                 };

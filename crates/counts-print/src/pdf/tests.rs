@@ -434,6 +434,8 @@
         for kind in [
             FinancialPdfKind::ProfitAndLoss,
             FinancialPdfKind::BalanceSheet,
+            FinancialPdfKind::ScheduleIii,
+            FinancialPdfKind::CashFlow,
             FinancialPdfKind::TrialBalance,
             FinancialPdfKind::ExpenseBreakdown,
         ] {
