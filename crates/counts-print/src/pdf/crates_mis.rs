@@ -100,7 +100,7 @@ pub fn render_crate_balance_pdf(
             margin,
             margin + 6.0,
             7.5,
-            &format!("Counts by Kushagra Karira (kushagrakarira.com)  |  Page {page_num}"),
+            &format!("Counts by Kushagra Karira  |  Page {page_num}"),
         );
         c.text_right(
             w - margin,
@@ -279,7 +279,7 @@ pub fn render_mis_batches_pdf(
             margin,
             margin + 6.0,
             7.2,
-            &format!("Counts by Kushagra Karira (kushagrakarira.com)  |  Page {page_num}"),
+            &format!("Counts by Kushagra Karira  |  Page {page_num}"),
         );
         c.text_right(
             w - margin,

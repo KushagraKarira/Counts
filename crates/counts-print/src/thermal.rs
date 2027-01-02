@@ -98,7 +98,6 @@ pub fn render_voucher_text(firm: &Firm, voucher: &Voucher, width: ThermalWidth) 
     lines.push(two_col("Receiver Sign", "Auth. Sign", cols));
     lines.push(sep);
     lines.push(center("Counts by Kushagra Karira", cols));
-    lines.push(center("kushagrakarira.com", cols));
 
     lines.join("\n")
 }
@@ -193,7 +192,6 @@ pub fn render_voucher_escpos(firm: &Firm, voucher: &Voucher, width: ThermalWidth
     push_line(&mut out, &sep);
     out.extend_from_slice(&[0x1B, 0x61, 0x01]);
     push_line(&mut out, "Counts by Kushagra Karira");
-    push_line(&mut out, "kushagrakarira.com");
     out.extend_from_slice(&[0x1B, 0x61, 0x00]);
 
     // Feed 4 lines & partial cut (GS V 66 0)
@@ -320,7 +318,6 @@ pub fn render_trade_text(firm: &Firm, trade: &Trade, width: ThermalWidth) -> Str
     lines.push(two_col("Party Sign", "Auth. Sign", cols));
     lines.push(sep);
     lines.push(center("Counts by Kushagra Karira", cols));
-    lines.push(center("kushagrakarira.com", cols));
     lines.join("\n")
 }
 
@@ -446,7 +443,6 @@ pub fn render_day_summary_text(
     ));
     lines.push(dsep);
     lines.push(center("Counts by Kushagra Karira", cols));
-    lines.push(center("kushagrakarira.com", cols));
 
     lines.join("\n")
 }
@@ -539,7 +535,6 @@ pub fn render_day_summary_escpos(
     push_line(&mut out, &dsep);
     out.extend_from_slice(&[0x1B, 0x61, 0x01]); // center
     push_line(&mut out, "Counts by Kushagra Karira");
-    push_line(&mut out, "kushagrakarira.com");
     out.extend_from_slice(&[0x0A, 0x0A, 0x0A, 0x1D, 0x56, 0x42, 0x00]); // feed & cut
     out
 }
@@ -710,7 +705,6 @@ pub fn render_test_slip_escpos(
     push_line(&mut out, "Seznik DEV / ESC-POS setup OK!");
     push_line(&mut out, &dsep);
     push_line(&mut out, &center("Counts by Kushagra Karira", cols));
-    push_line(&mut out, &center("kushagrakarira.com", cols));
     out.extend_from_slice(b"\n\n\n");
     out.extend_from_slice(&[0x1D, 0x56, 0x42, 0x00]);
     out

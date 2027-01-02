@@ -92,7 +92,7 @@ pub fn render_trade_pdf(firm: &Firm, trade: &Trade, size: PageSize) -> Vec<u8> {
             margin,
             margin + 6.0,
             7.3,
-            &format!("Page {}  |  Counts by Kushagra Karira (kushagrakarira.com)", *page_no),
+            &format!("Page {}  |  Counts by Kushagra Karira", *page_no),
         );
         let finished = std::mem::replace(c, Canvas::new(w, h));
         pages.push(finished.finish());
@@ -227,9 +227,9 @@ pub fn render_trade_pdf(firm: &Firm, trade: &Trade, size: PageSize) -> Vec<u8> {
     c.text_right(w - margin, sig_y, 8.0, "Authorised Signatory");
 
     let footer_label = if page_no > 1 {
-        format!("Page {page_no}  |  Counts by Kushagra Karira (kushagrakarira.com)")
+        format!("Page {page_no}  |  Counts by Kushagra Karira")
     } else {
-        "Counts by Kushagra Karira (kushagrakarira.com)".to_string()
+        "Counts by Kushagra Karira".to_string()
     };
     c.text(margin, margin + 6.0, 7.3, &footer_label);
 
@@ -387,7 +387,7 @@ pub fn render_credit_note_pdf(firm: &Firm, note: &CreditNote, size: PageSize) ->
         margin + 6.0,
         7.5,
         &format!(
-            "Counts by Kushagra Karira (kushagrakarira.com)  |  Op: {}  |  Station: {}",
+            "Counts by Kushagra Karira  |  Op: {}  |  Station: {}",
             note.created_by,
             note.workstation.as_deref().unwrap_or("-")
         ),
@@ -550,7 +550,7 @@ pub fn render_dispatch_pdf(firm: &Firm, d: &Dispatch, size: PageSize) -> Vec<u8>
         margin + 6.0,
         7.5,
         &format!(
-            "Counts by Kushagra Karira (kushagrakarira.com)  |  Op: {}  |  Station: {}",
+            "Counts by Kushagra Karira  |  Op: {}  |  Station: {}",
             d.created_by,
             d.workstation.as_deref().unwrap_or("-")
         ),

@@ -128,7 +128,7 @@ pub fn render_voucher_pdf(firm: &Firm, voucher: &Voucher, size: PageSize) -> Vec
         margin + 6.0,
         7.5,
         &format!(
-            "Counts by Kushagra Karira (kushagrakarira.com)  |  Op: {}  |  Station: {}",
+            "Counts by Kushagra Karira  |  Op: {}  |  Station: {}",
             voucher.created_by,
             voucher.workstation.as_deref().unwrap_or("-")
         ),
@@ -264,7 +264,7 @@ pub fn render_daybook_pdf(
             margin,
             margin + 6.0,
             7.5,
-            &format!("Counts by Kushagra Karira (kushagrakarira.com)  |  Page {page_num}"),
+            &format!("Counts by Kushagra Karira  |  Page {page_num}"),
         );
         c.text_right(
             w - margin,

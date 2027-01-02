@@ -247,7 +247,7 @@ pub fn render_party_statement_pdf(
             margin,
             margin + 6.0,
             7.5,
-            &format!("Counts by Kushagra Karira (kushagrakarira.com)  |  Page {page_num}"),
+            &format!("Counts by Kushagra Karira  |  Page {page_num}"),
         );
         c.text_right(
             w - margin,
