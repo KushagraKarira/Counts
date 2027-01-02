@@ -2,12 +2,12 @@ name: Build & Release
 
 on:
   schedule:
-    # Check daily at 00:00 UTC; builds and publishes only if code changed since the last release.
-    - cron: '0 0 * * *'
+    # Check daily at 00:00 IST (18:30 UTC); builds and publishes only if code changed since the last release.
+    - cron: '30 18 * * *'
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version tag (leave blank for today's UTC date, e.g. v2027.01.02)"
+        description: "Release version tag (leave blank for today's IST date, e.g. v2027.01.02)"
         required: false
         type: string
         default: ""
@@ -68,8 +68,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 1. Resolve release tag (default: today's UTC date vYYYY.MM.DD)
-          TODAY_TAG="v$(date -u +%Y.%m.%d)"
+          # 1. Resolve release tag (default: today's IST date vYYYY.MM.DD)
+          TODAY_TAG="v$(TZ=Asia/Kolkata date +%Y.%m.%d)"
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "${INPUT_VERSION}" ]; then
             TAG="${INPUT_VERSION}"
           else
