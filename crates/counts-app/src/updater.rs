@@ -188,26 +188,26 @@ fn http_client_with_timeout(timeout: Duration) -> Result<reqwest::blocking::Clie
         .map_err(|e| format!("HTTP client error: {e}"))
 }
 
-fn platform_asset_suffix() -> Option<&'static str> {
+fn platform_asset_candidates() -> &'static [&'static str] {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
-        Some("linux-x86_64.tar.gz")
+        &["linux-x86_64", "linux-x86_64.tar.gz"]
     }
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     {
-        Some("linux-arm64.tar.gz")
+        &["linux-arm64", "linux-arm64.tar.gz"]
     }
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
-        Some("windows-x86_64.zip")
+        &["windows-x86_64.exe", "windows-x86_64.zip"]
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        Some("macos-arm64.tar.gz")
+        &["macos-arm64", "macos-arm64.tar.gz"]
     }
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     {
-        Some("macos-x86_64.tar.gz")
+        &["macos-x86_64", "macos-x86_64.tar.gz"]
     }
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
@@ -217,7 +217,7 @@ fn platform_asset_suffix() -> Option<&'static str> {
         all(target_os = "macos", target_arch = "x86_64")
     )))]
     {
-        None
+        &[]
     }
 }
 
@@ -244,8 +244,9 @@ fn check_latest_release() -> Result<UpdateEvent, String> {
         return Ok(UpdateEvent::UpToDate);
     }
 
-    let suffix = platform_asset_suffix();
-    let asset = suffix.and_then(|s| rel.assets.iter().find(|a| a.name.ends_with(s)));
+    let asset = platform_asset_candidates()
+        .iter()
+        .find_map(|s| rel.assets.iter().find(|a| a.name.ends_with(s)));
     let checksum = asset.and_then(|a| {
         let wanted = format!("{}.sha256", a.name);
         rel.assets.iter().find(|c| c.name == wanted)
@@ -346,6 +347,8 @@ fn extract_executable(archive_bytes: &[u8], asset_name: &str) -> Result<Vec<u8>,
             }
         }
         Err("Executable 'counts.exe' was not found inside release zip".to_string())
+    } else if !asset_name.ends_with(".sha256") && !archive_bytes.is_empty() {
+        Ok(archive_bytes.to_vec())
     } else {
         Err(format!("Unsupported release archive format: {asset_name}"))
     }

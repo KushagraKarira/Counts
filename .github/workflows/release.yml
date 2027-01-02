@@ -239,17 +239,20 @@ jobs:
       - name: Build release binary
         run: cargo build --release --bin counts
 
-      - name: Package Linux archive
+      - name: Package Linux executable & archive
         if: runner.os == 'Linux'
         env:
           VERSION: ${{ needs.check.outputs.tag }}
           TARGET: ${{ matrix.target_label }}
         run: |
           STAGE="counts-${VERSION}-${TARGET}"
-          mkdir -p "dist/${STAGE}"
-          cp target/release/counts "dist/${STAGE}/counts"
-          strip "dist/${STAGE}/counts" || true
-          cp crates/counts-app/assets/icons/counts.png "dist/${STAGE}/counts.png"
+          mkdir -p "dist/stage/${STAGE}"
+          cp target/release/counts "dist/${STAGE}"
+          strip "dist/${STAGE}" || true
+          chmod +x "dist/${STAGE}"
+          (cd dist && sha256sum "${STAGE}" > "${STAGE}.sha256")
+          cp "dist/${STAGE}" "dist/stage/${STAGE}/counts"
+          cp crates/counts-app/assets/icons/counts.png "dist/stage/${STAGE}/counts.png"
           printf '%s\n' \
             '[Desktop Entry]' \
             'Name=Counts' \
@@ -260,13 +263,14 @@ jobs:
             'Type=Application' \
             'Categories=Office;Finance;' \
             'StartupWMClass=in.counts.Counts' \
-            > "dist/${STAGE}/counts.desktop"
-          cp README.md LICENSE "dist/${STAGE}/"
-          cp -r migrations INSTALL templates "dist/${STAGE}/"
-          tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+            > "dist/stage/${STAGE}/counts.desktop"
+          cp README.md LICENSE "dist/stage/${STAGE}/"
+          cp -r migrations INSTALL templates "dist/stage/${STAGE}/"
+          tar -C dist/stage -czf "dist/${STAGE}.tar.gz" "${STAGE}"
           (cd dist && sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256")
+          rm -rf dist/stage
 
-      - name: Package Windows archive
+      - name: Package Windows executable & archive
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -274,39 +278,44 @@ jobs:
           TARGET: ${{ matrix.target_label }}
         run: |
           $stage = "counts-$env:VERSION-$env:TARGET"
-          New-Item -ItemType Directory -Force -Path "dist/$stage" | Out-Null
-          Copy-Item "target/release/counts.exe" "dist/$stage/counts.exe"
-          Copy-Item "README.md", "LICENSE" "dist/$stage/"
-          Copy-Item -Recurse "migrations" "dist/$stage/migrations"
-          Copy-Item -Recurse "INSTALL" "dist/$stage/INSTALL"
-          Copy-Item -Recurse "templates" "dist/$stage/templates"
-          Compress-Archive -Path "dist/$stage" -DestinationPath "dist/$stage.zip" -Force
+          New-Item -ItemType Directory -Force -Path "dist/stage/$stage" | Out-Null
+          Copy-Item "target/release/counts.exe" "dist/$stage.exe"
+          $exeHash = (Get-FileHash -Algorithm SHA256 "dist/$stage.exe").Hash.ToLower()
+          "$exeHash  $stage.exe" | Out-File -Encoding ascii "dist/$stage.exe.sha256"
+          Copy-Item "target/release/counts.exe" "dist/stage/$stage/counts.exe"
+          Copy-Item "README.md", "LICENSE" "dist/stage/$stage/"
+          Copy-Item -Recurse "migrations" "dist/stage/$stage/migrations"
+          Copy-Item -Recurse "INSTALL" "dist/stage/$stage/INSTALL"
+          Copy-Item -Recurse "templates" "dist/stage/$stage/templates"
+          Compress-Archive -Path "dist/stage/$stage" -DestinationPath "dist/$stage.zip" -Force
           $hash = (Get-FileHash -Algorithm SHA256 "dist/$stage.zip").Hash.ToLower()
           "$hash  $stage.zip" | Out-File -Encoding ascii "dist/$stage.zip.sha256"
+          Remove-Item -Recurse -Force "dist/stage"
 
-      - name: Package macOS archive
+      - name: Package macOS executable & archive
         if: runner.os == 'macOS'
         env:
           VERSION: ${{ needs.check.outputs.tag }}
           TARGET: ${{ matrix.target_label }}
         run: |
           STAGE="counts-${VERSION}-${TARGET}"
-          mkdir -p "dist/${STAGE}"
-          cp target/release/counts "dist/${STAGE}/counts"
-          strip -x "dist/${STAGE}/counts" || true
-          cp README.md LICENSE "dist/${STAGE}/"
-          cp -r migrations INSTALL templates "dist/${STAGE}/"
-          tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+          mkdir -p "dist/stage/${STAGE}"
+          cp target/release/counts "dist/${STAGE}"
+          strip -x "dist/${STAGE}" || true
+          chmod +x "dist/${STAGE}"
+          (cd dist && shasum -a 256 "${STAGE}" > "${STAGE}.sha256")
+          cp "dist/${STAGE}" "dist/stage/${STAGE}/counts"
+          cp README.md LICENSE "dist/stage/${STAGE}/"
+          cp -r migrations INSTALL templates "dist/stage/${STAGE}/"
+          tar -C dist/stage -czf "dist/${STAGE}.tar.gz" "${STAGE}"
           (cd dist && shasum -a 256 "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256")
+          rm -rf dist/stage
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
           name: counts-${{ matrix.target_label }}
-          path: |
-            dist/*.tar.gz
-            dist/*.zip
-            dist/*.sha256
+          path: dist/counts-*
           if-no-files-found: error
           retention-days: 30
 
