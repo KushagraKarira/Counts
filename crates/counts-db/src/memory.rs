@@ -1253,6 +1253,62 @@ impl MemoryStore {
         Ok(())
     }
 
+    pub fn delete_trade_as(
+        &mut self,
+        trade_id: Uuid,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        if let Some(cn) = self
+            .credit_notes
+            .iter()
+            .find(|n| n.original_trade_id == Some(trade_id))
+        {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(format!(
+                "Cannot delete: linked to credit/debit note {}.",
+                cn.display_number()
+            ))));
+        }
+        if self.bill_allocations.iter().any(|a| a.trade_id == trade_id) {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "Cannot delete: payment/receipt is allocated to this bill. Delete that voucher first.".into(),
+            )));
+        }
+        if self
+            .dispatches
+            .iter()
+            .any(|d| d.linked_trade_id == Some(trade_id))
+        {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "Cannot delete: linked to a Vehicle Dispatch entry.".into(),
+            )));
+        }
+        if self.crate_movements.iter().any(|m| m.trade_id == Some(trade_id)) {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "Cannot delete: linked to a Crate / Box movement.".into(),
+            )));
+        }
+        let pos = self
+            .trades
+            .iter()
+            .position(|t| t.id == trade_id)
+            .ok_or_else(|| DbError::NotFound("Trade not found".into()))?;
+        let removed = self.trades.remove(pos);
+        if let Some(vid) = removed.voucher_id {
+            self.vouchers.retain(|v| v.id != vid);
+        }
+        let bill_no = removed.display_number();
+        self.record_audit(
+            "trade",
+            Some(trade_id),
+            "delete",
+            actor,
+            workstation,
+            format!("{{\"bill_no\":\"{bill_no}\",\"net_amount\":\"{}\"}}", removed.net_amount),
+        );
+        Ok(())
+    }
+
     pub fn load_crate_snapshot(&self, today: NaiveDate) -> CrateSnapshot {
         let party_types: HashMap<Uuid, PartyType> =
             self.parties.iter().map(|p| (p.id, p.party_type)).collect();

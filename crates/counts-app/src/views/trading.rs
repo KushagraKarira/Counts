@@ -62,6 +62,7 @@ pub enum TradeViewAction {
     PostTradeAndWhatsApp(NewTradeRequest),
     PostBulkTrades(Vec<NewTradeRequest>),
     VoidTrade { trade_id: Uuid, reason: String },
+    DeleteTrade(Uuid),
     SaveThermalEscpos(Trade),
     SaveTradePdf(Trade),
     PrintTradePdf(Trade),
@@ -207,6 +208,7 @@ pub struct TradeSectionState {
     pub preview_trade: Option<Trade>,
     pub void_target: Option<Trade>,
     pub void_reason: String,
+    pub delete_target: Option<Trade>,
 }
 
 impl TradeSectionState {
@@ -239,6 +241,7 @@ impl TradeSectionState {
             preview_trade: None,
             void_target: None,
             void_reason: String::new(),
+            delete_target: None,
         }
     }
 
@@ -347,11 +350,15 @@ pub fn show(
     workstation: &str,
     thermal_width: ThermalWidth,
     can_write: bool,
+    can_delete: bool,
     p: Palette,
 ) -> TradeViewAction {
     if !can_write {
         state.entry_open = false;
         state.void_target = None;
+    }
+    if !can_delete {
+        state.delete_target = None;
     }
 
     let mut action = TradeViewAction::None;
@@ -674,7 +681,7 @@ pub fn show(
                 .column(Column::initial(155.0).at_least(115.0)) // Party
                 .column(Column::remainder().at_least(150.0)) // Fruits & Notes
                 .column(Column::initial(104.0).at_least(86.0)) // Net Amount
-                .column(Column::initial(224.0).at_least(195.0)) // Actions
+                .column(Column::initial(268.0).at_least(240.0)) // Actions
                 .header(24.0, |mut header| {
                     for lbl in [
                         "Date",
@@ -817,6 +824,14 @@ pub fn show(
                                         state.void_target = Some(t.clone());
                                         state.void_reason.clear();
                                     }
+                                    if can_delete
+                                        && ui
+                                            .small_button(RichText::new("Del").color(p.outflow))
+                                            .on_hover_text("Permanently delete this bill (admin only)")
+                                            .clicked()
+                                    {
+                                        state.delete_target = Some(t.clone());
+                                    }
                                 });
                             });
                         });
@@ -917,6 +932,47 @@ pub fn show(
             });
         if !open {
             state.void_target = None;
+        }
+    }
+
+    // Permanent Delete confirmation modal (admin/root only)
+    if let Some(target) = state.delete_target.clone() {
+        let mut open = true;
+        egui::Window::new(format!("Delete {}", target.display_number()))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ui.ctx(), |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Permanently delete {} ({})?",
+                        target.display_number(),
+                        format_inr(target.net_amount)
+                    ))
+                    .strong()
+                    .color(p.outflow),
+                );
+                ui.add_space(4.0);
+                ui.label("This removes the bill, its item lines, charges, and linked ledger journal. This cannot be undone.");
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(crate::theme::filled_button("Delete Permanently", p.outflow))
+                        .clicked()
+                    {
+                        action = TradeViewAction::DeleteTrade(target.id);
+                        state.delete_target = None;
+                    }
+                    if ui.button("Cancel").clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        state.delete_target = None;
+                    }
+                });
+            });
+        if !open {
+            state.delete_target = None;
         }
     }
 

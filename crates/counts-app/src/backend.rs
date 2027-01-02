@@ -222,6 +222,16 @@ impl DataBackend {
             .block_on(self.store.void_voucher(voucher_id, reason, actor, workstation))
     }
 
+    pub fn delete_voucher(
+        &mut self,
+        voucher_id: Uuid,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.rt
+            .block_on(self.store.delete_voucher(voucher_id, actor, workstation))
+    }
+
     pub fn create_party(&mut self, req: NewPartyRequest) -> Result<Party, DbError> {
         self.rt.block_on(self.store.create_party(req))
     }
@@ -290,6 +300,16 @@ impl DataBackend {
     ) -> Result<(), DbError> {
         self.rt
             .block_on(self.store.void_trade(trade_id, reason, actor, workstation))
+    }
+
+    pub fn delete_trade(
+        &mut self,
+        trade_id: Uuid,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.rt
+            .block_on(self.store.delete_trade(trade_id, actor, workstation))
     }
 
     pub fn load_crate_snapshot(&self, today: NaiveDate) -> Result<CrateSnapshot, DbError> {

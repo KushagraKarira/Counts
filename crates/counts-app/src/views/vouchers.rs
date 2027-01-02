@@ -56,6 +56,7 @@ pub enum VoucherViewAction {
     PostBulkVouchers(Vec<NewVoucherRequest>),
     CreateParty(NewPartyRequest),
     VoidVoucher { voucher_id: Uuid, reason: String },
+    DeleteVoucher(Uuid),
     SaveThermalEscpos(Voucher),
     SaveVoucherPdf(Voucher),
     PrintVoucherPdf(Voucher),
@@ -121,10 +122,11 @@ pub struct VoucherSectionState {
     pub new_party_city: String,
     pub new_party_phone: String,
 
-    // Slip preview & Void modals
+    // Slip preview, Void & Delete modals
     pub preview_voucher: Option<Voucher>,
     pub void_target: Option<Voucher>,
     pub void_reason: String,
+    pub delete_target: Option<Voucher>,
 }
 
 impl VoucherSectionState {
@@ -168,6 +170,7 @@ impl VoucherSectionState {
             preview_voucher: None,
             void_target: None,
             void_reason: String::new(),
+            delete_target: None,
         }
     }
 
@@ -1061,7 +1064,7 @@ pub fn show(
                 .column(Column::initial(90.0).at_least(74.0)) // Bank/Cash
                 .column(Column::remainder().at_least(160.0)) // Narration & Notes
                 .column(Column::initial(104.0).at_least(86.0)) // Amount
-                .column(Column::initial(194.0).at_least(172.0)) // Actions
+                .column(Column::initial(238.0).at_least(214.0)) // Actions
                 .header(24.0, |mut header| {
                     for lbl in [
                         "Date",
@@ -1201,6 +1204,14 @@ pub fn show(
                                     if can_write && !voided && ui.small_button("Void").clicked() {
                                         state.void_target = Some(v.clone());
                                         state.void_reason.clear();
+                                    }
+                                    if can_manage_masters
+                                        && ui
+                                            .small_button(RichText::new("Del").color(p.outflow))
+                                            .on_hover_text("Permanently delete this entry (admin only)")
+                                            .clicked()
+                                    {
+                                        state.delete_target = Some(v.clone());
                                     }
                                 });
                             });
@@ -1368,6 +1379,47 @@ pub fn show(
             });
         if !open {
             state.void_target = None;
+        }
+    }
+
+    // Permanent Delete confirmation modal (admin/root only)
+    if let Some(target) = state.delete_target.clone() {
+        let mut open = true;
+        egui::Window::new(format!("Delete {}", target.display_number()))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ui.ctx(), |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Permanently delete {} ({})?",
+                        target.display_number(),
+                        format_inr(target.amount)
+                    ))
+                    .strong()
+                    .color(p.outflow),
+                );
+                ui.add_space(4.0);
+                ui.label("This removes the entry, its ledger postings, and any bill allocations. This cannot be undone.");
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(crate::theme::filled_button("Delete Permanently", p.outflow))
+                        .clicked()
+                    {
+                        action = VoucherViewAction::DeleteVoucher(target.id);
+                        state.delete_target = None;
+                    }
+                    if ui.button("Cancel").clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        state.delete_target = None;
+                    }
+                });
+            });
+        if !open {
+            state.delete_target = None;
         }
     }
 

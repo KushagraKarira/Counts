@@ -377,6 +377,20 @@ impl CountsApp {
                     }
                 }
             }
+            VoucherViewAction::DeleteVoucher(voucher_id) => {
+                if !self.require_masters() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.delete_voucher(voucher_id, &actor, Some(&ws)) {
+                        Ok(()) => {
+                            self.refresh_snapshot();
+                            self.notify("Entry permanently deleted", false);
+                        }
+                        Err(e) => self.notify(format!("Delete failed: {e}"), true),
+                    }
+                }
+            }
             VoucherViewAction::SaveThermalEscpos(v) => {
                 let Some(ref snap) = self.snapshot else {
                     return;
@@ -506,6 +520,20 @@ impl CountsApp {
                             self.notify("Bill voided & ledger journal reversed", false);
                         }
                         Err(e) => self.notify(format!("Void failed: {e}"), true),
+                    }
+                }
+            }
+            TradeViewAction::DeleteTrade(trade_id) => {
+                if !self.require_masters() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.delete_trade(trade_id, &actor, Some(&ws)) {
+                        Ok(()) => {
+                            self.refresh_snapshot();
+                            self.notify("Bill permanently deleted", false);
+                        }
+                        Err(e) => self.notify(format!("Delete failed: {e}"), true),
                     }
                 }
             }

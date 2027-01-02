@@ -393,6 +393,7 @@ impl eframe::App for CountsApp {
                             &self.config.workstation_label,
                             tw,
                             can_write,
+                            can_manage_masters,
                             p,
                         );
                         self.handle_trade_action(TradeSection::Purchase, action);
@@ -416,6 +417,7 @@ impl eframe::App for CountsApp {
                             &self.config.workstation_label,
                             tw,
                             can_write,
+                            can_manage_masters,
                             p,
                         );
                         self.handle_trade_action(TradeSection::Sale, action);

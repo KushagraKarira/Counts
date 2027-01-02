@@ -381,4 +381,136 @@ impl PostgresStore {
         Ok(())
     }
 
+    pub async fn delete_trade(
+        &self,
+        trade_id: Uuid,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+
+        if let Some((prefix, no)) = sqlx::query_as::<_, (String, i64)>(
+            r#"SELECT note_prefix, note_no FROM credit_notes
+               WHERE firm_id = $1 AND original_trade_id = $2 LIMIT 1"#,
+        )
+        .bind(self.firm_id)
+        .bind(trade_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                format!("Cannot delete: linked to credit/debit note {prefix}-{no:05}."),
+            )));
+        }
+
+        if let Some((v_prefix, v_no)) = sqlx::query_as::<_, (String, i64)>(
+            r#"SELECT v.voucher_prefix, v.voucher_no
+               FROM voucher_bill_allocations vba
+               INNER JOIN vouchers v ON v.id = vba.voucher_id
+               WHERE vba.firm_id = $1 AND vba.trade_id = $2
+               LIMIT 1"#,
+        )
+        .bind(self.firm_id)
+        .bind(trade_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                format!(
+                    "Cannot delete: payment/receipt {v_prefix}-{v_no:05} is allocated to this bill. Delete that voucher first."
+                ),
+            )));
+        }
+
+        let linked_dispatch: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM dispatches WHERE firm_id = $1 AND linked_trade_id = $2 LIMIT 1"#,
+        )
+        .bind(self.firm_id)
+        .bind(trade_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if linked_dispatch.is_some() {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "Cannot delete: linked to a Vehicle Dispatch entry.".into(),
+            )));
+        }
+
+        let linked_crate: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM crate_movements WHERE firm_id = $1 AND trade_id = $2 LIMIT 1"#,
+        )
+        .bind(self.firm_id)
+        .bind(trade_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if linked_crate.is_some() {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "Cannot delete: linked to a Crate / Box movement.".into(),
+            )));
+        }
+
+        let Some((bill_prefix, bill_no, t_date, net_amount, maybe_vid, seller_name, buyer_name)) =
+            sqlx::query_as::<
+                _,
+                (
+                    String,
+                    i64,
+                    NaiveDate,
+                    Decimal,
+                    Option<Uuid>,
+                    Option<String>,
+                    Option<String>,
+                ),
+            >(
+                r#"SELECT bill_prefix, bill_no, trade_date, net_amount, voucher_id, seller_name, buyer_name
+                   FROM trades
+                   WHERE id = $1 AND firm_id = $2"#,
+            )
+            .bind(trade_id)
+            .bind(self.firm_id)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            return Err(DbError::NotFound("Trade not found".into()));
+        };
+        self.assert_date_in_open_fy(&mut tx, t_date).await?;
+
+        let deleted = sqlx::query(r#"DELETE FROM trades WHERE id = $1 AND firm_id = $2"#)
+            .bind(trade_id)
+            .bind(self.firm_id)
+            .execute(&mut *tx)
+            .await?;
+        if deleted.rows_affected() == 0 {
+            return Err(DbError::NotFound("Trade not found".into()));
+        }
+
+        if let Some(vid) = maybe_vid {
+            sqlx::query(r#"DELETE FROM vouchers WHERE id = $1 AND firm_id = $2"#)
+                .bind(vid)
+                .bind(self.firm_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        sqlx::query(
+            r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
+               VALUES ($1, 'trade', $2, 'delete', $3, $4, $5)"#,
+        )
+        .bind(self.firm_id)
+        .bind(trade_id)
+        .bind(actor)
+        .bind(workstation)
+        .bind(serde_json::json!({
+            "bill_no": format!("{bill_prefix}-{bill_no:05}"),
+            "date": t_date.to_string(),
+            "net_amount": net_amount.to_string(),
+            "seller": seller_name,
+            "buyer": buyer_name,
+        }))
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(())
+    }
+
 }

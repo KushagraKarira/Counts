@@ -500,6 +500,97 @@ impl PostgresStore {
         Ok(())
     }
 
+    pub async fn delete_voucher(
+        &self,
+        voucher_id: Uuid,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        let owned_by_trade: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM trades WHERE firm_id = $1 AND voucher_id = $2 LIMIT 1"#,
+        )
+        .bind(self.firm_id)
+        .bind(voucher_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if owned_by_trade.is_some() {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "This voucher belongs to a Purchase/Sale bill. Delete it from the Purchase or Sale screen.".into(),
+            )));
+        }
+        let owned_by_cn: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM credit_notes WHERE firm_id = $1 AND voucher_id = $2 LIMIT 1"#,
+        )
+        .bind(self.firm_id)
+        .bind(voucher_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if owned_by_cn.is_some() {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "This voucher belongs to a Credit/Debit Note. Handle it from the Credit Notes screen.".into(),
+            )));
+        }
+        let owned_by_dispatch: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM dispatches WHERE firm_id = $1 AND voucher_id = $2 LIMIT 1"#,
+        )
+        .bind(self.firm_id)
+        .bind(voucher_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if owned_by_dispatch.is_some() {
+            return Err(DbError::Core(counts_core::CoreError::InvalidVoucher(
+                "This voucher belongs to a Vehicle Dispatch. Handle it from the Dispatch screen.".into(),
+            )));
+        }
+
+        let Some((v_prefix, v_no, v_date, amount, party_name)) = sqlx::query_as::<
+            _,
+            (String, i64, NaiveDate, Decimal, Option<String>),
+        >(
+            r#"SELECT voucher_prefix, voucher_no, voucher_date, amount, party_name_snap
+               FROM vouchers
+               WHERE id = $1 AND firm_id = $2"#,
+        )
+        .bind(voucher_id)
+        .bind(self.firm_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Err(DbError::NotFound("Voucher not found".into()));
+        };
+        self.assert_date_in_open_fy(&mut tx, v_date).await?;
+
+        let deleted = sqlx::query(r#"DELETE FROM vouchers WHERE id = $1 AND firm_id = $2"#)
+            .bind(voucher_id)
+            .bind(self.firm_id)
+            .execute(&mut *tx)
+            .await?;
+        if deleted.rows_affected() == 0 {
+            return Err(DbError::NotFound("Voucher not found".into()));
+        }
+
+        sqlx::query(
+            r#"INSERT INTO audit_log (firm_id, entity_type, entity_id, action, actor, workstation, details)
+               VALUES ($1, 'voucher', $2, 'delete', $3, $4, $5)"#,
+        )
+        .bind(self.firm_id)
+        .bind(voucher_id)
+        .bind(actor)
+        .bind(workstation)
+        .bind(serde_json::json!({
+            "voucher_no": format!("{v_prefix}-{v_no:05}"),
+            "date": v_date.to_string(),
+            "amount": amount.to_string(),
+            "party": party_name,
+        }))
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn compute_opening_cash_bank_balance(&self, date: NaiveDate) -> Result<Decimal, DbError> {
         let opening: Decimal = sqlx::query_scalar(
             r#"SELECT COALESCE(SUM(
