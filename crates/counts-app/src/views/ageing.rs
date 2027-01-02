@@ -75,7 +75,7 @@ pub fn show(
     // Header
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new("Ageing & Open Bills").size(22.0).strong());
+            ui.label(RichText::new("Ageing").size(22.0).strong());
             ui.label(
                 RichText::new(format!(
                     "Bill-wise pending balances & overdue ageing as of {}",

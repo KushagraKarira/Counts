@@ -60,7 +60,7 @@ pub fn show(
                                 ui.add(egui::Spinner::new().size(28.0).color(p.accent));
                                 ui.add_space(10.0);
                                 ui.label(crate::theme::semibold_text(
-                                    "Connecting to PostgreSQL Server...",
+                                    "Connecting…",
                                     15.0,
                                     p.text_primary,
                                 ));
@@ -80,13 +80,13 @@ pub fn show(
                         }
 
                         ui.label(crate::theme::semibold_text(
-                            "Connect to PostgreSQL Server",
+                            "Connect to Server",
                             15.0,
                             p.text_primary,
                         ));
                         ui.label(
                             RichText::new(
-                                "All billing and cash counters share one live PostgreSQL database.",
+                                "All counters share one live database.",
                             )
                             .size(12.0)
                             .color(p.text_muted),
@@ -99,7 +99,7 @@ pub fn show(
                             .num_columns(2)
                             .spacing([14.0, 10.0])
                             .show(ui, |ui| {
-                                ui.label("Host / Server IP");
+                                ui.label("Server IP");
                                 ui.add(
                                     egui::TextEdit::singleline(&mut config.host)
                                         .desired_width(input_w)
@@ -143,7 +143,7 @@ pub fn show(
                                         .hint_text(if AppConfig::has_env_database_url() {
                                             "Using COUNTS_DATABASE_URL"
                                         } else {
-                                            "PostgreSQL password"
+                                            "Password"
                                         }),
                                 );
                                 if pass_resp.lost_focus()
@@ -153,7 +153,7 @@ pub fn show(
                                 }
                                 ui.end_row();
 
-                                ui.label("Station / Counter");
+                                ui.label("Counter");
                                 ui.add(
                                     egui::TextEdit::singleline(&mut config.workstation_label)
                                         .desired_width(input_w),
@@ -165,10 +165,10 @@ pub fn show(
                         ui.horizontal(|ui| {
                             ui.checkbox(
                                 &mut config.remember_db_password,
-                                "Save password & auto-connect on startup",
+                                "Remember password & auto-connect",
                             );
                             if config.saved_db_password.is_some()
-                                && ui.small_button("Clear Saved").clicked()
+                                && ui.small_button("Clear").clicked()
                             {
                                 action = ConnectAction::ClearSavedPassword;
                             }
@@ -195,7 +195,7 @@ pub fn show(
                         }
 
                         ui.add_space(16.0);
-                        let btn = crate::theme::primary_button("Connect to PostgreSQL", p);
+                        let btn = crate::theme::primary_button("Connect", p);
                         if ui
                             .add_sized([ui.available_width(), 36.0], btn)
                             .clicked()

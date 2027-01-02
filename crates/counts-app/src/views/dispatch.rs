@@ -128,7 +128,7 @@ pub fn show(
     // Header
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(bold_text("Transporter & Vehicle Dispatch", 22.0, p.text_primary));
+            ui.label(bold_text("Dispatch", 22.0, p.text_primary));
             ui.label(
                 RichText::new(
                     "Track LR / bilty dispatches, vehicle numbers, freight charges, advances, and gate-pass thermal slips.",
@@ -209,7 +209,7 @@ pub fn show(
             .corner_radius(CornerRadius::same(10))
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
-                ui.label(semibold_text("New Vehicle Dispatch (LR / Bilty)", 14.5, p.text_primary));
+                ui.label(semibold_text("New Dispatch", 14.5, p.text_primary));
                 ui.add_space(8.0);
 
                 // Row 1: Vehicle, Transporter, Driver, Phone, Date
@@ -385,7 +385,7 @@ pub fn show(
 
                     ui.vertical(|ui| {
                         ui.label(RichText::new(" ").size(11.5));
-                        if ui.add_sized([155.0, 28.0], primary_button("Save Dispatch (LR)", p)).clicked()
+                        if ui.add_sized([140.0, 28.0], primary_button("Save Dispatch", p)).clicked()
                             || ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S))
                         {
                             let vno = state.vehicle_no.trim();

@@ -56,7 +56,7 @@ pub fn show(
     // Header
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new("MIS Dashboard").size(22.0).strong());
+            ui.label(RichText::new("MIS").size(22.0).strong());
             ui.label(
                 RichText::new(format!(
                     "Full batch, crate & audit tracking  •  {} to {}",

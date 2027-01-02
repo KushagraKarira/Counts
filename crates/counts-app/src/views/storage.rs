@@ -105,7 +105,7 @@ pub fn show(
 
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new("Cold Store & Godown").size(22.0).strong());
+            ui.label(RichText::new("Cold Store").size(22.0).strong());
             ui.label(
                 RichText::new("Track cold storage chambers, godown lots, outward dispatches, and daily storage rent")
                     .size(12.0)

@@ -248,24 +248,24 @@ impl eframe::App for CountsApp {
                     (NavTab::CreditNotes, "Credit Notes", None),
                     (NavTab::Journal, "Journal", Some("F5")),
                     (NavTab::Ledger, "Ledger", Some("F6")),
-                    (NavTab::Ageing, "Ageing & Bills", Some("F12")),
-                    (NavTab::Crates, "Crates & Boxes", Some("F7")),
-                    (NavTab::Storage, "Cold & Godown", None),
-                    (NavTab::Dispatch, "Dispatch & LR", None),
+                    (NavTab::Ageing, "Ageing", Some("F12")),
+                    (NavTab::Crates, "Crates", Some("F7")),
+                    (NavTab::Storage, "Cold Store", None),
+                    (NavTab::Dispatch, "Dispatch", None),
                 ];
                 if can_view_mis {
-                    items.push((NavTab::Mis, "MIS Dashboard", Some("F8")));
+                    items.push((NavTab::Mis, "MIS", Some("F8")));
                 }
                 if can_manage_staff {
-                    items.push((NavTab::Staff, "Staff & Roles", Some("F9")));
+                    items.push((NavTab::Staff, "Staff", Some("F9")));
                 }
                 if can_view_reports {
-                    items.push((NavTab::Reports, "Reports & Fin.", Some("F10")));
+                    items.push((NavTab::Reports, "Reports", Some("F10")));
                 }
                 if can_manage_masters {
                     items.push((NavTab::Masters, "Parties & Fruits", Some("F11")));
                 }
-                items.push((NavTab::Settings, "Settings & Updates", None));
+                items.push((NavTab::Settings, "Settings", None));
 
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])

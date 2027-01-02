@@ -146,7 +146,7 @@ pub fn show(
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Journal & Bank Rec.").size(22.0).strong());
+                ui.label(RichText::new("Journal").size(22.0).strong());
                 if !can_write {
                     ui.label(
                         RichText::new("  •  Read-only (emp)")

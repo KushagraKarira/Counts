@@ -74,13 +74,13 @@ pub fn show(
 
                         if needs_root_bootstrap {
                             ui.label(crate::theme::semibold_text(
-                                "First-Run Setup: Create Admin Account",
+                                "Create Admin Account",
                                 15.0,
                                 p.text_primary,
                             ));
                             ui.label(
                                 RichText::new(
-                                    "No users exist in this database yet. Create the initial account to get started (password is optional).",
+                                    "No users exist yet. Create the initial account (password is optional).",
                                 )
                                 .size(12.0)
                                 .color(p.text_muted),
@@ -157,7 +157,7 @@ pub fn show(
                             if ui
                                 .add_sized(
                                     [ui.available_width(), 36.0],
-                                    crate::theme::primary_button("Create Account & Sign In", p),
+                                    crate::theme::primary_button("Create & Sign In", p),
                                 )
                                 .clicked()
                                 || submitted
@@ -181,13 +181,13 @@ pub fn show(
                             }
                         } else {
                             ui.label(crate::theme::semibold_text(
-                                "Staff Sign In",
+                                "Sign In",
                                 15.0,
                                 p.text_primary,
                             ));
                             ui.label(
                                 RichText::new(
-                                    "Sign in with your staff account (leave password blank if none).",
+                                    "Enter your username (leave password blank if none).",
                                 )
                                 .size(12.0)
                                 .color(p.text_muted),
@@ -202,7 +202,7 @@ pub fn show(
                         ui.separator();
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            if ui.small_button("← Server Connection").clicked() {
+                            if ui.small_button("← Server").clicked() {
                                 action = LoginAction::BackToConnect;
                             }
                             ui.with_layout(

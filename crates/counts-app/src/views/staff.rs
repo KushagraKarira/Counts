@@ -85,7 +85,7 @@ pub fn show(
 
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new("Staff & Roles").size(22.0).strong());
+            ui.label(RichText::new("Staff").size(22.0).strong());
             let scope_note = if actor_role == UserRole::Root {
                 "Manage emp, accountant, and admin accounts."
             } else {
@@ -95,7 +95,7 @@ pub fn show(
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .add(crate::theme::primary_button("+ Add Staff User", p))
+                .add(crate::theme::primary_button("+ Add Staff", p))
                 .clicked()
             {
                 state.add_open = !state.add_open;

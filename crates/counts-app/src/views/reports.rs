@@ -98,7 +98,7 @@ pub fn show(
     // Header bar
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new("Reports & Financials").size(22.0).strong());
+            ui.label(RichText::new("Reports").size(22.0).strong());
             let sub = if fin_kind.is_some() {
                 format!(
                     "Profit & Loss, Balance Sheet, Trial Balance & Expenses  •  {} to {}",

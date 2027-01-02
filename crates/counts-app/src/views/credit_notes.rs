@@ -185,7 +185,7 @@ pub fn show(
             .corner_radius(CornerRadius::same(10))
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
-                ui.label(semibold_text("Issue New Credit / Debit Note", 14.5, p.text_primary));
+                ui.label(semibold_text("New Credit / Debit Note", 14.5, p.text_primary));
                 ui.add_space(8.0);
 
                 // Row 1: Type, Party, Original Bill, Date
