@@ -160,9 +160,78 @@ impl eframe::App for CountsApp {
                         self.switch_firm(fid);
                     }
                 }
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 ui.separator();
-                ui.add_space(8.0);
+                ui.add_space(4.0);
+
+                egui::Panel::bottom("counts_nav_footer")
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        let live_ok = self
+                            .live_connected
+                            .as_ref()
+                            .is_some_and(|f| f.load(Ordering::Relaxed));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(
+                                RichText::new(&backend_label)
+                                    .size(10.5)
+                                    .strong()
+                                    .color(p.inflow),
+                            );
+                            if live_ok {
+                                ui.label(
+                                    RichText::new("● Live")
+                                        .size(10.5)
+                                        .strong()
+                                        .color(p.inflow),
+                                )
+                                .on_hover_text(
+                                    "Multi-PC live auto-refresh active (PostgreSQL LISTEN/NOTIFY)",
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new("○ Syncing...")
+                                        .size(10.0)
+                                        .color(p.text_muted),
+                                )
+                                .on_hover_text("Reconnecting to live change stream...");
+                            }
+                        });
+                        let role_color = match user_role {
+                            UserRole::Admin | UserRole::Root => p.inflow,
+                            UserRole::Accountant => p.accent,
+                            UserRole::Emp => p.text_muted,
+                        };
+                        ui.label(
+                            RichText::new(format!("{}  [{}]", actor_name, user_role.visible_str()))
+                                .size(11.5)
+                                .strong()
+                                .color(role_color),
+                        );
+                        ui.label(
+                            RichText::new(format!("PC: {}", self.config.workstation_label))
+                                .size(11.0)
+                                .color(p.text_muted),
+                        );
+                        ui.add_space(2.0);
+                        if ui.small_button("Sign Out").clicked() {
+                            self.sign_out();
+                        }
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(2.0);
+                        ui.hyperlink_to(
+                            RichText::new("Made by Kushagra Karira")
+                                .size(10.5)
+                                .color(p.accent),
+                            AUTHOR_URL,
+                        );
+                        ui.add_space(6.0);
+                    });
 
                 let mut items: Vec<(NavTab, &str, Option<&str>)> = vec![
                     (NavTab::Receipts, "Receipts", Some("F1")),
@@ -190,94 +259,39 @@ impl eframe::App for CountsApp {
                 }
                 items.push((NavTab::Settings, "Settings & Updates", None));
 
-                ui.spacing_mut().item_spacing.y = 3.0;
-                let btn_w = ui.available_width();
-                for (tab, label, shortcut) in items {
-                    let selected = self.active_tab == tab;
-                    if sidebar_nav_button(ui, btn_w, selected, label, shortcut, p).clicked() {
-                        self.active_tab = tab;
-                        match tab {
-                            NavTab::Receipts => self.refresh_receipts(),
-                            NavTab::Payments => self.refresh_payments(),
-                            NavTab::Purchase => self.refresh_purchases(),
-                            NavTab::Sale => self.refresh_sales(),
-                            NavTab::CreditNotes => self.refresh_credit_notes(),
-                            NavTab::Journal => self.refresh_journals(),
-                            NavTab::Ledger => self.refresh_parties(),
-                            NavTab::Ageing => self.refresh_ageing(),
-                            NavTab::Crates => self.refresh_crates(),
-                            NavTab::Dispatch => self.refresh_dispatches(),
-                            NavTab::Mis => self.refresh_mis(),
-                            NavTab::Reports => {
-                                self.refresh_day_summary();
-                                self.refresh_financials();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let btn_w = ui.available_width();
+                        for (tab, label, shortcut) in items {
+                            let selected = self.active_tab == tab;
+                            if sidebar_nav_button(ui, btn_w, selected, label, shortcut, p).clicked()
+                            {
+                                self.active_tab = tab;
+                                match tab {
+                                    NavTab::Receipts => self.refresh_receipts(),
+                                    NavTab::Payments => self.refresh_payments(),
+                                    NavTab::Purchase => self.refresh_purchases(),
+                                    NavTab::Sale => self.refresh_sales(),
+                                    NavTab::CreditNotes => self.refresh_credit_notes(),
+                                    NavTab::Journal => self.refresh_journals(),
+                                    NavTab::Ledger => self.refresh_parties(),
+                                    NavTab::Ageing => self.refresh_ageing(),
+                                    NavTab::Crates => self.refresh_crates(),
+                                    NavTab::Dispatch => self.refresh_dispatches(),
+                                    NavTab::Mis => self.refresh_mis(),
+                                    NavTab::Reports => {
+                                        self.refresh_day_summary();
+                                        self.refresh_financials();
+                                    }
+                                    NavTab::Staff => self.refresh_users(),
+                                    NavTab::Masters => self.refresh_masters(),
+                                    NavTab::Settings => {}
+                                }
                             }
-                            NavTab::Staff => self.refresh_users(),
-                            NavTab::Masters => self.refresh_masters(),
-                            NavTab::Settings => {}
-                        }
-                    }
-                }
-
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.add_space(6.0);
-                    ui.hyperlink_to(
-                        RichText::new("Made by Kushagra Karira")
-                            .size(10.5)
-                            .color(p.accent),
-                        AUTHOR_URL,
-                    );
-                    ui.add_space(4.0);
-                    ui.separator();
-                    if ui.small_button("Sign Out").clicked() {
-                        self.sign_out();
-                    }
-                    ui.label(
-                        RichText::new(format!("PC: {}", self.config.workstation_label))
-                            .size(11.0)
-                            .color(p.text_muted),
-                    );
-                    let role_color = match user_role {
-                        UserRole::Admin | UserRole::Root => p.inflow,
-                        UserRole::Accountant => p.accent,
-                        UserRole::Emp => p.text_muted,
-                    };
-                    ui.label(
-                        RichText::new(format!("{}  [{}]", actor_name, user_role.visible_str()))
-                            .size(11.5)
-                            .strong()
-                            .color(role_color),
-                    );
-                    let live_ok = self
-                        .live_connected
-                        .as_ref()
-                        .is_some_and(|f| f.load(Ordering::Relaxed));
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(
-                            RichText::new(&backend_label)
-                                .size(10.5)
-                                .strong()
-                                .color(p.inflow),
-                        );
-                        if live_ok {
-                            ui.label(
-                                RichText::new("● Live")
-                                    .size(10.5)
-                                    .strong()
-                                    .color(p.inflow),
-                            )
-                            .on_hover_text("Multi-PC live auto-refresh active (PostgreSQL LISTEN/NOTIFY)");
-                        } else {
-                            ui.label(
-                                RichText::new("○ Syncing...")
-                                    .size(10.0)
-                                    .color(p.text_muted),
-                            )
-                            .on_hover_text("Reconnecting to live change stream...");
                         }
                     });
-                });
             });
 
         // Bottom status / toast bar
