@@ -59,6 +59,7 @@ impl eframe::App for CountsApp {
         // 1. Database connection screen (shows spinner while auto-connecting)
         if self.backend.is_none() {
             egui::CentralPanel::default().show(ui, |ui| {
+                self.show_update_banner(ui, &ctx, p, true);
                 let action =
                     views::connect::show(ui, &mut self.config, &mut self.connect_state, p);
                 self.handle_connect(action, &ctx);
@@ -314,121 +315,7 @@ impl eframe::App for CountsApp {
 
         // Main workspace
         egui::CentralPanel::default().show(ui, |ui| {
-            // Non-intrusive auto-update banner
-            if !self.update_banner_dismissed {
-                match self.updater.state.clone() {
-                    UpdaterState::Available(info) => {
-                        egui::Frame::new()
-                            .fill(p.bg_card)
-                            .stroke(egui::Stroke::new(1.0, p.accent))
-                            .corner_radius(egui::CornerRadius::same(6))
-                            .inner_margin(egui::Margin::symmetric(12, 8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "New update available: Counts {}",
-                                            info.version
-                                        ))
-                                        .strong()
-                                        .color(p.accent),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.small_button("Later").clicked() {
-                                                self.update_banner_dismissed = true;
-                                            }
-                                            if ui.small_button("Release Notes").clicked() {
-                                                open_url(&info.html_url);
-                                            }
-                                            if is_root
-                                                && info.asset_url.is_some()
-                                                && ui
-                                                    .add(crate::theme::primary_button(
-                                                        "Update Now",
-                                                        p,
-                                                    ))
-                                                    .clicked()
-                                            {
-                                                self.updater.install_in_background(
-                                                    info.clone(),
-                                                    ctx.clone(),
-                                                );
-                                            }
-                                        },
-                                    );
-                                });
-                            });
-                        ui.add_space(6.0);
-                    }
-                    UpdaterState::Downloading { version } => {
-                        egui::Frame::new()
-                            .fill(p.bg_card)
-                            .stroke(egui::Stroke::new(1.0, p.accent))
-                            .corner_radius(egui::CornerRadius::same(6))
-                            .inner_margin(egui::Margin::symmetric(12, 8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.add(egui::Spinner::new().size(14.0).color(p.accent));
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Downloading Counts {version} in background…"
-                                        ))
-                                        .color(p.accent),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.small_button("Hide").clicked() {
-                                                self.update_banner_dismissed = true;
-                                            }
-                                        },
-                                    );
-                                });
-                            });
-                        ui.add_space(6.0);
-                    }
-                    UpdaterState::Installed { version } => {
-                        egui::Frame::new()
-                            .fill(p.bg_card)
-                            .stroke(egui::Stroke::new(1.0, p.inflow))
-                            .corner_radius(egui::CornerRadius::same(6))
-                            .inner_margin(egui::Margin::symmetric(12, 8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Counts {version} is downloaded and ready."
-                                        ))
-                                        .strong()
-                                        .color(p.inflow),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui
-                                                .add(crate::theme::filled_button(
-                                                    "Restart Now",
-                                                    p.inflow,
-                                                ))
-                                                .clicked()
-                                                && let Err(e) = restart_application()
-                                            {
-                                                self.notify(e, true);
-                                            }
-                                        },
-                                    );
-                                });
-                            });
-                        ui.add_space(6.0);
-                    }
-                    _ => {}
-                }
-            }
+            self.show_update_banner(ui, &ctx, p, is_root);
 
             match self.active_tab {
                 NavTab::Receipts => {
@@ -975,6 +862,122 @@ impl CountsApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if cancel_now || !open {
             self.confirm_quit_open = false;
+        }
+    }
+
+    fn show_update_banner(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: Palette,
+        allow_install: bool,
+    ) {
+        if self.update_banner_dismissed {
+            return;
+        }
+        match self.updater.state.clone() {
+            UpdaterState::Available(info) => {
+                egui::Frame::new()
+                    .fill(p.bg_card)
+                    .stroke(egui::Stroke::new(1.0, p.accent))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "New update available: Counts {}",
+                                    info.version
+                                ))
+                                .strong()
+                                .color(p.accent),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("Later").clicked() {
+                                        self.update_banner_dismissed = true;
+                                    }
+                                    if ui.small_button("Release Notes").clicked() {
+                                        open_url(&info.html_url);
+                                    }
+                                    if allow_install
+                                        && info.asset_url.is_some()
+                                        && ui
+                                            .add(crate::theme::primary_button("Update Now", p))
+                                            .clicked()
+                                    {
+                                        self.updater
+                                            .install_in_background(info.clone(), ctx.clone());
+                                    }
+                                },
+                            );
+                        });
+                    });
+                ui.add_space(6.0);
+            }
+            UpdaterState::Downloading { version } => {
+                egui::Frame::new()
+                    .fill(p.bg_card)
+                    .stroke(egui::Stroke::new(1.0, p.accent))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(14.0).color(p.accent));
+                            ui.label(
+                                RichText::new(format!(
+                                    "Downloading Counts {version} in background…"
+                                ))
+                                .color(p.accent),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("Hide").clicked() {
+                                        self.update_banner_dismissed = true;
+                                    }
+                                },
+                            );
+                        });
+                    });
+                ui.add_space(6.0);
+            }
+            UpdaterState::Installed { version } => {
+                egui::Frame::new()
+                    .fill(p.bg_card)
+                    .stroke(egui::Stroke::new(1.0, p.inflow))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Counts {version} is downloaded and ready."
+                                ))
+                                .strong()
+                                .color(p.inflow),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .add(crate::theme::filled_button("Restart Now", p.inflow))
+                                        .clicked()
+                                        && let Err(e) = restart_application()
+                                    {
+                                        self.notify(e, true);
+                                    }
+                                },
+                            );
+                        });
+                    });
+                ui.add_space(6.0);
+            }
+            _ => {}
         }
     }
 }

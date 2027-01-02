@@ -25,8 +25,6 @@ use sqlx::{PgPool, Row};
 use std::time::Duration;
 use uuid::Uuid;
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
-
 mod auth;
 mod backup;
 mod crates;
@@ -66,7 +64,9 @@ impl PostgresStore {
             .connect(database_url)
             .await?;
 
-        MIGRATOR.run(&pool).await?;
+        let mut migrator = sqlx::migrate!("../../migrations");
+        migrator.set_ignore_missing(true);
+        migrator.run(&pool).await?;
         let firm_id = ensure_default_firm_and_accounts(&pool, preferred_firm_id).await?;
         Ok(Self {
             pool,
