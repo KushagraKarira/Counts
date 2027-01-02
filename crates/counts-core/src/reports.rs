@@ -728,6 +728,189 @@ pub fn build_party_fruit_prices(batches: &[crate::auth::BatchRecord]) -> Vec<Par
         .collect()
 }
 
+/// Active fruit inventory lot available for Sale, with supplier, purchase date, purchase rate, and remaining qty.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InventoryLot {
+    pub commodity_name: String,
+    pub lot_no: Option<String>,
+    pub supplier_name: String,
+    pub purchase_date: NaiveDate,
+    pub purchase_rate: Decimal,
+    pub remaining_pkgs: i32,
+    pub remaining_weight: Decimal,
+}
+
+/// Computes currently available inventory lots from posted Direct Purchases minus Direct Sales.
+pub fn build_inventory_lots(trades: &[Trade]) -> Vec<InventoryLot> {
+    struct LotAcc {
+        commodity_name: String,
+        lot_no: Option<String>,
+        supplier_name: String,
+        purchase_date: NaiveDate,
+        pur_pkgs: i32,
+        pur_wt: Decimal,
+        pur_amt: Decimal,
+        pur_basis: Decimal,
+        sale_pkgs: i32,
+        sale_wt: Decimal,
+    }
+
+    let mut lots: Vec<LotAcc> = Vec::new();
+    let mut key_to_idx: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+
+    let mut sorted: Vec<&Trade> = trades
+        .iter()
+        .filter(|t| t.status != TradeStatus::Voided)
+        .collect();
+    sorted.sort_by_key(|t| (t.trade_date, t.bill_no));
+
+    // 1. Accumulate Direct Purchases into lots keyed by (commodity, lot_no or synthetic bill key)
+    for t in &sorted {
+        if t.trade_mode != TradeMode::DirectPurchase {
+            continue;
+        }
+        let supplier = t
+            .seller_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Supplier")
+            .to_string();
+
+        for (line_idx, l) in t.lines.iter().enumerate() {
+            let comm = l.commodity_name.trim();
+            if comm.is_empty() {
+                continue;
+            }
+            let lot_opt = l
+                .lot_no
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let lot_key = lot_opt
+                .clone()
+                .unwrap_or_else(|| format!("__bill_{}_{}", t.id, line_idx));
+            let key = (comm.to_lowercase(), lot_key.to_lowercase());
+
+            let basis = if l.net_weight > Decimal::ZERO {
+                l.net_weight
+            } else {
+                Decimal::from(l.bags_or_crates.max(0))
+            };
+
+            if let Some(&idx) = key_to_idx.get(&key) {
+                let acc = &mut lots[idx];
+                acc.pur_pkgs += l.bags_or_crates;
+                acc.pur_wt += l.net_weight;
+                acc.pur_amt += l.amount;
+                acc.pur_basis += basis;
+                if t.trade_date >= acc.purchase_date {
+                    acc.purchase_date = t.trade_date;
+                    acc.supplier_name = supplier.clone();
+                }
+            } else {
+                let idx = lots.len();
+                key_to_idx.insert(key, idx);
+                lots.push(LotAcc {
+                    commodity_name: comm.to_string(),
+                    lot_no: lot_opt,
+                    supplier_name: supplier.clone(),
+                    purchase_date: t.trade_date,
+                    pur_pkgs: l.bags_or_crates,
+                    pur_wt: l.net_weight,
+                    pur_amt: l.amount,
+                    pur_basis: basis,
+                    sale_pkgs: 0,
+                    sale_wt: Decimal::ZERO,
+                });
+            }
+        }
+    }
+
+    // 2. Deduct Direct Sales (exact lot match first, then FIFO by commodity)
+    for t in &sorted {
+        if t.trade_mode != TradeMode::DirectSale {
+            continue;
+        }
+        for l in &t.lines {
+            let comm = l.commodity_name.trim();
+            if comm.is_empty() {
+                continue;
+            }
+            let lot_opt = l
+                .lot_no
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
+            let mut rem_pkgs = l.bags_or_crates;
+            let mut rem_wt = l.net_weight;
+
+            if let Some(ref lot_str) = lot_opt {
+                let key = (comm.to_lowercase(), lot_str.to_lowercase());
+                if let Some(&idx) = key_to_idx.get(&key) {
+                    let acc = &mut lots[idx];
+                    acc.sale_pkgs += rem_pkgs;
+                    acc.sale_wt += rem_wt;
+                    continue;
+                }
+            }
+
+            // FIFO across remaining lots of the same commodity
+            for acc in &mut lots {
+                if !acc.commodity_name.eq_ignore_ascii_case(comm) {
+                    continue;
+                }
+                let avail_pkgs = (acc.pur_pkgs - acc.sale_pkgs).max(0);
+                let avail_wt = (acc.pur_wt - acc.sale_wt).max(Decimal::ZERO);
+                if avail_pkgs == 0 && avail_wt <= Decimal::ZERO {
+                    continue;
+                }
+                if rem_pkgs > 0 && avail_pkgs > 0 {
+                    let take_p = rem_pkgs.min(avail_pkgs);
+                    acc.sale_pkgs += take_p;
+                    rem_pkgs -= take_p;
+                }
+                if rem_wt > Decimal::ZERO && avail_wt > Decimal::ZERO {
+                    let take_w = rem_wt.min(avail_wt);
+                    acc.sale_wt += take_w;
+                    rem_wt -= take_w;
+                }
+                if rem_pkgs <= 0 && rem_wt <= Decimal::ZERO {
+                    break;
+                }
+            }
+        }
+    }
+
+    lots.into_iter()
+        .filter_map(|a| {
+            let rem_pkgs = a.pur_pkgs - a.sale_pkgs;
+            let rem_wt = (a.pur_wt - a.sale_wt).round_dp(3);
+            if rem_pkgs <= 0 && rem_wt <= Decimal::ZERO {
+                return None;
+            }
+            let purchase_rate = if a.pur_basis > Decimal::ZERO {
+                (a.pur_amt / a.pur_basis).round_dp(2)
+            } else {
+                Decimal::ZERO
+            };
+            Some(InventoryLot {
+                commodity_name: a.commodity_name,
+                lot_no: a.lot_no,
+                supplier_name: a.supplier_name,
+                purchase_date: a.purchase_date,
+                purchase_rate,
+                remaining_pkgs: rem_pkgs,
+                remaining_weight: rem_wt,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -992,5 +1175,82 @@ mod tests {
         let sup = prices.iter().find(|p| !p.is_customer).unwrap();
         assert_eq!(sup.party_name, "Orchard Co");
         assert_eq!(sup.last_price, Decimal::from(80));
+    }
+
+    #[test]
+    fn builds_inventory_lots_with_remaining_qty_and_supplier() {
+        let d1 = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let firm_id = Uuid::new_v4();
+        let now = chrono::Utc::now();
+
+        let pur = Trade {
+            id: Uuid::new_v4(),
+            firm_id,
+            bill_no: 1,
+            bill_prefix: "DP".into(),
+            trade_date: d1,
+            trade_mode: TradeMode::DirectPurchase,
+            seller_party_id: None,
+            seller_name: Some("Himalaya Orchards".into()),
+            buyer_party_id: None,
+            buyer_name: None,
+            gross_amount: Decimal::from(9000),
+            total_charges: Decimal::ZERO,
+            net_amount: Decimal::from(9000),
+            voucher_id: None,
+            status: TradeStatus::Posted,
+            notes: None,
+            created_at: now,
+            lines: vec![TradeLine::compute(
+                "Shimla Apple".into(),
+                Some("L-99".into()),
+                10,
+                Decimal::from(100),
+                Decimal::ZERO,
+                Decimal::from(100),
+                Decimal::from(90),
+            )],
+            charges: Vec::new(),
+        };
+        let sale = Trade {
+            id: Uuid::new_v4(),
+            firm_id,
+            bill_no: 2,
+            bill_prefix: "DS".into(),
+            trade_date: d2,
+            trade_mode: TradeMode::DirectSale,
+            seller_party_id: None,
+            seller_name: None,
+            buyer_party_id: None,
+            buyer_name: Some("City Mart".into()),
+            gross_amount: Decimal::from(4400),
+            total_charges: Decimal::ZERO,
+            net_amount: Decimal::from(4400),
+            voucher_id: None,
+            status: TradeStatus::Posted,
+            notes: None,
+            created_at: now,
+            lines: vec![TradeLine::compute(
+                "Shimla Apple".into(),
+                Some("L-99".into()),
+                4,
+                Decimal::from(40),
+                Decimal::ZERO,
+                Decimal::from(40),
+                Decimal::from(110),
+            )],
+            charges: Vec::new(),
+        };
+
+        let lots = build_inventory_lots(&[pur, sale]);
+        assert_eq!(lots.len(), 1);
+        assert_eq!(lots[0].commodity_name, "Shimla Apple");
+        assert_eq!(lots[0].lot_no.as_deref(), Some("L-99"));
+        assert_eq!(lots[0].supplier_name, "Himalaya Orchards");
+        assert_eq!(lots[0].purchase_date, d1);
+        assert_eq!(lots[0].purchase_rate, Decimal::from(90));
+        assert_eq!(lots[0].remaining_pkgs, 6);
+        assert_eq!(lots[0].remaining_weight, Decimal::from(60));
     }
 }

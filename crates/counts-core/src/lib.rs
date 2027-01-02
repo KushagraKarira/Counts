@@ -64,8 +64,8 @@ pub use ledger::{
 pub use money::{amount_in_words_inr, format_inr, format_inr_plain, parse_amount};
 pub use reports::{
     BatchLotSummary, CommodityDayRow, DayPurchaseSaleSummary, DaySummaryReport, DayTradeRow,
-    FruitStockRow, PartyFruitPriceRow, build_batch_lot_summaries, build_day_summary,
-    build_fruit_stock, build_party_fruit_prices,
+    FruitStockRow, InventoryLot, PartyFruitPriceRow, build_batch_lot_summaries, build_day_summary,
+    build_fruit_stock, build_inventory_lots, build_party_fruit_prices,
 };
 pub use trade::{
     ChargeMode, ChargeSide, NewTradeRequest, Trade, TradeAccounts, TradeCharge, TradeLine,

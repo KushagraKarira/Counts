@@ -291,6 +291,7 @@ pub fn show(
     parties: &[Party],
     party_summaries: &[counts_core::PartyBalanceSummary],
     commodities: &[counts_core::Commodity],
+    inventory_lots: &[counts_core::InventoryLot],
     trades: &[Trade],
     state: &mut TradeSectionState,
     operator_name: &str,
@@ -537,6 +538,7 @@ pub fn show(
                             parties,
                             party_summaries,
                             commodities,
+                            inventory_lots,
                             state,
                             operator_name,
                             workstation,
@@ -550,6 +552,7 @@ pub fn show(
                             ui,
                             parties,
                             commodities,
+                            inventory_lots,
                             state,
                             operator_name,
                             workstation,
@@ -867,6 +870,7 @@ fn show_single_form(
     parties: &[Party],
     party_summaries: &[counts_core::PartyBalanceSummary],
     commodities: &[counts_core::Commodity],
+    inventory_lots: &[counts_core::InventoryLot],
     state: &mut TradeSectionState,
     operator_name: &str,
     workstation: &str,
@@ -1024,15 +1028,27 @@ fn show_single_form(
             let line_count = state.lines.len();
             for (idx, line) in state.lines.iter_mut().enumerate() {
                 let computed = line.to_trade_line();
-                crate::widgets::searchable_fruit_picker(
-                    ui,
-                    &format!("single_fruit_{}_{idx}", state.section as u8),
-                    &mut line.commodity,
-                    Some(&mut line.rate),
-                    commodities,
-                    170.0,
-                    p,
-                );
+                if trade_mode == TradeMode::DirectSale {
+                    crate::widgets::inventory_fruit_picker(
+                        ui,
+                        &format!("single_inv_fruit_{}_{idx}", state.section as u8),
+                        &mut line.commodity,
+                        &mut line.lot_no,
+                        inventory_lots,
+                        170.0,
+                        p,
+                    );
+                } else {
+                    crate::widgets::searchable_fruit_picker(
+                        ui,
+                        &format!("single_fruit_{}_{idx}", state.section as u8),
+                        &mut line.commodity,
+                        Some(&mut line.rate),
+                        commodities,
+                        170.0,
+                        p,
+                    );
+                }
                 ui.add(
                     egui::TextEdit::singleline(&mut line.lot_no)
                         .desired_width(64.0)
@@ -1055,11 +1071,31 @@ fn show_single_form(
                         .size(11.5)
                         .color(p.text_muted),
                 );
-                ui.add(
-                    egui::TextEdit::singleline(&mut line.rate)
-                        .desired_width(76.0)
-                        .hint_text("0.00"),
-                );
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut line.rate)
+                            .desired_width(76.0)
+                            .hint_text("0.00"),
+                    );
+                    if trade_mode == TradeMode::DirectSale
+                        && let Some(lot) =
+                            matching_inventory_lot(inventory_lots, &line.commodity, &line.lot_no)
+                        && computed.rate > Decimal::ZERO
+                        && computed.rate < lot.purchase_rate
+                    {
+                        ui.label(
+                            RichText::new(format!("⚠ < ₹{}", format_inr_plain(lot.purchase_rate)))
+                                .size(10.5)
+                                .strong()
+                                .color(p.outflow),
+                        )
+                        .on_hover_text(format!(
+                            "Below purchase price ₹{} from {}",
+                            format_inr_plain(lot.purchase_rate),
+                            lot.supplier_name
+                        ));
+                    }
+                });
                 ui.label(
                     RichText::new(format_inr_plain(computed.amount))
                         .monospace()
@@ -1236,10 +1272,12 @@ fn show_single_form(
     posted
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_bulk_form(
     ui: &mut egui::Ui,
     parties: &[Party],
     commodities: &[counts_core::Commodity],
+    inventory_lots: &[counts_core::InventoryLot],
     state: &mut TradeSectionState,
     operator_name: &str,
     workstation: &str,
@@ -1259,6 +1297,7 @@ fn show_bulk_form(
     let mut dup_idx = None;
     let mut grand_total = Decimal::ZERO;
     let mut active_rows = 0usize;
+    let mut below_cost_count = 0usize;
 
     egui::ScrollArea::horizontal().show(ui, |ui| {
         egui::Grid::new(("bulk_trade_grid", state.section as u8))
@@ -1302,15 +1341,27 @@ fn show_bulk_form(
                         p,
                     );
 
-                    crate::widgets::searchable_fruit_picker(
-                        ui,
-                        &format!("bulk_fruit_{}_{idx}", state.section as u8),
-                        &mut row.commodity,
-                        Some(&mut row.rate),
-                        commodities,
-                        155.0,
-                        p,
-                    );
+                    if state.section == TradeSection::Sale {
+                        crate::widgets::inventory_fruit_picker(
+                            ui,
+                            &format!("bulk_inv_fruit_{}_{idx}", state.section as u8),
+                            &mut row.commodity,
+                            &mut row.lot_no,
+                            inventory_lots,
+                            155.0,
+                            p,
+                        );
+                    } else {
+                        crate::widgets::searchable_fruit_picker(
+                            ui,
+                            &format!("bulk_fruit_{}_{idx}", state.section as u8),
+                            &mut row.commodity,
+                            Some(&mut row.rate),
+                            commodities,
+                            155.0,
+                            p,
+                        );
+                    }
                     ui.add(
                         egui::TextEdit::singleline(&mut row.lot_no)
                             .desired_width(52.0)
@@ -1325,7 +1376,34 @@ fn show_bulk_form(
                             .size(11.0)
                             .color(p.text_muted),
                     );
-                    ui.add(egui::TextEdit::singleline(&mut row.rate).desired_width(64.0));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut row.rate).desired_width(64.0));
+                        if state.section == TradeSection::Sale
+                            && let Some(lot) = matching_inventory_lot(
+                                inventory_lots,
+                                &row.commodity,
+                                &row.lot_no,
+                            )
+                            && computed.rate > Decimal::ZERO
+                            && computed.rate < lot.purchase_rate
+                        {
+                            below_cost_count += 1;
+                            ui.label(
+                                RichText::new(format!(
+                                    "⚠ < ₹{}",
+                                    format_inr_plain(lot.purchase_rate)
+                                ))
+                                .size(10.5)
+                                .strong()
+                                .color(p.outflow),
+                            )
+                            .on_hover_text(format!(
+                                "Below purchase price ₹{} from {}",
+                                format_inr_plain(lot.purchase_rate),
+                                lot.supplier_name
+                            ));
+                        }
+                    });
                     ui.label(
                         RichText::new(format_inr_plain(computed.amount))
                             .monospace()
@@ -1344,6 +1422,24 @@ fn show_bulk_form(
                 }
             });
     });
+
+    if below_cost_count > 0 {
+        ui.add_space(6.0);
+        egui::Frame::new()
+            .fill(p.warning_bg)
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Warning: {below_cost_count} row(s) are priced lower than their purchase rate."
+                    ))
+                    .size(12.0)
+                    .strong()
+                    .color(p.warning_fg),
+                );
+            });
+    }
 
     if let Some(i) = dup_idx {
         let cloned = state.bulk_rows[i].clone();
@@ -1641,5 +1737,27 @@ fn filter_trades<'a>(section_trades: &[&'a Trade], state: &TradeSectionState) ->
         })
         .collect()
 }
+
+fn matching_inventory_lot<'a>(
+    lots: &'a [counts_core::InventoryLot],
+    commodity: &str,
+    lot_no: &str,
+) -> Option<&'a counts_core::InventoryLot> {
+    let c = commodity.trim();
+    if c.is_empty() {
+        return None;
+    }
+    let l = lot_no.trim();
+    if !l.is_empty()
+        && let Some(found) = lots.iter().find(|x| {
+            x.commodity_name.eq_ignore_ascii_case(c)
+                && x.lot_no.as_deref().unwrap_or("").eq_ignore_ascii_case(l)
+        })
+    {
+        return Some(found);
+    }
+    lots.iter().find(|x| x.commodity_name.eq_ignore_ascii_case(c))
+}
+
 
 

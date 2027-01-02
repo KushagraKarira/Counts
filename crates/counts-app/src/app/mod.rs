@@ -138,6 +138,7 @@ pub struct CountsApp {
     users: Vec<UserAccount>,
     masters_state: MastersState,
     all_commodities: Vec<Commodity>,
+    inventory_lots: Vec<counts_core::InventoryLot>,
     financial_years: Vec<counts_core::FinancialYear>,
     narration_presets: Vec<String>,
     settings_firm_draft: Option<counts_core::Firm>,
@@ -233,6 +234,7 @@ impl CountsApp {
             users: Vec::new(),
             masters_state: MastersState::default(),
             all_commodities: Vec::new(),
+            inventory_lots: Vec::new(),
             financial_years: Vec::new(),
             narration_presets: Vec::new(),
             settings_firm_draft: None,
@@ -433,6 +435,7 @@ impl CountsApp {
         self.staff_state = StaffState::default();
         self.masters_state = MastersState::default();
         self.all_commodities.clear();
+        self.inventory_lots.clear();
         self.financial_years.clear();
         self.settings_firm_draft = None;
         self.settings_state = SettingsState::default();

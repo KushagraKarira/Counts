@@ -237,6 +237,7 @@ impl CountsApp {
             Ok(list) => self.purchase_trades = list,
             Err(e) => self.notify(format!("Failed to load purchases: {e}"), true),
         }
+        self.refresh_inventory_lots();
     }
 
     pub(super) fn refresh_sales(&mut self) {
@@ -246,6 +247,18 @@ impl CountsApp {
         match backend.load_trades_range(self.sale_state.from_date, self.sale_state.to_date) {
             Ok(list) => self.sale_trades = list,
             Err(e) => self.notify(format!("Failed to load sales: {e}"), true),
+        }
+        self.refresh_inventory_lots();
+    }
+
+    pub(super) fn refresh_inventory_lots(&mut self) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        let today = chrono::Local::now().date_naive();
+        let from = chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap_or(today);
+        if let Ok(all_trades) = backend.load_trades_range(from, today) {
+            self.inventory_lots = counts_core::build_inventory_lots(&all_trades);
         }
     }
 

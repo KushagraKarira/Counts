@@ -313,6 +313,162 @@ pub fn searchable_fruit_picker(
     changed
 }
 
+/// Live-filtering dropdown for Sale lines showing fruits currently in inventory,
+/// along with their lot number, supplier, purchase date, purchase rate, and remaining qty.
+pub fn inventory_fruit_picker(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    commodity_text: &mut String,
+    lot_text: &mut String,
+    inventory_lots: &[counts_core::InventoryLot],
+    width: f32,
+    p: Palette,
+) -> Option<counts_core::InventoryLot> {
+    let base_id = ui.make_persistent_id(id_salt);
+    let popup_id = base_id.with("inv_popup");
+
+    let btn_w = 24.0;
+    let text_w = (width - btn_w - 4.0).max(80.0);
+
+    let mut te_resp_opt = None;
+    let mut btn_resp_opt = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let te = ui.add_sized(
+            [text_w, 26.0],
+            egui::TextEdit::singleline(commodity_text).hint_text("Stock fruit / lot..."),
+        );
+        if te.changed() || te.gained_focus() {
+            Popup::open_id(ui.ctx(), popup_id);
+        }
+        let btn = ui
+            .add_sized(
+                [btn_w, 26.0],
+                egui::Button::new(RichText::new("▾").size(12.0).color(p.text_primary))
+                    .fill(p.bg_card)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(CornerRadius::same(6)),
+            )
+            .on_hover_text("Select from fruits currently in inventory");
+        te_resp_opt = Some(te);
+        btn_resp_opt = Some(btn);
+    });
+
+    let (Some(te_resp), Some(btn_resp)) = (te_resp_opt, btn_resp_opt) else {
+        return None;
+    };
+
+    let trimmed = commodity_text.trim();
+    let is_exact_match = inventory_lots
+        .iter()
+        .any(|l| l.commodity_name.eq_ignore_ascii_case(trimmed));
+    let query_lc = if is_exact_match && !te_resp.changed() {
+        String::new()
+    } else {
+        trimmed.to_lowercase()
+    };
+
+    let filtered: Vec<&counts_core::InventoryLot> = inventory_lots
+        .iter()
+        .filter(|l| {
+            if query_lc.is_empty() {
+                return true;
+            }
+            l.commodity_name.to_lowercase().contains(&query_lc)
+                || l.lot_no
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&query_lc)
+                || l.supplier_name.to_lowercase().contains(&query_lc)
+        })
+        .collect();
+
+    let mut should_close = false;
+    let mut picked: Option<counts_core::InventoryLot> = None;
+
+    if !trimmed.is_empty()
+        && !is_exact_match
+        && (te_resp.has_focus() || te_resp.lost_focus())
+        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab))
+        && let Some(top) = filtered.first()
+    {
+        picked = Some((*top).clone());
+        should_close = true;
+    }
+
+    let popup_w = width.max(460.0);
+    Popup::from_toggle_button_response(&btn_resp)
+        .id(popup_id)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .width(popup_w)
+        .show(|ui| {
+            ui.set_min_width(popup_w - 8.0);
+            egui::ScrollArea::vertical()
+                .max_height(240.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if filtered.is_empty() {
+                        ui.label(
+                            RichText::new("No matching stock in inventory.")
+                                .size(12.0)
+                                .color(p.text_muted),
+                        );
+                    } else {
+                        for lot in filtered.iter().take(50) {
+                            let is_sel = commodity_text.eq_ignore_ascii_case(&lot.commodity_name)
+                                && (lot_text.trim().is_empty()
+                                    || lot
+                                        .lot_no
+                                        .as_deref()
+                                        .unwrap_or("")
+                                        .eq_ignore_ascii_case(lot_text.trim()));
+                            let rem_str = if lot.remaining_weight > rust_decimal::Decimal::ZERO {
+                                format!(
+                                    "{} pkg / {} kg",
+                                    lot.remaining_pkgs,
+                                    lot.remaining_weight.normalize()
+                                )
+                            } else {
+                                format!("{} pkg", lot.remaining_pkgs)
+                            };
+                            let meta = format!(
+                                "{} • {} • Buy ₹{} • Rem: {}",
+                                lot.supplier_name,
+                                lot.purchase_date.format("%d-%m-%Y"),
+                                counts_core::format_inr_plain(lot.purchase_rate),
+                                rem_str
+                            );
+                            if picker_row_button(
+                                ui,
+                                is_sel,
+                                lot.lot_no.as_deref(),
+                                &lot.commodity_name,
+                                Some(&meta),
+                                p,
+                            ) {
+                                picked = Some((*lot).clone());
+                                should_close = true;
+                            }
+                        }
+                    }
+                });
+        });
+
+    if let Some(ref lot) = picked {
+        *commodity_text = lot.commodity_name.clone();
+        if let Some(ref ln) = lot.lot_no {
+            *lot_text = ln.clone();
+        }
+    }
+
+    if should_close {
+        Popup::close_id(ui.ctx(), popup_id);
+    }
+
+    picked
+}
+
 fn picker_row_button(
     ui: &mut egui::Ui,
     selected: bool,
