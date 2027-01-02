@@ -646,6 +646,12 @@ impl eframe::App for CountsApp {
                                 apply_theme(&ctx, self.config.theme_mode);
                                 let _ = self.config.save();
                             }
+                            SettingsAction::ApplyDefaultUser => {
+                                self.login_state.apply_default_username(
+                                    self.config.default_login_username.as_deref(),
+                                );
+                                let _ = self.config.save();
+                            }
                             SettingsAction::SaveConfig => {
                                 if self.require_root() {
                                     apply_theme(&ctx, self.config.theme_mode);

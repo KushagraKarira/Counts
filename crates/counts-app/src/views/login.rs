@@ -34,9 +34,11 @@ impl LoginState {
     }
 
     pub fn apply_default_username(&mut self, default_user: Option<&str>) {
-        if let Some(u) = default_user.map(str::trim).filter(|s| !s.is_empty()) {
-            self.username = u.to_string();
-        }
+        self.username = default_user
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("")
+            .to_string();
     }
 
     pub fn clear_secrets(&mut self) {
@@ -289,4 +291,28 @@ fn sign_in_form(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_default_username_sets_trims_and_clears() {
+        let mut st = LoginState::default();
+        st.apply_default_username(Some("  admin  "));
+        assert_eq!(st.username, "admin");
+
+        st.apply_default_username(Some("accountant"));
+        assert_eq!(st.username, "accountant");
+
+        st.apply_default_username(Some("   "));
+        assert_eq!(st.username, "");
+
+        st.apply_default_username(Some("rajesh"));
+        assert_eq!(st.username, "rajesh");
+
+        st.apply_default_username(None);
+        assert_eq!(st.username, "");
+    }
 }

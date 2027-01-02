@@ -29,6 +29,7 @@ pub struct SettingsState {
 pub enum SettingsAction {
     None,
     ApplyTheme,
+    ApplyDefaultUser,
     SaveConfig,
     SaveFirm(Firm),
     Disconnect,
@@ -115,10 +116,10 @@ pub fn show(
         .auto_shrink([false, false])
         .show(ui, |ui| match state.active_tab {
             SettingsTab::General => {
-                // Appearance card (available to every user; auto-saves immediately)
+                // Workstation preferences (available to every user; auto-saves immediately)
                 settings_card(ui, p, |ui| {
                     ui.label(crate::theme::semibold_text(
-                        "Appearance",
+                        "Appearance & Login",
                         15.0,
                         p.text_primary,
                     ));
@@ -155,6 +156,44 @@ pub fn show(
                                 }
                             });
                             ui.end_row();
+
+                            ui.label("Default User");
+                            ui.horizontal(|ui| {
+                                let mut buf = config
+                                    .default_login_username
+                                    .clone()
+                                    .unwrap_or_default();
+                                let field_w = if buf.is_empty() {
+                                    input_w
+                                } else {
+                                    (input_w - 52.0).max(100.0)
+                                };
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut buf)
+                                            .desired_width(field_w)
+                                            .hint_text("Optional (e.g. admin)"),
+                                    )
+                                    .on_hover_text(
+                                        "Prefills this username automatically on the login screen for this PC",
+                                    )
+                                    .changed()
+                                {
+                                    config.default_login_username = if buf.trim().is_empty() {
+                                        None
+                                    } else {
+                                        Some(buf.trim().to_string())
+                                    };
+                                    action = SettingsAction::ApplyDefaultUser;
+                                }
+                                if config.default_login_username.is_some()
+                                    && ui.small_button("Clear").clicked()
+                                {
+                                    config.default_login_username = None;
+                                    action = SettingsAction::ApplyDefaultUser;
+                                }
+                            });
+                            ui.end_row();
                         });
                 });
 
@@ -162,7 +201,7 @@ pub fn show(
                     ui.add_space(12.0);
                     settings_card(ui, p, |ui| {
                         ui.label(crate::theme::semibold_text(
-                            "Counter & Login",
+                            "Counter & Startup",
                             15.0,
                             p.text_primary,
                         ));
@@ -177,39 +216,6 @@ pub fn show(
                                     egui::TextEdit::singleline(&mut config.workstation_label)
                                         .desired_width(input_w),
                                 );
-                                ui.end_row();
-
-                                ui.label("Default User");
-                                ui.horizontal(|ui| {
-                                    let mut buf = config
-                                        .default_login_username
-                                        .clone()
-                                        .unwrap_or_default();
-                                    let field_w = if buf.is_empty() {
-                                        input_w
-                                    } else {
-                                        (input_w - 52.0).max(100.0)
-                                    };
-                                    if ui
-                                        .add(
-                                            egui::TextEdit::singleline(&mut buf)
-                                                .desired_width(field_w)
-                                                .hint_text("Optional (e.g. admin)"),
-                                        )
-                                        .changed()
-                                    {
-                                        config.default_login_username = if buf.trim().is_empty() {
-                                            None
-                                        } else {
-                                            Some(buf.trim().to_string())
-                                        };
-                                    }
-                                    if config.default_login_username.is_some()
-                                        && ui.small_button("Clear").clicked()
-                                    {
-                                        config.default_login_username = None;
-                                    }
-                                });
                                 ui.end_row();
 
                                 ui.label("Startup");
