@@ -583,3 +583,134 @@ pub fn kpi_card(
             ui.label(RichText::new(subtitle).size(10.5).color(p.text_muted));
         });
 }
+
+/// Live-filtering dropdown + Tab/Enter autofill for Voucher / Journal narrations.
+/// Merges firm presets with `counts_core::DEFAULT_NARRATION_PRESETS` and still permits any free text.
+pub fn narration_picker(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    narration: &mut String,
+    presets: &[String],
+    width: f32,
+    hint: &str,
+    p: Palette,
+) -> bool {
+    let mut merged: Vec<String> = Vec::with_capacity(
+        presets.len() + counts_core::DEFAULT_NARRATION_PRESETS.len(),
+    );
+    for item in presets
+        .iter()
+        .map(String::as_str)
+        .chain(counts_core::DEFAULT_NARRATION_PRESETS.iter().copied())
+    {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && !merged.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+            merged.push(trimmed.to_string());
+        }
+    }
+
+    let popup_id = ui.make_persistent_id(("narr_picker_popup", id_salt));
+    let mut changed = false;
+    let mut te_resp_opt: Option<egui::Response> = None;
+    let mut btn_resp_opt: Option<egui::Response> = None;
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let btn_w = 24.0;
+        let input_w = (width - btn_w - 2.0).max(110.0);
+        let te = ui.add_sized(
+            [input_w, 26.0],
+            egui::TextEdit::singleline(narration).hint_text(hint),
+        );
+        if te.changed() {
+            changed = true;
+            Popup::open_id(ui.ctx(), popup_id);
+        }
+        if te.gained_focus() {
+            Popup::open_id(ui.ctx(), popup_id);
+        }
+        let btn = ui
+            .add_sized(
+                [btn_w, 26.0],
+                egui::Button::new(RichText::new("▾").size(12.0).color(p.text_primary))
+                    .fill(p.bg_card)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(CornerRadius::same(6)),
+            )
+            .on_hover_text("Pick or autofill premade narration");
+        te_resp_opt = Some(te);
+        btn_resp_opt = Some(btn);
+    });
+
+    let (Some(te_resp), Some(btn_resp)) = (te_resp_opt, btn_resp_opt) else {
+        return changed;
+    };
+
+    let trimmed_input = narration.trim();
+    let is_exact = merged.iter().any(|m| m.eq_ignore_ascii_case(trimmed_input));
+    let query = if is_exact && !te_resp.changed() {
+        ""
+    } else {
+        trimmed_input
+    };
+
+    let mut filtered: Vec<(&str, u8)> = merged
+        .iter()
+        .map(String::as_str)
+        .filter(|txt| matches_query(query, txt, None))
+        .map(|txt| (txt, rank_match(query, txt, None)))
+        .collect();
+    filtered.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
+
+    let mut should_close = false;
+    let mut picked: Option<String> = None;
+
+    if !trimmed_input.is_empty()
+        && !is_exact
+        && (te_resp.has_focus() || te_resp.lost_focus())
+        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab))
+        && let Some((top, _)) = filtered.first()
+    {
+        picked = Some((*top).to_string());
+        should_close = true;
+    }
+
+    let popup_w = width.max(260.0);
+    Popup::from_toggle_button_response(&btn_resp)
+        .id(popup_id)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .width(popup_w)
+        .show(|ui| {
+            ui.set_min_width(popup_w - 8.0);
+            egui::ScrollArea::vertical()
+                .max_height(210.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if filtered.is_empty() {
+                        ui.label(
+                            RichText::new("No matching presets — custom text will be saved.")
+                                .size(11.5)
+                                .color(p.text_muted),
+                        );
+                    } else {
+                        for (txt, _) in filtered.iter().take(40) {
+                            let is_sel = narration.eq_ignore_ascii_case(txt);
+                            if picker_row_button(ui, is_sel, None, txt, None, p) {
+                                picked = Some((*txt).to_string());
+                                should_close = true;
+                            }
+                        }
+                    }
+                });
+        });
+
+    if let Some(val) = picked {
+        *narration = val;
+        changed = true;
+    }
+    if should_close {
+        Popup::close_id(ui.ctx(), popup_id);
+    }
+
+    changed
+}

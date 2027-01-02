@@ -12,6 +12,7 @@ use crate::views::connect::{ConnectAction, ConnectState};
 use crate::views::crates::{CratesAction, CratesState};
 use crate::views::credit_notes::{CreditNotesAction, CreditNotesState};
 use crate::views::dispatch::{DispatchAction, DispatchState};
+use crate::views::help::HelpState;
 use crate::views::journal::{JournalAction, JournalState};
 use crate::views::login::{LoginAction, LoginState};
 use crate::views::masters::{MastersAction, MastersState};
@@ -76,6 +77,7 @@ enum NavTab {
     Staff,
     Masters,
     Settings,
+    Help,
 }
 
 struct Toast {
@@ -144,6 +146,7 @@ pub struct CountsApp {
     narration_presets: Vec<String>,
     settings_firm_draft: Option<counts_core::Firm>,
     settings_state: SettingsState,
+    help_state: HelpState,
     updater: Updater,
     update_banner_dismissed: bool,
     toast: Option<Toast>,
@@ -241,6 +244,7 @@ impl CountsApp {
             narration_presets: Vec::new(),
             settings_firm_draft: None,
             settings_state: SettingsState::default(),
+            help_state: HelpState::default(),
             updater,
             update_banner_dismissed: false,
             toast: None,

@@ -266,6 +266,7 @@ impl eframe::App for CountsApp {
                     items.push((NavTab::Masters, "Parties & Fruits", Some("F11")));
                 }
                 items.push((NavTab::Settings, "Settings", None));
+                items.push((NavTab::Help, "Help", None));
 
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -296,7 +297,7 @@ impl eframe::App for CountsApp {
                                     }
                                     NavTab::Staff => self.refresh_users(),
                                     NavTab::Masters => self.refresh_masters(),
-                                    NavTab::Settings => {}
+                                    NavTab::Settings | NavTab::Help => {}
                                 }
                             }
                         }
@@ -454,6 +455,7 @@ impl eframe::App for CountsApp {
                             &snap.parties,
                             &list,
                             &bank_vouchers,
+                            &self.narration_presets,
                             &mut self.journal_state,
                             &actor_name,
                             &self.config.workstation_label,
@@ -640,7 +642,10 @@ impl eframe::App for CountsApp {
                         );
                         match action {
                             SettingsAction::None => {}
-                            SettingsAction::SignOut => self.sign_out(),
+                            SettingsAction::ApplyTheme => {
+                                apply_theme(&ctx, self.config.theme_mode);
+                                let _ = self.config.save();
+                            }
                             SettingsAction::SaveConfig => {
                                 if self.require_root() {
                                     apply_theme(&ctx, self.config.theme_mode);
@@ -771,6 +776,9 @@ impl eframe::App for CountsApp {
                             SettingsAction::OpenUrl(url) => open_url(&url),
                         }
                     }
+                }
+                NavTab::Help => {
+                    views::help::show(ui, &mut self.help_state, p);
                 }
             }
         });

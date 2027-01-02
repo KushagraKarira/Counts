@@ -9,8 +9,18 @@ use eframe::egui::{self, RichText};
 use rust_decimal::Decimal;
 use std::str::FromStr;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    FirmAndYear,
+    Printer,
+    BackupAndDb,
+}
+
 #[derive(Default)]
 pub struct SettingsState {
+    pub active_tab: SettingsTab,
     pub confirm_close_fy: Option<FinancialYear>,
     pub confirm_restore: Option<(BackupSummaryInfo, Vec<u8>)>,
     pub restore_error: Option<String>,
@@ -18,10 +28,10 @@ pub struct SettingsState {
 
 pub enum SettingsAction {
     None,
+    ApplyTheme,
     SaveConfig,
     SaveFirm(Firm),
     Disconnect,
-    SignOut,
     TestThermalPrint,
     CloseFinancialYear(uuid::Uuid),
     BackupDatabase,
@@ -52,395 +62,172 @@ pub fn show(
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
 
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(crate::theme::bold_text(
-                "Settings",
-                22.0,
-                p.text_primary,
-            ));
-            ui.label(
-                RichText::new(format!(
-                    "Active database: {backend_label}  •  Signed in: {current_user_label}"
-                ))
+    // Clamp context tab to what current user role can access.
+    match state.active_tab {
+        SettingsTab::General => {}
+        SettingsTab::FirmAndYear | SettingsTab::BackupAndDb => {
+            if !can_admin {
+                state.active_tab = SettingsTab::General;
+            }
+        }
+        SettingsTab::Printer => {
+            if !is_root {
+                state.active_tab = SettingsTab::General;
+            }
+        }
+    }
+
+    ui.vertical(|ui| {
+        ui.label(crate::theme::bold_text("Settings", 22.0, p.text_primary));
+        ui.label(
+            RichText::new(format!("{backend_label}  •  {current_user_label}"))
                 .size(12.0)
                 .color(p.text_muted),
-            );
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Sign Out").clicked() {
-                action = SettingsAction::SignOut;
-            }
-        });
+        );
     });
 
-    if !is_root {
-        ui.add_space(6.0);
-        egui::Frame::new()
-            .fill(p.warning_bg)
-            .corner_radius(egui::CornerRadius::same(6))
-            .inner_margin(egui::Margin::symmetric(12, 6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(
-                        "Locked — contact the system administrator to change the database pointer, software settings, default tax/commission parameters, or install updates.",
-                    )
-                    .color(p.warning_fg)
-                    .size(12.0),
-                );
-            });
+    ui.add_space(10.0);
+
+    // Context-based minimal navigation tabs (only show tabs relevant to user's role)
+    let mut visible_tabs: Vec<(SettingsTab, &str)> = vec![(SettingsTab::General, "General")];
+    if can_admin {
+        visible_tabs.push((SettingsTab::FirmAndYear, "Firm & Year"));
     }
-    ui.add_space(12.0);
+    if is_root {
+        visible_tabs.push((SettingsTab::Printer, "Printer"));
+    }
+    if can_admin {
+        visible_tabs.push((SettingsTab::BackupAndDb, "Backup & DB"));
+    }
+
+    if visible_tabs.len() > 1 {
+        ui.horizontal_wrapped(|ui| {
+            for (tab, label) in visible_tabs {
+                if crate::theme::sub_tab_button(ui, state.active_tab == tab, label, p).clicked() {
+                    state.active_tab = tab;
+                }
+            }
+        });
+        ui.add_space(10.0);
+    }
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.columns(2, |cols| {
-                // Firm profile & default parameters
-                egui::Frame::new()
-                    .fill(p.bg_card)
-                    .stroke(egui::Stroke::new(1.0, p.border))
-                    .corner_radius(egui::CornerRadius::same(8))
-                    .inner_margin(egui::Margin::same(16))
-                    .show(&mut cols[0], |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.set_min_height(330.0);
-                        ui.label(crate::theme::semibold_text(
-                            "Firm Profile",
-                            15.0,
-                            p.text_primary,
-                        ));
-                        ui.add_space(10.0);
-
-                        ui.add_enabled_ui(is_root, |ui| {
-                            let input_w = (ui.available_width() - 150.0).max(140.0);
-                            egui::Grid::new("firm_settings_grid")
-                                .num_columns(2)
-                                .spacing([12.0, 8.0])
-                                .show(ui, |ui| {
-                                    ui.label("Firm Name");
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut firm.name)
-                                            .desired_width(input_w),
-                                    );
-                                    ui.end_row();
-
-                                    opt_row(ui, "Market", &mut firm.mandi_name, input_w);
-                                    opt_row(ui, "Address", &mut firm.address, input_w);
-                                    opt_row(ui, "City", &mut firm.city, input_w);
-                                    opt_row(ui, "Phone", &mut firm.phone, input_w);
-                                    opt_row(ui, "License No.", &mut firm.license_no, input_w);
-                                    opt_row(ui, "GSTIN", &mut firm.gstin, input_w);
-
-                                    ui.label("Commission (%)");
-                                    dec_input(ui, &mut firm.default_arhat_pct, 110.0);
-                                    ui.end_row();
-
-                                    ui.label("Market Fee (%)");
-                                    dec_input(ui, &mut firm.default_mandi_tax_pct, 110.0);
-                                    ui.end_row();
-                                });
-
-                            ui.add_space(14.0);
-                            if ui
-                                .add(crate::theme::primary_button("Save Firm", p))
-                                .clicked()
-                            {
-                                action = SettingsAction::SaveFirm(firm.clone());
-                            }
-                        });
-                    });
-
-                // Workstation & Database
-                egui::Frame::new()
-                    .fill(p.bg_card)
-                    .stroke(egui::Stroke::new(1.0, p.border))
-                    .corner_radius(egui::CornerRadius::same(8))
-                    .inner_margin(egui::Margin::same(16))
-                    .show(&mut cols[1], |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.set_min_height(330.0);
-                        ui.label(crate::theme::semibold_text(
-                            "Workstation & Database",
-                            15.0,
-                            p.text_primary,
-                        ));
-                        ui.add_space(10.0);
-
-                        ui.add_enabled_ui(is_root, |ui| {
-                            let input_w = (ui.available_width() - 140.0).max(140.0);
-                            egui::Grid::new("ws_settings_grid")
-                                .num_columns(2)
-                                .spacing([12.0, 10.0])
-                                .show(ui, |ui| {
-                                    ui.label("Counter Name");
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut config.workstation_label)
-                                            .desired_width(input_w),
-                                    );
-                                    ui.end_row();
-
-                                    ui.label("Default User");
-                                    ui.horizontal(|ui| {
-                                        let mut buf = config
-                                            .default_login_username
-                                            .clone()
-                                            .unwrap_or_default();
-                                        let field_w = if buf.is_empty() {
-                                            input_w
-                                        } else {
-                                            (input_w - 52.0).max(100.0)
-                                        };
-                                        if ui
-                                            .add(
-                                                egui::TextEdit::singleline(&mut buf)
-                                                    .desired_width(field_w)
-                                                    .hint_text("Optional (e.g. admin)"),
-                                            )
-                                            .changed()
-                                        {
-                                            config.default_login_username =
-                                                if buf.trim().is_empty() {
-                                                    None
-                                                } else {
-                                                    Some(buf.trim().to_string())
-                                                };
-                                        }
-                                        if config.default_login_username.is_some()
-                                            && ui.small_button("Clear").clicked()
-                                        {
-                                            config.default_login_username = None;
-                                        }
-                                    });
-                                    ui.end_row();
-
-                                    ui.label("Theme");
-                                    ui.vertical(|ui| {
-                                        egui::ComboBox::from_id_salt("theme_mode_sel")
-                                            .width(input_w)
-                                            .selected_text(config.theme_mode.label())
-                                            .show_ui(ui, |ui| {
-                                                for mode in ThemeMode::ALL {
-                                                    ui.selectable_value(
-                                                        &mut config.theme_mode,
-                                                        mode,
-                                                        mode.label(),
-                                                    );
-                                                }
-                                            });
-                                        if config.theme_mode == ThemeMode::Auto {
-                                            ui.label(
-                                                RichText::new(format!("OS: {os_theme}"))
-                                                    .size(11.0)
-                                                    .color(p.text_muted),
+        .show(ui, |ui| match state.active_tab {
+            SettingsTab::General => {
+                // Appearance card (available to every user; auto-saves immediately)
+                settings_card(ui, p, |ui| {
+                    ui.label(crate::theme::semibold_text(
+                        "Appearance",
+                        15.0,
+                        p.text_primary,
+                    ));
+                    ui.add_space(8.0);
+                    let input_w = (ui.available_width() - 160.0).clamp(180.0, 280.0);
+                    egui::Grid::new("appearance_grid")
+                        .num_columns(2)
+                        .spacing([14.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("Theme");
+                            ui.horizontal_wrapped(|ui| {
+                                let prev = config.theme_mode;
+                                egui::ComboBox::from_id_salt("theme_mode_sel")
+                                    .width(input_w)
+                                    .selected_text(config.theme_mode.label())
+                                    .show_ui(ui, |ui| {
+                                        for mode in ThemeMode::ALL {
+                                            ui.selectable_value(
+                                                &mut config.theme_mode,
+                                                mode,
+                                                mode.label(),
                                             );
                                         }
                                     });
-                                    ui.end_row();
-
-                                    ui.label("Database");
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{}:{}/{}",
-                                                config.host, config.port, config.database
-                                            ))
-                                            .size(12.0)
-                                            .color(p.text_primary),
-                                        );
-                                        ui.add_space(2.0);
-                                        ui.checkbox(
-                                            &mut config.auto_connect,
-                                            "Auto-connect",
-                                        );
-                                        if config.saved_db_password.is_some()
-                                            && ui.small_button("Clear saved password").clicked()
-                                        {
-                                            config.saved_db_password = None;
-                                            config.remember_db_password = false;
-                                            action = SettingsAction::SaveConfig;
-                                        }
-                                    });
-                                    ui.end_row();
-                                });
-
-                            ui.add_space(16.0);
-                            ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .add(crate::theme::primary_button("Save", p))
-                                    .clicked()
-                                {
-                                    action = SettingsAction::SaveConfig;
+                                if config.theme_mode != prev {
+                                    action = SettingsAction::ApplyTheme;
                                 }
-                                if ui.button("Switch DB").clicked() {
-                                    action = SettingsAction::Disconnect;
+                                if config.theme_mode == ThemeMode::Auto {
+                                    ui.label(
+                                        RichText::new(format!("OS: {os_theme}"))
+                                            .size(11.5)
+                                            .color(p.text_muted),
+                                    );
                                 }
                             });
+                            ui.end_row();
                         });
-                    });
-            });
+                });
 
-            ui.add_space(14.0);
-
-            // Dedicated Thermal Printer card
-            egui::Frame::new()
-                .fill(p.bg_card)
-                .stroke(egui::Stroke::new(1.0, p.border))
-                .corner_radius(egui::CornerRadius::same(8))
-                .inner_margin(egui::Margin::same(16))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(crate::theme::semibold_text(
-                                "Thermal Printer",
-                                15.0,
-                                p.text_primary,
-                            ));
-                            ui.label(
-                                RichText::new("58mm or 80mm receipt & slip printing.")
-                                    .size(12.0)
-                                    .color(p.text_muted),
-                            );
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add_enabled(is_root, egui::Button::new("Test Print"))
-                                .clicked()
-                            {
-                                action = SettingsAction::TestThermalPrint;
-                            }
-                        });
-                    });
-
-                    ui.add_space(10.0);
-                    ui.add_enabled_ui(is_root, |ui| {
-                        let input_w = (ui.available_width() - 260.0).clamp(200.0, 420.0);
-                        egui::Grid::new("thermal_printer_grid")
+                if is_root {
+                    ui.add_space(12.0);
+                    settings_card(ui, p, |ui| {
+                        ui.label(crate::theme::semibold_text(
+                            "Counter & Login",
+                            15.0,
+                            p.text_primary,
+                        ));
+                        ui.add_space(8.0);
+                        let input_w = (ui.available_width() - 160.0).clamp(160.0, 320.0);
+                        egui::Grid::new("ws_minimal_grid")
                             .num_columns(2)
-                            .spacing([14.0, 10.0])
+                            .spacing([14.0, 8.0])
                             .show(ui, |ui| {
-                                ui.label("Paper");
-                                egui::ComboBox::from_id_salt("thermal_width_sel")
-                                    .width(220.0)
-                                    .selected_text(if config.thermal_width_mm >= 80 {
-                                        "80 mm (48 cols)"
+                                ui.label("Counter Name");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut config.workstation_label)
+                                        .desired_width(input_w),
+                                );
+                                ui.end_row();
+
+                                ui.label("Default User");
+                                ui.horizontal(|ui| {
+                                    let mut buf = config
+                                        .default_login_username
+                                        .clone()
+                                        .unwrap_or_default();
+                                    let field_w = if buf.is_empty() {
+                                        input_w
                                     } else {
-                                        "58 mm (32 cols)"
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut config.thermal_width_mm,
-                                            58,
-                                            "58 mm (32 cols)",
-                                        );
-                                        ui.selectable_value(
-                                            &mut config.thermal_width_mm,
-                                            80,
-                                            "80 mm (48 cols)",
-                                        );
-                                    });
-                                ui.end_row();
-
-                                ui.label("Mode");
-                                egui::ComboBox::from_id_salt("printer_mode_sel")
-                                    .width(input_w.max(280.0))
-                                    .selected_text(config.printer_mode.label())
-                                    .show_ui(ui, |ui| {
-                                        for m in PrinterMode::ALL {
-                                            ui.selectable_value(
-                                                &mut config.printer_mode,
-                                                m,
-                                                m.label(),
-                                            );
-                                        }
-                                    });
-                                ui.end_row();
-
-                                ui.label("Printer");
-                                let hint = match config.printer_mode {
-                                    PrinterMode::SystemQueue => {
-                                        "Blank = default, or queue name"
-                                    }
-                                    PrinterMode::DevicePath => "/dev/usb/lp0, /dev/rfcomm0, or COM3",
-                                    PrinterMode::RawTcp => "e.g. 192.168.1.50:9100",
-                                    PrinterMode::SaveFile => "Not needed for file export",
-                                };
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(
-                                            &mut config.default_printer_target,
-                                        )
-                                        .desired_width(input_w)
-                                        .hint_text(hint),
-                                    );
-                                    let detect_id = ui.make_persistent_id("detected_printers");
-                                    let mut detected: Vec<String> = ui
-                                        .data_mut(|d| d.get_temp(detect_id).unwrap_or_default());
-                                    if ui.button("Scan").clicked() {
-                                        detected = counts_print::discover_thermal_printers();
-                                        ui.data_mut(|d| {
-                                            d.insert_temp(detect_id, detected.clone())
-                                        });
-                                    }
-                                    if !detected.is_empty() {
-                                        egui::ComboBox::from_id_salt("printer_detected_pick")
-                                            .width(140.0)
-                                            .selected_text("Pick…")
-                                            .show_ui(ui, |ui| {
-                                                for name in &detected {
-                                                    ui.selectable_value(
-                                                        &mut config.default_printer_target,
-                                                        name.clone(),
-                                                        name,
-                                                    );
-                                                }
-                                            });
-                                    }
-                                });
-                                ui.end_row();
-
-                                ui.label("Options");
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new("Copies:").size(12.0).color(p.text_muted));
-                                    let mut copies = config.printer_copies.clamp(1, 5);
+                                        (input_w - 52.0).max(100.0)
+                                    };
                                     if ui
-                                        .add(egui::DragValue::new(&mut copies).range(1..=5))
+                                        .add(
+                                            egui::TextEdit::singleline(&mut buf)
+                                                .desired_width(field_w)
+                                                .hint_text("Optional (e.g. admin)"),
+                                        )
                                         .changed()
                                     {
-                                        config.printer_copies = copies;
+                                        config.default_login_username = if buf.trim().is_empty() {
+                                            None
+                                        } else {
+                                            Some(buf.trim().to_string())
+                                        };
                                     }
-                                    ui.add_space(8.0);
-                                    ui.checkbox(&mut config.printer_auto_cut, "Auto-cut")
-                                        .on_hover_text(
-                                            "Uncheck for manual tear-bar thermal printers",
-                                        );
+                                    if config.default_login_username.is_some()
+                                        && ui.small_button("Clear").clicked()
+                                    {
+                                        config.default_login_username = None;
+                                    }
                                 });
+                                ui.end_row();
+
+                                ui.label("Startup");
+                                ui.checkbox(&mut config.auto_connect, "Auto-connect on launch");
                                 ui.end_row();
                             });
 
-                        ui.add_space(12.0);
-                        if ui
-                            .add(crate::theme::primary_button("Save", p))
-                            .clicked()
-                        {
+                        ui.add_space(10.0);
+                        if ui.add(crate::theme::primary_button("Save", p)).clicked() {
                             action = SettingsAction::SaveConfig;
                         }
                     });
-                });
+                }
 
-            ui.add_space(14.0);
-
-            // Updates & About card
-            egui::Frame::new()
-                .fill(p.bg_card)
-                .stroke(egui::Stroke::new(1.0, p.border))
-                .corner_radius(egui::CornerRadius::same(8))
-                .inner_margin(egui::Margin::same(16))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                // Updates & About card
+                settings_card(ui, p, |ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.vertical(|ui| {
                             ui.label(crate::theme::semibold_text(
                                 "Updates & About",
@@ -472,8 +259,8 @@ pub fn show(
                         });
                     });
 
-                    ui.add_space(8.0);
-                    ui.add_enabled_ui(is_root, |ui| {
+                    if is_root {
+                        ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
                             if ui
                                 .checkbox(&mut config.auto_check_updates, "Auto-check")
@@ -483,16 +270,13 @@ pub fn show(
                             }
                             ui.add_space(12.0);
                             if ui
-                                .checkbox(
-                                    &mut config.auto_download_updates,
-                                    "Auto-download",
-                                )
+                                .checkbox(&mut config.auto_download_updates, "Auto-download")
                                 .changed()
                             {
                                 action = SettingsAction::SaveConfig;
                             }
                         });
-                    });
+                    }
 
                     match updater_state {
                         UpdaterState::Idle => {}
@@ -530,7 +314,7 @@ pub fn show(
                                 .inner_margin(egui::Margin::same(10))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
                                         ui.label(
                                             RichText::new(format!(
                                                 "Update {} is available!",
@@ -641,194 +425,392 @@ pub fn show(
                     ui.add_space(10.0);
                     ui.separator();
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.hyperlink_to(
-                            RichText::new("Made by Kushagra Karira")
-                                .size(12.0)
-                                .color(p.accent),
-                            AUTHOR_URL,
-                        );
+                    ui.hyperlink_to(
+                        RichText::new("Made by Kushagra Karira")
+                            .size(12.0)
+                            .color(p.accent),
+                        AUTHOR_URL,
+                    );
+                });
+            }
+
+            SettingsTab::FirmAndYear => {
+                settings_card(ui, p, |ui| {
+                    ui.label(crate::theme::semibold_text(
+                        "Firm Profile & Commission Defaults",
+                        15.0,
+                        p.text_primary,
+                    ));
+                    ui.add_space(8.0);
+
+                    ui.add_enabled_ui(is_root, |ui| {
+                        let input_w = (ui.available_width() - 180.0).clamp(180.0, 420.0);
+                        egui::Grid::new("firm_settings_grid")
+                            .num_columns(2)
+                            .spacing([14.0, 8.0])
+                            .show(ui, |ui| {
+                                ui.label("Firm Name");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut firm.name)
+                                        .desired_width(input_w),
+                                );
+                                ui.end_row();
+
+                                opt_row(ui, "Market", &mut firm.mandi_name, input_w);
+                                opt_row(ui, "Address", &mut firm.address, input_w);
+                                opt_row(ui, "City", &mut firm.city, input_w);
+                                opt_row(ui, "Phone", &mut firm.phone, input_w);
+                                opt_row(ui, "License No.", &mut firm.license_no, input_w);
+                                opt_row(ui, "GSTIN", &mut firm.gstin, input_w);
+
+                                ui.label("Commission (%)");
+                                dec_input(ui, &mut firm.default_arhat_pct, 110.0);
+                                ui.end_row();
+
+                                ui.label("Market Fee (%)");
+                                dec_input(ui, &mut firm.default_mandi_tax_pct, 110.0);
+                                ui.end_row();
+                            });
+
+                        if is_root {
+                            ui.add_space(12.0);
+                            if ui
+                                .add(crate::theme::primary_button("Save Firm", p))
+                                .clicked()
+                            {
+                                action = SettingsAction::SaveFirm(firm.clone());
+                            }
+                        }
                     });
                 });
 
-            if can_admin {
-                ui.add_space(14.0);
-
-                // Financial Years (1 April - 31 March)
-                egui::Frame::new()
-                    .fill(p.bg_card)
-                    .stroke(egui::Stroke::new(1.0, p.border))
-                    .corner_radius(egui::CornerRadius::same(8))
-                    .inner_margin(egui::Margin::same(16))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(crate::theme::semibold_text(
-                            "Financial Years",
-                            15.0,
-                            p.text_primary,
-                        ));
-                        ui.label(
-                            RichText::new(
-                                "Closing a financial year locks all entries in that year and opens the next year starting 1 April.",
-                            )
-                            .size(12.0)
-                            .color(p.text_muted),
-                        );
-                        ui.add_space(8.0);
-                        egui::Grid::new("settings_fy_grid")
-                            .striped(true)
-                            .spacing([18.0, 6.0])
-                            .show(ui, |ui| {
-                                for h in ["Financial Year", "Start", "End", "Status", "Action"] {
-                                    ui.label(RichText::new(h).strong().size(11.5).color(p.text_muted));
+                ui.add_space(12.0);
+                settings_card(ui, p, |ui| {
+                    ui.label(crate::theme::semibold_text(
+                        "Financial Years",
+                        15.0,
+                        p.text_primary,
+                    ));
+                    ui.label(
+                        RichText::new(
+                            "Closing a financial year locks entries in that year and opens the next year on 1 April.",
+                        )
+                        .size(12.0)
+                        .color(p.text_muted),
+                    );
+                    ui.add_space(8.0);
+                    egui::Grid::new("settings_fy_grid")
+                        .striped(true)
+                        .spacing([18.0, 6.0])
+                        .show(ui, |ui| {
+                            for h in ["Financial Year", "Start", "End", "Status", "Action"] {
+                                ui.label(RichText::new(h).strong().size(11.5).color(p.text_muted));
+                            }
+                            ui.end_row();
+                            for fy in financial_years {
+                                ui.label(RichText::new(&fy.label).strong().size(12.5));
+                                ui.label(fy.start_date.format("%d-%m-%Y").to_string());
+                                ui.label(fy.end_date.format("%d-%m-%Y").to_string());
+                                let (st_lbl, st_col) = if fy.is_closed {
+                                    ("Closed", p.text_muted)
+                                } else {
+                                    ("Open", p.inflow)
+                                };
+                                ui.label(RichText::new(st_lbl).strong().color(st_col));
+                                if !fy.is_closed && ui.small_button("Close FY").clicked() {
+                                    state.confirm_close_fy = Some(fy.clone());
+                                } else if fy.is_closed {
+                                    ui.label(RichText::new("—").color(p.text_muted));
                                 }
                                 ui.end_row();
-                                for fy in financial_years {
-                                    ui.label(RichText::new(&fy.label).strong().size(12.5));
-                                    ui.label(fy.start_date.format("%d-%m-%Y").to_string());
-                                    ui.label(fy.end_date.format("%d-%m-%Y").to_string());
-                                    let (st_lbl, st_col) = if fy.is_closed {
-                                        ("Closed", p.text_muted)
-                                    } else {
-                                        ("Open", p.inflow)
-                                    };
-                                    ui.label(RichText::new(st_lbl).strong().color(st_col));
-                                    if !fy.is_closed
-                                        && ui.small_button("Close FY").clicked()
-                                    {
-                                        state.confirm_close_fy = Some(fy.clone());
-                                    } else if fy.is_closed {
-                                        ui.label(RichText::new("—").color(p.text_muted));
-                                    }
-                                    ui.end_row();
-                                }
-                            });
+                            }
+                        });
+                });
+            }
+
+            SettingsTab::Printer => {
+                settings_card(ui, p, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(crate::theme::semibold_text(
+                                "Thermal Printer",
+                                15.0,
+                                p.text_primary,
+                            ));
+                            ui.label(
+                                RichText::new("58mm or 80mm receipt & slip printing.")
+                                    .size(12.0)
+                                    .color(p.text_muted),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .button("Test Print")
+                                .on_hover_text("Send a test slip to the configured thermal printer")
+                                .clicked()
+                            {
+                                action = SettingsAction::TestThermalPrint;
+                            }
+                        });
                     });
 
-                ui.add_space(14.0);
+                    ui.add_space(10.0);
+                    let input_w = (ui.available_width() - 240.0).clamp(200.0, 420.0);
+                    egui::Grid::new("thermal_printer_grid")
+                        .num_columns(2)
+                        .spacing([14.0, 10.0])
+                        .show(ui, |ui| {
+                            ui.label("Paper");
+                            egui::ComboBox::from_id_salt("thermal_width_sel")
+                                .width(220.0)
+                                .selected_text(if config.thermal_width_mm >= 80 {
+                                    "80 mm (48 cols)"
+                                } else {
+                                    "58 mm (32 cols)"
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut config.thermal_width_mm,
+                                        58,
+                                        "58 mm (32 cols)",
+                                    );
+                                    ui.selectable_value(
+                                        &mut config.thermal_width_mm,
+                                        80,
+                                        "80 mm (48 cols)",
+                                    );
+                                });
+                            ui.end_row();
 
-                // Backup & Restore
-                egui::Frame::new()
-                    .fill(p.bg_card)
-                    .stroke(egui::Stroke::new(1.0, p.border))
-                    .corner_radius(egui::CornerRadius::same(8))
-                    .inner_margin(egui::Margin::same(16))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
+                            ui.label("Mode");
+                            egui::ComboBox::from_id_salt("printer_mode_sel")
+                                .width(input_w.max(280.0))
+                                .selected_text(config.printer_mode.label())
+                                .show_ui(ui, |ui| {
+                                    for m in PrinterMode::ALL {
+                                        ui.selectable_value(
+                                            &mut config.printer_mode,
+                                            m,
+                                            m.label(),
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label("Printer");
+                            let hint = match config.printer_mode {
+                                PrinterMode::SystemQueue => "Blank = default, or queue name",
+                                PrinterMode::DevicePath => "/dev/usb/lp0, /dev/rfcomm0, or COM3",
+                                PrinterMode::RawTcp => "e.g. 192.168.1.50:9100",
+                                PrinterMode::SaveFile => "Not needed for file export",
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut config.default_printer_target)
+                                        .desired_width(input_w)
+                                        .hint_text(hint),
+                                );
+                                let detect_id = ui.make_persistent_id("detected_printers");
+                                let mut detected: Vec<String> =
+                                    ui.data_mut(|d| d.get_temp(detect_id).unwrap_or_default());
+                                if ui.button("Scan").clicked() {
+                                    detected = counts_print::discover_thermal_printers();
+                                    ui.data_mut(|d| d.insert_temp(detect_id, detected.clone()));
+                                }
+                                if !detected.is_empty() {
+                                    egui::ComboBox::from_id_salt("printer_detected_pick")
+                                        .width(140.0)
+                                        .selected_text("Pick…")
+                                        .show_ui(ui, |ui| {
+                                            for name in &detected {
+                                                ui.selectable_value(
+                                                    &mut config.default_printer_target,
+                                                    name.clone(),
+                                                    name,
+                                                );
+                                            }
+                                        });
+                                }
+                            });
+                            ui.end_row();
+
+                            ui.label("Options");
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Copies:").size(12.0).color(p.text_muted));
+                                let mut copies = config.printer_copies.clamp(1, 5);
+                                if ui
+                                    .add(egui::DragValue::new(&mut copies).range(1..=5))
+                                    .changed()
+                                {
+                                    config.printer_copies = copies;
+                                }
+                                ui.add_space(8.0);
+                                ui.checkbox(&mut config.printer_auto_cut, "Auto-cut")
+                                    .on_hover_text("Uncheck for manual tear-bar thermal printers");
+                            });
+                            ui.end_row();
+                        });
+
+                    ui.add_space(12.0);
+                    if ui.add(crate::theme::primary_button("Save", p)).clicked() {
+                        action = SettingsAction::SaveConfig;
+                    }
+                });
+            }
+
+            SettingsTab::BackupAndDb => {
+                settings_card(ui, p, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(crate::theme::semibold_text(
+                                "Backup & Restore",
+                                15.0,
+                                p.text_primary,
+                            ));
+                            ui.label(
+                                RichText::new(
+                                    "Export a full database snapshot or restore from a backup file.",
+                                )
+                                .size(12.0)
+                                .color(p.text_muted),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Restore…").clicked() {
+                                state.restore_error = None;
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("Counts Backup JSON", &["json"])
+                                    .pick_file()
+                                {
+                                    match std::fs::read(&path) {
+                                        Ok(bytes) => match inspect_backup_bytes(&bytes) {
+                                            Ok(info) => {
+                                                state.confirm_restore = Some((info, bytes));
+                                            }
+                                            Err(e) => {
+                                                state.restore_error = Some(e.to_string());
+                                            }
+                                        },
+                                        Err(e) => {
+                                            state.restore_error =
+                                                Some(format!("Could not read file: {e}"));
+                                        }
+                                    }
+                                }
+                            }
+                            if ui
+                                .add(crate::theme::primary_button("Backup", p))
+                                .clicked()
+                            {
+                                action = SettingsAction::BackupDatabase;
+                            }
+                        });
+                    });
+                    if let Some(ref err) = state.restore_error {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(err).color(p.outflow).size(12.0));
+                    }
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .checkbox(&mut config.auto_backup_enabled, "Hourly auto-backup")
+                            .changed()
+                        {
+                            let _ = config.save();
+                        }
+                        ui.separator();
+                        ui.label(RichText::new("Keep last:").size(12.0).color(p.text_muted));
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut config.auto_backup_keep_count)
+                                    .range(1..=168)
+                                    .suffix(" backups"),
+                            )
+                            .changed()
+                        {
+                            let _ = config.save();
+                        }
+                        if ui.small_button("Backup Now").clicked() {
+                            action = SettingsAction::RunAutoBackupNow;
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Auto-backup folder:")
+                                .size(12.0)
+                                .color(p.text_muted),
+                        );
+                        let mut dir_text = if config.auto_backup_dir.trim().is_empty() {
+                            config.effective_backup_dir().to_string_lossy().to_string()
+                        } else {
+                            config.auto_backup_dir.clone()
+                        };
+                        let dir_w = (ui.available_width() - 220.0).clamp(160.0, 380.0);
+                        if ui
+                            .add(egui::TextEdit::singleline(&mut dir_text).desired_width(dir_w))
+                            .changed()
+                        {
+                            config.auto_backup_dir = dir_text;
+                            let _ = config.save();
+                        }
+                        if ui.small_button("Browse…").clicked()
+                            && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                        {
+                            config.auto_backup_dir = folder.to_string_lossy().to_string();
+                            let _ = config.save();
+                        }
+                        if ui
+                            .small_button("Open Folder")
+                            .on_hover_text("Open auto-backup folder in file manager")
+                            .clicked()
+                        {
+                            action = SettingsAction::OpenBackupFolder;
+                        }
+                    });
+                    if let Some(status) = last_auto_backup_status {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(status).size(11.5).color(p.text_muted));
+                    }
+                });
+
+                if is_root {
+                    ui.add_space(12.0);
+                    settings_card(ui, p, |ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(crate::theme::semibold_text(
-                                    "Backup & Restore",
+                                    "Database Connection",
                                     15.0,
                                     p.text_primary,
                                 ));
                                 ui.label(
-                                    RichText::new(
-                                        "Export a full database snapshot or restore from a backup file.",
-                                    )
+                                    RichText::new(format!(
+                                        "{}:{}/{}",
+                                        config.host, config.port, config.database
+                                    ))
+                                    .monospace()
                                     .size(12.0)
                                     .color(p.text_muted),
                                 );
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.button("Restore…").clicked() {
-                                    state.restore_error = None;
-                                    if let Some(path) = rfd::FileDialog::new()
-                                        .add_filter("Counts Backup JSON", &["json"])
-                                        .pick_file()
-                                    {
-                                        match std::fs::read(&path) {
-                                            Ok(bytes) => match inspect_backup_bytes(&bytes) {
-                                                Ok(info) => {
-                                                    state.confirm_restore = Some((info, bytes));
-                                                }
-                                                Err(e) => {
-                                                    state.restore_error = Some(e.to_string());
-                                                }
-                                            },
-                                            Err(e) => {
-                                                state.restore_error =
-                                                    Some(format!("Could not read file: {e}"));
-                                            }
-                                        }
-                                    }
+                                if ui.button("Switch DB").clicked() {
+                                    action = SettingsAction::Disconnect;
                                 }
-                                if ui
-                                    .add(crate::theme::primary_button("Backup", p))
-                                    .clicked()
+                                if config.saved_db_password.is_some()
+                                    && ui.button("Clear Saved Password").clicked()
                                 {
-                                    action = SettingsAction::BackupDatabase;
+                                    config.saved_db_password = None;
+                                    config.remember_db_password = false;
+                                    action = SettingsAction::SaveConfig;
                                 }
                             });
                         });
-                        if let Some(ref err) = state.restore_error {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(err).color(p.outflow).size(12.0));
-                        }
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .checkbox(
-                                    &mut config.auto_backup_enabled,
-                                    "Hourly auto-backup",
-                                )
-                                .changed()
-                            {
-                                let _ = config.save();
-                            }
-                            ui.separator();
-                            ui.label(RichText::new("Keep last:").size(12.0).color(p.text_muted));
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut config.auto_backup_keep_count)
-                                        .range(1..=168)
-                                        .suffix(" backups"),
-                                )
-                                .changed()
-                            {
-                                let _ = config.save();
-                            }
-                            if ui.small_button("Backup Now").clicked() {
-                                action = SettingsAction::RunAutoBackupNow;
-                            }
-                        });
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Auto-backup folder:").size(12.0).color(p.text_muted));
-                            let mut dir_text = if config.auto_backup_dir.trim().is_empty() {
-                                config.effective_backup_dir().to_string_lossy().to_string()
-                            } else {
-                                config.auto_backup_dir.clone()
-                            };
-                            let dir_w = (ui.available_width() - 180.0).clamp(160.0, 380.0);
-                            if ui
-                                .add(egui::TextEdit::singleline(&mut dir_text).desired_width(dir_w))
-                                .changed()
-                            {
-                                config.auto_backup_dir = dir_text;
-                                let _ = config.save();
-                            }
-                            if ui.small_button("Browse…").clicked()
-                                && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                            {
-                                config.auto_backup_dir = folder.to_string_lossy().to_string();
-                                let _ = config.save();
-                            }
-                            if ui
-                                .small_button("Open Folder")
-                                .on_hover_text("Open auto-backup folder in file manager")
-                                .clicked()
-                            {
-                                action = SettingsAction::OpenBackupFolder;
-                            }
-                        });
-                        if let Some(status) = last_auto_backup_status {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(status).size(11.5).color(p.text_muted));
-                        }
                     });
+                }
             }
         });
 
@@ -921,6 +903,18 @@ pub fn show(
     }
 
     action
+}
+
+fn settings_card(ui: &mut egui::Ui, p: Palette, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(p.bg_card)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui);
+        });
 }
 
 fn dec_input(ui: &mut egui::Ui, value: &mut Decimal, width: f32) {

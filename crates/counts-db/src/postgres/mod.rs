@@ -498,6 +498,19 @@ async fn seed_firm_defaults(pool: &PgPool, firm_id: Uuid) -> Result<(), DbError>
         .await?;
     }
 
+    for preset in counts_core::DEFAULT_NARRATION_PRESETS {
+        sqlx::query(
+            r#"INSERT INTO narration_presets (id, firm_id, kind, text)
+               VALUES ($1, $2, 'all', $3)
+               ON CONFLICT (firm_id, text) DO NOTHING"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(firm_id)
+        .bind(*preset)
+        .execute(pool)
+        .await?;
+    }
+
     // Seed hidden recovery 'root' account (password: 'toor') so an admin can
     // always recover access if staff accounts or passwords are misconfigured.
     let root_hash = hash_password("toor")?;

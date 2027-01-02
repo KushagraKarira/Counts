@@ -396,37 +396,14 @@ pub fn show(
             action = VoucherViewAction::ChangeDateRange { from, to: today };
         }
         ui.separator();
-        ui.add(
-            egui::TextEdit::singleline(&mut state.from_text)
-                .desired_width(88.0)
-                .hint_text("YYYY-MM-DD"),
-        );
-        ui.label("to");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.to_text)
-                .desired_width(88.0)
-                .hint_text("YYYY-MM-DD"),
-        );
-        if ui.small_button("Apply").clicked() {
-            match (
-                NaiveDate::parse_from_str(state.from_text.trim(), "%Y-%m-%d"),
-                NaiveDate::parse_from_str(state.to_text.trim(), "%Y-%m-%d"),
-            ) {
-                (Ok(f), Ok(t)) if f <= t => {
-                    state.from_date = f;
-                    state.to_date = t;
-                    state.date_error = None;
-                    action = VoucherViewAction::ChangeDateRange { from: f, to: t };
-                }
-                _ => {
-                    state.date_error = Some("Use valid YYYY-MM-DD dates (From <= To).".into());
-                }
-            }
+        let mut from = state.from_date;
+        let mut to = state.to_date;
+        if crate::theme::date_range_selectors(ui, ("voucher_range", state.section as u8), &mut from, &mut to)
+        {
+            state.set_dates(from, to);
+            action = VoucherViewAction::ChangeDateRange { from, to };
         }
     });
-    if let Some(ref err) = state.date_error {
-        ui.label(RichText::new(err).color(p.outflow).size(11.5));
-    }
 
     ui.add_space(10.0);
 
@@ -608,10 +585,14 @@ pub fn show(
                                                 .desired_width(95.0)
                                                 .hint_text("UTR/Ref"),
                                         );
-                                        ui.add(
-                                            egui::TextEdit::singleline(&mut row.narration)
-                                                .desired_width(160.0)
-                                                .hint_text("Narration"),
+                                        crate::widgets::narration_picker(
+                                            ui,
+                                            &format!("bulk_rcp_narr_{idx}"),
+                                            &mut row.narration,
+                                            narration_presets,
+                                            175.0,
+                                            "Narration",
+                                            p,
                                         );
                                         ui.add(
                                             egui::TextEdit::singleline(&mut row.notes)
@@ -765,28 +746,15 @@ pub fn show(
                 ui.horizontal_wrapped(|ui| {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Narration").size(11.5).color(p.text_muted));
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut state.narration)
-                                    .desired_width(250.0)
-                                    .hint_text("e.g. Settlement against invoice / balance"),
-                            );
-                            if !narration_presets.is_empty() {
-                                egui::ComboBox::from_id_salt(format!(
-                                    "narr_preset_{}",
-                                    state.section as u8
-                                ))
-                                .selected_text("Preset")
-                                .width(72.0)
-                                .show_ui(ui, |ui| {
-                                    for np in narration_presets {
-                                        if ui.selectable_label(false, np).clicked() {
-                                            state.narration = np.clone();
-                                        }
-                                    }
-                                });
-                            }
-                        });
+                        crate::widgets::narration_picker(
+                            ui,
+                            &format!("single_narr_picker_{}", state.section as u8),
+                            &mut state.narration,
+                            narration_presets,
+                            310.0,
+                            "Type or pick (Tab autofills)",
+                            p,
+                        );
                     });
                     ui.add_space(6.0);
                     ui.vertical(|ui| {

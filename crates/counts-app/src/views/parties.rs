@@ -690,33 +690,12 @@ pub fn show(
                         action = PartiesAction::ApplyDateRange { from: start, to: today };
                     }
                     ui.separator();
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.from_text)
-                            .desired_width(88.0)
-                            .hint_text("YYYY-MM-DD"),
-                    );
-                    ui.label("to");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.to_text)
-                            .desired_width(88.0)
-                            .hint_text("YYYY-MM-DD"),
-                    );
-                    if ui.small_button("Apply").clicked() {
-                        match (
-                            NaiveDate::parse_from_str(state.from_text.trim(), "%Y-%m-%d"),
-                            NaiveDate::parse_from_str(state.to_text.trim(), "%Y-%m-%d"),
-                        ) {
-                            (Ok(f), Ok(t)) if f <= t => {
-                                state.from_date = f;
-                                state.to_date = t;
-                                state.date_error = None;
-                                action = PartiesAction::ApplyDateRange { from: f, to: t };
-                            }
-                            _ => {
-                                state.date_error =
-                                    Some("Use valid YYYY-MM-DD dates (From <= To).".into());
-                            }
-                        }
+                    let mut from = state.from_date;
+                    let mut to = state.to_date;
+                    if crate::theme::date_range_selectors(ui, "party_stmt_range", &mut from, &mut to)
+                    {
+                        state.set_dates(from, to);
+                        action = PartiesAction::ApplyDateRange { from, to };
                     }
                 });
 

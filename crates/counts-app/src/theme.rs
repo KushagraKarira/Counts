@@ -503,48 +503,34 @@ fn to_naive_date(d: jiff::civil::Date) -> Option<chrono::NaiveDate> {
     chrono::NaiveDate::from_ymd_opt(d.year() as i32, d.month() as u32, d.day() as u32)
 }
 
-/// Renders a date text input alongside a calendar popup selector using the given format.
+/// Renders a merged date button that opens a calendar selector popup and syncs back into `date_text`.
 pub fn date_input_with_format(
     ui: &mut egui::Ui,
     id_salt: impl egui::AsIdSalt,
     date_text: &mut String,
-    width: f32,
+    _width: f32,
     fmt: &str,
 ) -> bool {
     let naive = chrono::NaiveDate::parse_from_str(date_text.trim(), "%Y-%m-%d")
         .or_else(|_| chrono::NaiveDate::parse_from_str(date_text.trim(), "%d-%m-%Y"))
         .unwrap_or_else(|_| chrono::Local::now().date_naive());
     let mut jdate = to_jiff_date(naive);
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if ui
-            .add(
-                egui::TextEdit::singleline(date_text)
-                    .desired_width(width)
-                    .hint_text("YYYY-MM-DD"),
+    let picked = ui
+        .push_id(id_salt, |ui| {
+            ui.add(
+                egui_extras::DatePickerButton::new(&mut jdate)
+                    .format("%d %b %Y")
+                    .show_icon(true),
             )
-            .changed()
-        {
-            changed = true;
-        }
-        let picked = ui
-            .push_id(id_salt, |ui| {
-                ui.add(
-                    egui_extras::DatePickerButton::new(&mut jdate)
-                        .format("%d %b")
-                        .show_icon(true),
-                )
-            })
-            .inner;
-        if picked.changed()
-            && let Some(nd) = to_naive_date(jdate)
-        {
-            *date_text = nd.format(fmt).to_string();
-            changed = true;
-        }
-    });
-    changed
+        })
+        .inner;
+    if picked.changed()
+        && let Some(nd) = to_naive_date(jdate)
+    {
+        *date_text = nd.format(fmt).to_string();
+        return true;
+    }
+    false
 }
 
 /// Renders a standalone calendar selector button for a `NaiveDate`.
@@ -570,6 +556,30 @@ pub fn date_selector(
         return true;
     }
     false
+}
+
+/// Renders merged From / To calendar selector buttons that auto-clamp `from <= to`.
+pub fn date_range_selectors(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt + Copy,
+    from: &mut chrono::NaiveDate,
+    to: &mut chrono::NaiveDate,
+) -> bool {
+    let mut changed = false;
+    if date_selector(ui, (id_salt, "from"), from) {
+        if *from > *to {
+            *to = *from;
+        }
+        changed = true;
+    }
+    ui.label("–");
+    if date_selector(ui, (id_salt, "to"), to) {
+        if *to < *from {
+            *from = *to;
+        }
+        changed = true;
+    }
+    changed
 }
 
 /// Renders a single-line search bar that automatically gains focus when Ctrl+F (Cmd+F) is pressed.

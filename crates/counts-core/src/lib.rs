@@ -73,9 +73,9 @@ pub use trade::{
     TradeMode, TradeStatus, TradeTotals, build_trade_voucher, compute_trade_totals,
 };
 pub use voucher::{
-    CashbookSummary, JournalLineRequest, ManualJournalRequest, NewVoucherRequest, PaymentMode,
-    Voucher, VoucherEntry, VoucherStatus, VoucherType, build_balanced_entries,
-    build_manual_journal_entries,
+    CashbookSummary, DEFAULT_NARRATION_PRESETS, JournalLineRequest, ManualJournalRequest,
+    NewVoucherRequest, PaymentMode, Voucher, VoucherEntry, VoucherStatus, VoucherType,
+    build_balanced_entries, build_manual_journal_entries,
 };
 
 use thiserror::Error;

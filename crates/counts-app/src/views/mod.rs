@@ -4,6 +4,7 @@ pub mod crates;
 pub mod credit_notes;
 pub mod dispatch;
 pub mod financials_ui;
+pub mod help;
 pub mod journal;
 pub mod login;
 pub mod masters;

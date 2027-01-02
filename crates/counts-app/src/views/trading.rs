@@ -443,37 +443,14 @@ pub fn show(
             action = TradeViewAction::ChangeDateRange { from, to: today };
         }
         ui.separator();
-        ui.add(
-            egui::TextEdit::singleline(&mut state.from_text)
-                .desired_width(88.0)
-                .hint_text("YYYY-MM-DD"),
-        );
-        ui.label("to");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.to_text)
-                .desired_width(88.0)
-                .hint_text("YYYY-MM-DD"),
-        );
-        if ui.small_button("Apply").clicked() {
-            match (
-                NaiveDate::parse_from_str(state.from_text.trim(), "%Y-%m-%d"),
-                NaiveDate::parse_from_str(state.to_text.trim(), "%Y-%m-%d"),
-            ) {
-                (Ok(f), Ok(t)) if f <= t => {
-                    state.from_date = f;
-                    state.to_date = t;
-                    state.date_error = None;
-                    action = TradeViewAction::ChangeDateRange { from: f, to: t };
-                }
-                _ => {
-                    state.date_error = Some("Use valid YYYY-MM-DD dates (From <= To).".into());
-                }
-            }
+        let mut from = state.from_date;
+        let mut to = state.to_date;
+        if crate::theme::date_range_selectors(ui, ("trade_range", state.section as u8), &mut from, &mut to)
+        {
+            state.set_dates(from, to);
+            action = TradeViewAction::ChangeDateRange { from, to };
         }
     });
-    if let Some(ref err) = state.date_error {
-        ui.label(RichText::new(err).color(p.outflow).size(11.5));
-    }
 
     ui.add_space(10.0);
 

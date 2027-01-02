@@ -241,28 +241,10 @@ pub fn show(
                 action = apply(state, from, today);
             }
             ui.separator();
-            ui.label(RichText::new("From").size(11.5).color(p.text_muted));
-            crate::theme::date_input_with_picker(
-                ui,
-                "reports_fin_from",
-                &mut state.fin_from_text,
-                92.0,
-            );
-            ui.label(RichText::new("To").size(11.5).color(p.text_muted));
-            crate::theme::date_input_with_picker(
-                ui,
-                "reports_fin_to",
-                &mut state.fin_to_text,
-                92.0,
-            );
-            if ui.small_button("Apply").clicked()
-                && let (Ok(f), Ok(t)) = (
-                    NaiveDate::parse_from_str(state.fin_from_text.trim(), "%Y-%m-%d"),
-                    NaiveDate::parse_from_str(state.fin_to_text.trim(), "%Y-%m-%d"),
-                )
-                && f <= t
-            {
-                action = apply(state, f, t);
+            let mut from = state.fin_from;
+            let mut to = state.fin_to;
+            if crate::theme::date_range_selectors(ui, "reports_fin_range", &mut from, &mut to) {
+                action = apply(state, from, to);
             }
         });
         ui.add_space(10.0);

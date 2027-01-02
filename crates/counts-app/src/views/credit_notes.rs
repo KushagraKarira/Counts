@@ -313,10 +313,21 @@ pub fn show(
 
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Reason").size(11.5).color(p.text_muted));
-                        ui.add_sized(
-                            [260.0, 26.0],
-                            egui::TextEdit::singleline(&mut state.reason)
-                                .hint_text("e.g. Damaged boxes, rate allowance"),
+                        let cn_presets = vec![
+                            "Rate difference / quality allowance".to_string(),
+                            "Shortage / weight loss adjustment".to_string(),
+                            "Damaged boxes / crates return".to_string(),
+                            "Goods returned by buyer".to_string(),
+                            "Spoilage / grading claim".to_string(),
+                        ];
+                        crate::widgets::narration_picker(
+                            ui,
+                            "cn_reason_picker",
+                            &mut state.reason,
+                            &cn_presets,
+                            260.0,
+                            "e.g. Damaged boxes, rate allowance",
+                            p,
                         );
                     });
 

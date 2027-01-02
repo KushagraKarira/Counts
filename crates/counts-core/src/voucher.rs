@@ -4,6 +4,26 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Built-in premade narrations available for fast counter entry and autofill.
+pub const DEFAULT_NARRATION_PRESETS: &[&str] = &[
+    "Cash received against sales bill",
+    "UPI / QR settlement received",
+    "NEFT / RTGS bank receipt",
+    "Part payment received on account",
+    "Full & final bill settlement",
+    "Crate deposit / bardana refund",
+    "Payment to farmer / supplier",
+    "Advance paid to grower (Udhaar)",
+    "Freight & transport charges paid",
+    "Loading / unloading & hamali paid",
+    "Mandi fee & market cess paid",
+    "Cold storage rent paid",
+    "Rate difference / quality allowance",
+    "Shortage / weight loss adjustment",
+    "Commission & arhat adjustment",
+    "Round-off / opening adjustment",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VoucherType {
