@@ -66,7 +66,7 @@ pub fn discover_thermal_printers() -> Vec<String> {
 }
 
 /// Prepares raw ESC/POS bytes for the configured tear-bar / auto-cutter behavior.
-/// Manual-tear printers like **Seznik DEV** work best with `auto_cut = false` (strips `GS V` cut commands).
+/// Manual-tear thermal printers work best with `auto_cut = false` (strips `GS V` cut commands).
 pub fn prepare_escpos_payload(raw: &[u8], copies: u8, auto_cut: bool) -> Vec<u8> {
     let base = if auto_cut {
         raw.to_vec()
@@ -106,7 +106,7 @@ fn strip_cut_commands(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Sends raw ESC/POS bytes directly to a thermal printer (Seznik DEV, POS-58, 80mm LAN/USB/BT).
+/// Sends raw ESC/POS bytes directly to a thermal printer (58mm/80mm USB, Bluetooth, or LAN).
 pub fn send_escpos_raw(
     transport: ThermalTransport,
     target: &str,
@@ -249,7 +249,7 @@ fn send_via_system_queue(queue: &str, payload: &[u8]) -> Result<String, String> 
         }
         if needed == 0 {
             return Err(
-                "No default printer found. Select your Seznik DEV printer in Settings.".into(),
+                "No default printer found. Select your thermal printer in Settings.".into(),
             );
         }
         let mut buf = vec![0u16; needed as usize];
@@ -262,7 +262,7 @@ fn send_via_system_queue(queue: &str, payload: &[u8]) -> Result<String, String> 
         let name = String::from_utf16_lossy(&buf[..end]).trim().to_string();
         if name.is_empty() {
             return Err(
-                "No default printer found. Select your Seznik DEV printer in Settings.".into(),
+                "No default printer found. Select your thermal printer in Settings.".into(),
             );
         }
         Ok(name)
@@ -376,7 +376,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strips_cut_commands_for_manual_tear_printers_like_seznik_dev() {
+    fn strips_cut_commands_for_manual_tear_thermal_printers() {
         let raw = vec![0x1B, 0x40, b'H', b'i', 0x0A, 0x1D, 0x56, 0x42, 0x00];
         let manual = prepare_escpos_payload(&raw, 1, false);
         assert!(!manual.windows(2).any(|w| w == [0x1D, 0x56]));

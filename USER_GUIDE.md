@@ -94,7 +94,7 @@ To quickly load your **fruits, customers, suppliers, transporters, direct & indi
 - **Staff & Roles (`F9`):** Create, edit, change/clear passwords, or delete staff accounts.
 - **Settings & Updates:**
   - **Theme:** Auto (follow OS), Light, or Dark.
-  - **Thermal Printer:** Configure 58mm (Seznik DEV) or 80mm, OS queue / device node / raw TCP (`IP:9100`), copies, and auto-cut.
+  - **Thermal Printer:** Configure 58mm or 80mm, OS queue / device node / raw TCP (`IP:9100`), copies, and auto-cut.
   - **Financial Year:** Close the current FY and roll opening balances into the new `1 April – 31 March` year.
   - **Backup & Restore:** One-click JSON backup, restore with confirmation preview, and **Scheduled Auto-Backup Every Hour** with configurable folder and retention count.
 

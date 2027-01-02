@@ -38,7 +38,7 @@ impl ThemeMode {
 #[serde(rename_all = "snake_case")]
 pub enum PrinterMode {
     /// Sends raw ESC/POS bytes to an OS printer queue (Windows driver / CUPS `lp -d <name> -o raw`).
-    /// Recommended for Seznik DEV over USB Type-C with driver installed.
+    /// Recommended for USB/Bluetooth thermal printers with OS driver installed.
     #[default]
     SystemQueue,
     /// Writes raw ESC/POS bytes directly to a device node / COM port (e.g. `/dev/usb/lp0`, `/dev/rfcomm0`, `COM3`).
@@ -136,11 +136,11 @@ impl Default for AppConfig {
             active_firm_id: None,
             theme_mode: ThemeMode::Auto,
             dark_mode: None,
-            thermal_width_mm: 58, // Seznik DEV (58mm / 2 inch, 32 cols)
+            thermal_width_mm: 58, // 58mm / 2 inch, 32 cols
             default_printer_target: String::new(),
             printer_mode: PrinterMode::SystemQueue,
             printer_copies: 1,
-            printer_auto_cut: false, // Seznik DEV uses manual tear bar
+            printer_auto_cut: false, // Manual tear bar by default
             auto_check_updates: true,
             auto_download_updates: true,
             auto_backup_enabled: true,

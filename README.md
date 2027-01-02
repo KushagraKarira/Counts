@@ -16,7 +16,7 @@ Native desktop accounting app for **mandi wholesale & commission agents**, built
 - **Ledger & Ageing:** Party statements (`F6`), bill-wise allocations & overdue ageing (`F12`), PDF export, CSV export, and WhatsApp summaries.
 - **Operations:** Returnable Crates & Boxes (`F7`), Transporter / Vehicle Dispatch, and MIS Batch Tracking (`F8`, `admin`).
 - **Reports & Admin:** Day Summary, P&L, Balance Sheet, Trial Balance, Expense Breakdown (`F10`), Staff & Roles (`F9`), and Parties & Fruits (`F11`).
-- **Multi-PC & Printing:** Live PostgreSQL `LISTEN/NOTIFY` auto-refresh across counter PCs, async ESC/POS thermal printing (58/80mm, Seznik DEV ready, direct Win32/CUPS spooler), and nightly GitHub Releases auto-updates.
+- **Multi-PC & Printing:** Live PostgreSQL `LISTEN/NOTIFY` auto-refresh across counter PCs, async ESC/POS thermal printing (58/80mm, direct Win32/CUPS spooler), and nightly GitHub Releases auto-updates.
 - **Exact Math:** `rust_decimal` + `NUMERIC(14,2)` double-entry ledger with advisory-locked numbering and an `audit_log`.
 
 ## Build from Source

@@ -322,8 +322,9 @@ impl eframe::App for CountsApp {
                             .fill(p.bg_card)
                             .stroke(egui::Stroke::new(1.0, p.accent))
                             .corner_radius(egui::CornerRadius::same(6))
-                            .inner_margin(egui::Margin::symmetric(12, 6))
+                            .inner_margin(egui::Margin::symmetric(12, 8))
                             .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(format!(
@@ -333,19 +334,31 @@ impl eframe::App for CountsApp {
                                         .strong()
                                         .color(p.accent),
                                     );
-                                    if is_root
-                                        && info.asset_url.is_some()
-                                        && ui.small_button("Update Now").clicked()
-                                    {
-                                        self.updater
-                                            .install_in_background(info.clone(), ctx.clone());
-                                    }
-                                    if ui.small_button("Release Notes").clicked() {
-                                        open_url(&info.html_url);
-                                    }
-                                    if ui.small_button("Later").clicked() {
-                                        self.update_banner_dismissed = true;
-                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("Later").clicked() {
+                                                self.update_banner_dismissed = true;
+                                            }
+                                            if ui.small_button("Release Notes").clicked() {
+                                                open_url(&info.html_url);
+                                            }
+                                            if is_root
+                                                && info.asset_url.is_some()
+                                                && ui
+                                                    .add(crate::theme::primary_button(
+                                                        "Update Now",
+                                                        p,
+                                                    ))
+                                                    .clicked()
+                                            {
+                                                self.updater.install_in_background(
+                                                    info.clone(),
+                                                    ctx.clone(),
+                                                );
+                                            }
+                                        },
+                                    );
                                 });
                             });
                         ui.add_space(6.0);
@@ -355,19 +368,25 @@ impl eframe::App for CountsApp {
                             .fill(p.bg_card)
                             .stroke(egui::Stroke::new(1.0, p.accent))
                             .corner_radius(egui::CornerRadius::same(6))
-                            .inner_margin(egui::Margin::symmetric(12, 6))
+                            .inner_margin(egui::Margin::symmetric(12, 8))
                             .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     ui.add(egui::Spinner::new().size(14.0).color(p.accent));
                                     ui.label(
                                         RichText::new(format!(
-                                            "Downloading Counts {version} in background..."
+                                            "Downloading Counts {version} in background…"
                                         ))
                                         .color(p.accent),
                                     );
-                                    if ui.small_button("Hide").clicked() {
-                                        self.update_banner_dismissed = true;
-                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("Hide").clicked() {
+                                                self.update_banner_dismissed = true;
+                                            }
+                                        },
+                                    );
                                 });
                             });
                         ui.add_space(6.0);
@@ -377,8 +396,9 @@ impl eframe::App for CountsApp {
                             .fill(p.bg_card)
                             .stroke(egui::Stroke::new(1.0, p.inflow))
                             .corner_radius(egui::CornerRadius::same(6))
-                            .inner_margin(egui::Margin::symmetric(12, 6))
+                            .inner_margin(egui::Margin::symmetric(12, 8))
                             .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(format!(
@@ -387,11 +407,21 @@ impl eframe::App for CountsApp {
                                         .strong()
                                         .color(p.inflow),
                                     );
-                                    if ui.small_button("Restart Now").clicked()
-                                        && let Err(e) = restart_application()
-                                    {
-                                        self.notify(e, true);
-                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(crate::theme::filled_button(
+                                                    "Restart Now",
+                                                    p.inflow,
+                                                ))
+                                                .clicked()
+                                                && let Err(e) = restart_application()
+                                            {
+                                                self.notify(e, true);
+                                            }
+                                        },
+                                    );
                                 });
                             });
                         ui.add_space(6.0);

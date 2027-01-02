@@ -113,7 +113,7 @@ pub fn show(
                         ui.add_space(10.0);
 
                         ui.add_enabled_ui(is_root, |ui| {
-                            let input_w = (ui.available_width() - 140.0).max(150.0);
+                            let input_w = (ui.available_width() - 150.0).max(140.0);
                             egui::Grid::new("firm_settings_grid")
                                 .num_columns(2)
                                 .spacing([12.0, 8.0])
@@ -141,7 +141,7 @@ pub fn show(
                                     ui.end_row();
                                 });
 
-                            ui.add_space(12.0);
+                            ui.add_space(14.0);
                             if ui
                                 .add(crate::theme::primary_button("Save Firm Profile", p))
                                 .clicked()
@@ -151,7 +151,7 @@ pub fn show(
                         });
                     });
 
-                // Workstation, DB pointer & printer config
+                // Workstation, Appearance & DB Pointer
                 egui::Frame::new()
                     .fill(p.bg_card)
                     .stroke(egui::Stroke::new(1.0, p.border))
@@ -161,14 +161,14 @@ pub fn show(
                         ui.set_width(ui.available_width());
                         ui.set_min_height(330.0);
                         ui.label(crate::theme::semibold_text(
-                            "Workstation, Printing & DB Pointer",
+                            "Workstation, Appearance & Database",
                             15.0,
                             p.text_primary,
                         ));
                         ui.add_space(10.0);
 
                         ui.add_enabled_ui(is_root, |ui| {
-                            let input_w = (ui.available_width() - 140.0).max(150.0);
+                            let input_w = (ui.available_width() - 140.0).max(140.0);
                             egui::Grid::new("ws_settings_grid")
                                 .num_columns(2)
                                 .spacing([12.0, 10.0])
@@ -178,112 +178,6 @@ pub fn show(
                                         egui::TextEdit::singleline(&mut config.workstation_label)
                                             .desired_width(input_w),
                                     );
-                                    ui.end_row();
-
-                                    ui.label("Thermal Paper");
-                                    ui.horizontal_wrapped(|ui| {
-                                        egui::ComboBox::from_id_salt("thermal_width_sel")
-                                            .width((input_w - 110.0).max(115.0))
-                                            .selected_text(format!("{} mm", config.thermal_width_mm))
-                                            .show_ui(ui, |ui| {
-                                                ui.selectable_value(
-                                                    &mut config.thermal_width_mm,
-                                                    58,
-                                                    "58 mm (32 cols — Seznik DEV)",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut config.thermal_width_mm,
-                                                    80,
-                                                    "80 mm (48 cols)",
-                                                );
-                                            });
-                                        if ui
-                                            .small_button("Seznik DEV")
-                                            .on_hover_text("Apply recommended preset: 58mm, manual tear, OS Queue")
-                                            .clicked()
-                                        {
-                                            config.thermal_width_mm = 58;
-                                            config.printer_mode = PrinterMode::SystemQueue;
-                                            config.printer_auto_cut = false;
-                                        }
-                                    });
-                                    ui.end_row();
-
-                                    ui.label("Printer Mode");
-                                    egui::ComboBox::from_id_salt("printer_mode_sel")
-                                        .width(input_w)
-                                        .selected_text(config.printer_mode.label())
-                                        .show_ui(ui, |ui| {
-                                            for m in PrinterMode::ALL {
-                                                ui.selectable_value(
-                                                    &mut config.printer_mode,
-                                                    m,
-                                                    m.label(),
-                                                );
-                                            }
-                                        });
-                                    ui.end_row();
-
-                                    ui.label("Printer Target");
-                                    ui.vertical(|ui| {
-                                        let hint = match config.printer_mode {
-                                            PrinterMode::SystemQueue => {
-                                                "Blank = default, or e.g. SEZNIK DEV"
-                                            }
-                                            PrinterMode::DevicePath => {
-                                                "/dev/usb/lp0, /dev/rfcomm0, or COM3"
-                                            }
-                                            PrinterMode::RawTcp => "e.g. 192.168.1.50:9100",
-                                            PrinterMode::SaveFile => "Not needed for file export",
-                                        };
-                                        ui.horizontal(|ui| {
-                                            ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut config.default_printer_target,
-                                                )
-                                                .desired_width((input_w - 64.0).max(110.0))
-                                                .hint_text(hint),
-                                            );
-                                            let detect_id = ui.make_persistent_id("detected_printers");
-                                            let mut detected: Vec<String> = ui
-                                                .data_mut(|d| d.get_temp(detect_id).unwrap_or_default());
-                                            if ui.small_button("Scan").clicked() {
-                                                detected = counts_print::discover_thermal_printers();
-                                                ui.data_mut(|d| {
-                                                    d.insert_temp(detect_id, detected.clone())
-                                                });
-                                            }
-                                            if !detected.is_empty() {
-                                                egui::ComboBox::from_id_salt("printer_detected_pick")
-                                                    .width(60.0)
-                                                    .selected_text("Pick")
-                                                    .show_ui(ui, |ui| {
-                                                        for name in &detected {
-                                                            ui.selectable_value(
-                                                                &mut config.default_printer_target,
-                                                                name.clone(),
-                                                                name,
-                                                            );
-                                                        }
-                                                    });
-                                            }
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new("Copies:").size(11.5).color(p.text_muted));
-                                            let mut copies = config.printer_copies.clamp(1, 5);
-                                            if ui
-                                                .add(egui::DragValue::new(&mut copies).range(1..=5))
-                                                .changed()
-                                            {
-                                                config.printer_copies = copies;
-                                            }
-                                            ui.checkbox(&mut config.printer_auto_cut, "Auto-cut")
-                                                .on_hover_text("Leave unchecked for Seznik DEV (manual tear bar)");
-                                            if ui.small_button("Test Print").clicked() {
-                                                action = SettingsAction::TestThermalPrint;
-                                            }
-                                        });
-                                    });
                                     ui.end_row();
 
                                     ui.label("Appearance");
@@ -317,9 +211,10 @@ pub fn show(
                                                 "{}:{}/{}",
                                                 config.host, config.port, config.database
                                             ))
-                                            .size(11.5)
-                                            .color(p.text_muted),
+                                            .size(12.0)
+                                            .color(p.text_primary),
                                         );
+                                        ui.add_space(2.0);
                                         ui.checkbox(
                                             &mut config.auto_connect,
                                             "Auto-connect on startup",
@@ -331,19 +226,6 @@ pub fn show(
                                             config.remember_db_password = false;
                                             action = SettingsAction::SaveConfig;
                                         }
-                                    });
-                                    ui.end_row();
-
-                                    ui.label("Updates");
-                                    ui.vertical(|ui| {
-                                        ui.checkbox(
-                                            &mut config.auto_check_updates,
-                                            "Auto-check on startup",
-                                        );
-                                        ui.checkbox(
-                                            &mut config.auto_download_updates,
-                                            "Auto-download updates in background",
-                                        );
                                     });
                                     ui.end_row();
                                 });
@@ -366,6 +248,157 @@ pub fn show(
                         });
                     });
             });
+
+            ui.add_space(14.0);
+
+            // Dedicated Thermal Printer card
+            egui::Frame::new()
+                .fill(p.bg_card)
+                .stroke(egui::Stroke::new(1.0, p.border))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(16))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(crate::theme::semibold_text(
+                                "Thermal Printer (ESC/POS)",
+                                15.0,
+                                p.text_primary,
+                            ));
+                            ui.label(
+                                RichText::new(
+                                    "Configure 58mm or 80mm receipt & slip printing via OS queue, USB/COM port, or raw TCP.",
+                                )
+                                .size(12.0)
+                                .color(p.text_muted),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(is_root, egui::Button::new("Test Print"))
+                                .clicked()
+                            {
+                                action = SettingsAction::TestThermalPrint;
+                            }
+                        });
+                    });
+
+                    ui.add_space(10.0);
+                    ui.add_enabled_ui(is_root, |ui| {
+                        let input_w = (ui.available_width() - 260.0).clamp(200.0, 420.0);
+                        egui::Grid::new("thermal_printer_grid")
+                            .num_columns(2)
+                            .spacing([14.0, 10.0])
+                            .show(ui, |ui| {
+                                ui.label("Paper Width");
+                                egui::ComboBox::from_id_salt("thermal_width_sel")
+                                    .width(220.0)
+                                    .selected_text(if config.thermal_width_mm >= 80 {
+                                        "80 mm (48 cols)"
+                                    } else {
+                                        "58 mm (32 cols)"
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut config.thermal_width_mm,
+                                            58,
+                                            "58 mm (32 cols)",
+                                        );
+                                        ui.selectable_value(
+                                            &mut config.thermal_width_mm,
+                                            80,
+                                            "80 mm (48 cols)",
+                                        );
+                                    });
+                                ui.end_row();
+
+                                ui.label("Printer Mode");
+                                egui::ComboBox::from_id_salt("printer_mode_sel")
+                                    .width(input_w.max(280.0))
+                                    .selected_text(config.printer_mode.label())
+                                    .show_ui(ui, |ui| {
+                                        for m in PrinterMode::ALL {
+                                            ui.selectable_value(
+                                                &mut config.printer_mode,
+                                                m,
+                                                m.label(),
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+
+                                ui.label("Printer Target");
+                                let hint = match config.printer_mode {
+                                    PrinterMode::SystemQueue => {
+                                        "Blank = default, or printer queue name"
+                                    }
+                                    PrinterMode::DevicePath => "/dev/usb/lp0, /dev/rfcomm0, or COM3",
+                                    PrinterMode::RawTcp => "e.g. 192.168.1.50:9100",
+                                    PrinterMode::SaveFile => "Not needed for file export",
+                                };
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut config.default_printer_target,
+                                        )
+                                        .desired_width(input_w)
+                                        .hint_text(hint),
+                                    );
+                                    let detect_id = ui.make_persistent_id("detected_printers");
+                                    let mut detected: Vec<String> = ui
+                                        .data_mut(|d| d.get_temp(detect_id).unwrap_or_default());
+                                    if ui.button("Scan").clicked() {
+                                        detected = counts_print::discover_thermal_printers();
+                                        ui.data_mut(|d| {
+                                            d.insert_temp(detect_id, detected.clone())
+                                        });
+                                    }
+                                    if !detected.is_empty() {
+                                        egui::ComboBox::from_id_salt("printer_detected_pick")
+                                            .width(140.0)
+                                            .selected_text("Pick detected…")
+                                            .show_ui(ui, |ui| {
+                                                for name in &detected {
+                                                    ui.selectable_value(
+                                                        &mut config.default_printer_target,
+                                                        name.clone(),
+                                                        name,
+                                                    );
+                                                }
+                                            });
+                                    }
+                                });
+                                ui.end_row();
+
+                                ui.label("Print Options");
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("Copies:").size(12.0).color(p.text_muted));
+                                    let mut copies = config.printer_copies.clamp(1, 5);
+                                    if ui
+                                        .add(egui::DragValue::new(&mut copies).range(1..=5))
+                                        .changed()
+                                    {
+                                        config.printer_copies = copies;
+                                    }
+                                    ui.add_space(8.0);
+                                    ui.checkbox(&mut config.printer_auto_cut, "Auto-cut paper")
+                                        .on_hover_text(
+                                            "Uncheck for manual tear-bar thermal printers",
+                                        );
+                                });
+                                ui.end_row();
+                            });
+
+                        ui.add_space(12.0);
+                        if ui
+                            .add(crate::theme::primary_button("Save Printer Settings", p))
+                            .clicked()
+                        {
+                            action = SettingsAction::SaveConfig;
+                        }
+                    });
+                });
 
             ui.add_space(14.0);
 
@@ -409,93 +442,184 @@ pub fn show(
                         });
                     });
 
-            ui.add_space(8.0);
-            match updater_state {
-                UpdaterState::Idle => {}
-                UpdaterState::Checking => {
-                    ui.label(RichText::new("Checking GitHub Releases...").color(p.text_muted));
-                }
-                UpdaterState::UpToDate => {
-                    ui.label(RichText::new("You are on the latest version.").color(p.inflow));
-                }
-                UpdaterState::NoReleasesYet => {
-                    ui.label(
-                        RichText::new("No published GitHub releases yet.")
-                            .color(p.text_muted),
-                    );
-                }
-                UpdaterState::Available(info) => {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("Update {} is available!", info.version))
-                                .strong()
-                                .color(p.accent),
-                        );
-                        if is_root
-                            && info.asset_url.is_some()
-                            && ui
-                                .add(
-                                    crate::theme::primary_button("Download & Install", p),
+                    ui.add_space(8.0);
+                    ui.add_enabled_ui(is_root, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .checkbox(&mut config.auto_check_updates, "Auto-check on startup")
+                                .changed()
+                            {
+                                action = SettingsAction::SaveConfig;
+                            }
+                            ui.add_space(12.0);
+                            if ui
+                                .checkbox(
+                                    &mut config.auto_download_updates,
+                                    "Auto-download updates in background",
                                 )
-                                .clicked()
-                        {
-                            action = SettingsAction::InstallUpdate(info.clone());
-                        }
-                        if ui.button("Open Release").clicked() {
-                            action = SettingsAction::OpenUrl(info.html_url.clone());
-                        }
+                                .changed()
+                            {
+                                action = SettingsAction::SaveConfig;
+                            }
+                        });
                     });
-                    if !info.notes.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(info.notes.chars().take(400).collect::<String>())
-                                .size(12.0)
-                                .color(p.text_muted),
-                        );
-                    }
-                }
-                UpdaterState::Downloading { version } => {
-                    ui.label(
-                        RichText::new(format!(
-                            "Downloading & verifying Counts {version}..."
-                        ))
-                        .color(p.accent),
-                    );
-                }
-                UpdaterState::Installed { version } => {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "Updated to {version}. Restart to apply."
-                            ))
-                            .strong()
-                            .color(p.inflow),
-                        );
-                        if ui
-                            .add(crate::theme::filled_button("Restart Now", p.inflow))
-                            .clicked()
-                        {
-                            action = SettingsAction::RestartApp;
-                        }
-                    });
-                }
-                UpdaterState::Error(err) => {
-                    ui.label(RichText::new(err).color(p.outflow).size(12.0));
-                }
-            }
 
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.hyperlink_to(
-                    RichText::new("Made by Kushagra Karira")
-                        .size(12.0)
-                        .color(p.accent),
-                    AUTHOR_URL,
-                );
-            });
-            });
+                    match updater_state {
+                        UpdaterState::Idle => {}
+                        UpdaterState::Checking => {
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Spinner::new().size(14.0).color(p.accent));
+                                ui.label(
+                                    RichText::new("Checking GitHub Releases…").color(p.text_muted),
+                                );
+                            });
+                        }
+                        UpdaterState::UpToDate => {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "You are on the latest version (v{CURRENT_VERSION})."
+                                ))
+                                .color(p.inflow),
+                            );
+                        }
+                        UpdaterState::NoReleasesYet => {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("No published GitHub releases yet.")
+                                    .color(p.text_muted),
+                            );
+                        }
+                        UpdaterState::Available(info) => {
+                            ui.add_space(8.0);
+                            egui::Frame::new()
+                                .fill(p.bg_subtle)
+                                .stroke(egui::Stroke::new(1.0, p.accent))
+                                .corner_radius(egui::CornerRadius::same(6))
+                                .inner_margin(egui::Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Update {} is available!",
+                                                info.version
+                                            ))
+                                            .strong()
+                                            .color(p.accent),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.button("Open Release").clicked() {
+                                                    action = SettingsAction::OpenUrl(
+                                                        info.html_url.clone(),
+                                                    );
+                                                }
+                                                if is_root
+                                                    && info.asset_url.is_some()
+                                                    && ui
+                                                        .add(crate::theme::primary_button(
+                                                            "Download & Install",
+                                                            p,
+                                                        ))
+                                                        .clicked()
+                                                {
+                                                    action = SettingsAction::InstallUpdate(
+                                                        info.clone(),
+                                                    );
+                                                }
+                                            },
+                                        );
+                                    });
+                                    if !info.notes.is_empty() {
+                                        ui.add_space(4.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(
+                                                    info.notes
+                                                        .chars()
+                                                        .take(400)
+                                                        .collect::<String>(),
+                                                )
+                                                .size(12.0)
+                                                .color(p.text_muted),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                });
+                        }
+                        UpdaterState::Downloading { version } => {
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Spinner::new().size(14.0).color(p.accent));
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Downloading & verifying Counts {version}…"
+                                    ))
+                                    .color(p.accent),
+                                );
+                            });
+                        }
+                        UpdaterState::Installed { version } => {
+                            ui.add_space(8.0);
+                            egui::Frame::new()
+                                .fill(p.bg_subtle)
+                                .stroke(egui::Stroke::new(1.0, p.inflow))
+                                .corner_radius(egui::CornerRadius::same(6))
+                                .inner_margin(egui::Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Updated to {version}. Restart to apply."
+                                            ))
+                                            .strong()
+                                            .color(p.inflow),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add(crate::theme::filled_button(
+                                                        "Restart Now",
+                                                        p.inflow,
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    action = SettingsAction::RestartApp;
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                        }
+                        UpdaterState::Error(err) => {
+                            ui.add_space(8.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(err).color(p.outflow).size(12.0),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    }
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.hyperlink_to(
+                            RichText::new("Made by Kushagra Karira")
+                                .size(12.0)
+                                .color(p.accent),
+                            AUTHOR_URL,
+                        );
+                    });
+                });
 
             if can_admin {
                 ui.add_space(14.0);
@@ -648,8 +772,9 @@ pub fn show(
                             } else {
                                 config.auto_backup_dir.clone()
                             };
+                            let dir_w = (ui.available_width() - 90.0).clamp(180.0, 420.0);
                             if ui
-                                .add(egui::TextEdit::singleline(&mut dir_text).desired_width(300.0))
+                                .add(egui::TextEdit::singleline(&mut dir_text).desired_width(dir_w))
                                 .changed()
                             {
                                 config.auto_backup_dir = dir_text;

@@ -676,7 +676,7 @@ pub fn render_dispatch_escpos(firm: &Firm, d: &Dispatch, width: ThermalWidth) ->
     out
 }
 
-/// Renders a crisp ESC/POS alignment & width test slip for **Seznik DEV** / 58mm / 80mm printers.
+/// Renders a crisp ESC/POS alignment & width test slip for 58mm / 80mm thermal printers.
 pub fn render_test_slip_escpos(
     firm: &Firm,
     width: ThermalWidth,
@@ -702,7 +702,7 @@ pub fn render_test_slip_escpos(
     push_line(&mut out, &ruler);
     push_line(&mut out, &sep);
     push_line(&mut out, "If edges align cleanly, your");
-    push_line(&mut out, "Seznik DEV / ESC-POS setup OK!");
+    push_line(&mut out, "Thermal Printer / ESC-POS OK!");
     push_line(&mut out, &dsep);
     push_line(&mut out, &center("Counts by Kushagra Karira", cols));
     out.extend_from_slice(b"\n\n\n");
