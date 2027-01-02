@@ -183,12 +183,12 @@ pub fn show(
     let mut action = MastersAction::None;
 
     // Header
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.vertical(|ui| {
             ui.label(RichText::new("Parties & Fruits").size(22.0).strong());
             ui.label(
                 RichText::new(
-                    "Admin only — add, edit, or archive customers, suppliers, transporters, expenses, and fruits",
+                    "Manage customers, suppliers, transporters, expenses & fruits",
                 )
                 .size(12.0)
                 .color(p.text_muted),
@@ -573,35 +573,39 @@ fn show_parties_tab(
                 return;
             }
 
-            TableBuilder::new(ui)
-                .id_salt("masters_parties_table")
-                .striped(true)
-                .resizable(true)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::initial(70.0).at_least(54.0)) // Code
-                .column(Column::initial(180.0).at_least(120.0)) // Name
-                .column(Column::initial(104.0).at_least(84.0)) // Category
-                .column(Column::initial(114.0).at_least(82.0)) // City
-                .column(Column::initial(106.0).at_least(82.0)) // Phone
-                .column(Column::initial(114.0).at_least(92.0)) // Opening
-                .column(Column::remainder().at_least(84.0)) // Status / Notes
-                .column(Column::initial(120.0).at_least(108.0)) // Actions
-                .header(24.0, |mut header| {
-                    for lbl in [
-                        "Code",
-                        "Name",
-                        "Category",
-                        "City / Village",
-                        "Phone",
-                        "Opening Bal.",
-                        "Status",
-                        "Actions",
-                    ] {
-                        header.col(|ui| {
-                            ui.label(RichText::new(lbl).strong().size(11.5));
-                        });
-                    }
-                })
+            egui::ScrollArea::horizontal()
+                .id_salt("masters_parties_hscroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    TableBuilder::new(ui)
+                        .id_salt("masters_parties_table")
+                        .striped(true)
+                        .resizable(true)
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .column(Column::initial(60.0).at_least(48.0)) // Code
+                        .column(Column::initial(150.0).at_least(110.0)) // Name
+                        .column(Column::initial(90.0).at_least(76.0)) // Category
+                        .column(Column::initial(96.0).at_least(74.0)) // City
+                        .column(Column::initial(96.0).at_least(76.0)) // Phone
+                        .column(Column::initial(100.0).at_least(84.0)) // Opening
+                        .column(Column::remainder().at_least(70.0)) // Status
+                        .column(Column::initial(114.0).at_least(104.0)) // Actions
+                        .header(24.0, |mut header| {
+                            for lbl in [
+                                "Code",
+                                "Name",
+                                "Category",
+                                "City / Village",
+                                "Phone",
+                                "Opening Bal.",
+                                "Status",
+                                "Actions",
+                            ] {
+                                header.col(|ui| {
+                                    ui.label(RichText::new(lbl).strong().size(11.5));
+                                });
+                            }
+                        })
                 .body(|mut body| {
                     for pt in rows {
                         body.row(30.0, |mut r| {
@@ -681,6 +685,7 @@ fn show_parties_tab(
                             });
                         });
                     }
+                });
                 });
         });
 

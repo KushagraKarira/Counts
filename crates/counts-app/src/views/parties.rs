@@ -352,7 +352,7 @@ pub fn show(
 
     // Master-detail split
     let total_w = ui.available_width();
-    let list_w = (total_w * 0.34).clamp(290.0, 390.0);
+    let list_w = (total_w * 0.28).clamp(220.0, 320.0);
     let body_h = ui.available_height().max(260.0);
 
     ui.horizontal_top(|ui| {
@@ -523,46 +523,44 @@ pub fn show(
                 let party = &stmt.party;
 
                 // Party header + actions
-                ui.horizontal_wrapped(|ui| {
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&party.name).size(18.0).strong());
+                ui.vertical(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&party.name).size(18.0).strong());
+                        ui.label(
+                            RichText::new(party.party_type.label())
+                                .size(11.5)
+                                .color(p.accent),
+                        );
+                        if !party.is_active {
                             ui.label(
-                                RichText::new(party.party_type.label())
-                                    .size(11.5)
-                                    .color(p.accent),
+                                RichText::new("[ARCHIVED]")
+                                    .size(11.0)
+                                    .color(p.outflow)
+                                    .strong(),
                             );
-                            if !party.is_active {
-                                ui.label(
-                                    RichText::new("[ARCHIVED]")
-                                        .size(11.0)
-                                        .color(p.outflow)
-                                        .strong(),
-                                );
-                            }
-                        });
-                        let meta = [
-                            party.village_or_city.as_deref(),
-                            party.phone.as_deref(),
-                            party.gstin.as_deref(),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("  •  ");
-                        if !meta.is_empty() {
-                            ui.label(RichText::new(meta).size(12.0).color(p.text_muted));
                         }
                     });
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let meta = [
+                        party.village_or_city.as_deref(),
+                        party.phone.as_deref(),
+                        party.gstin.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("  •  ");
+                    if !meta.is_empty() {
+                        ui.label(RichText::new(meta).size(12.0).color(p.text_muted));
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
                         if ui
-                            .add(crate::theme::filled_button("WhatsApp", p.inflow))
-                            .on_hover_text("Save PDF and open WhatsApp chat with party summary")
+                            .add(crate::theme::primary_button("Save", p))
+                            .on_hover_text("Save PDF")
                             .clicked()
                         {
-                            action = PartiesAction::ShareWhatsApp {
+                            action = PartiesAction::SaveStatementPdf {
                                 only_purchase_sale: state.only_purchase_sale,
                                 detailed: state.detailed_view,
                             };
@@ -577,22 +575,29 @@ pub fn show(
                                 detailed: state.detailed_view,
                             };
                         }
-                        if ui.button("CSV").on_hover_text("Export ledger statement to CSV (Excel)").clicked() {
+                        if ui
+                            .button("CSV")
+                            .on_hover_text("Export ledger statement to CSV (Excel)")
+                            .clicked()
+                        {
                             action = PartiesAction::ExportStatementCsv {
                                 only_purchase_sale: state.only_purchase_sale,
                             };
                         }
                         if ui
-                            .add(crate::theme::primary_button("Save", p))
-                            .on_hover_text("Save PDF")
+                            .add(crate::theme::filled_button("WhatsApp", p.inflow))
+                            .on_hover_text("Save PDF and open WhatsApp chat with party summary")
                             .clicked()
                         {
-                            action = PartiesAction::SaveStatementPdf {
+                            action = PartiesAction::ShareWhatsApp {
                                 only_purchase_sale: state.only_purchase_sale,
                                 detailed: state.detailed_view,
                             };
                         }
                         if can_manage_masters {
+                            if ui.button("Edit").clicked() {
+                                state.open_edit(party);
+                            }
                             if party.is_active {
                                 if ui.button("Archive").clicked() {
                                     action = PartiesAction::SetPartyActive {
@@ -605,9 +610,6 @@ pub fn show(
                                     party_id: party.id,
                                     active: true,
                                 };
-                            }
-                            if ui.button("Edit").clicked() {
-                                state.open_edit(party);
                             }
                         }
                     });
@@ -749,19 +751,19 @@ pub fn show(
                 }
 
                 // Statement KPI strip
-                let s_w = ((ui.available_width() - 24.0) / 4.0).max(110.0);
-                ui.horizontal(|ui| {
+                ui.columns(4, |cols| {
+                    let cw = cols[0].available_width();
                     mini_stat(
-                        ui,
-                        s_w,
+                        &mut cols[0],
+                        cw,
                         "Opening Bal.",
                         &format_balance_inr(stmt.opening_balance, stmt.opening_side),
                         p.text_primary,
                         p,
                     );
                     mini_stat(
-                        ui,
-                        s_w,
+                        &mut cols[1],
+                        cw,
                         if state.only_purchase_sale {
                             "Pur./Sale Dr"
                         } else {
@@ -772,8 +774,8 @@ pub fn show(
                         p,
                     );
                     mini_stat(
-                        ui,
-                        s_w,
+                        &mut cols[2],
+                        cw,
                         if state.only_purchase_sale {
                             "Pur./Sale Cr"
                         } else {
@@ -789,8 +791,8 @@ pub fn show(
                         p.inflow
                     };
                     mini_stat(
-                        ui,
-                        s_w,
+                        &mut cols[3],
+                        cw,
                         if state.only_purchase_sale {
                             "Overall Bal. (All)"
                         } else {
