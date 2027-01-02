@@ -640,6 +640,9 @@ impl eframe::App for CountsApp {
                             SettingsAction::SaveConfig => {
                                 if self.require_root() {
                                     apply_theme(&ctx, self.config.theme_mode);
+                                    self.login_state.apply_default_username(
+                                        self.config.default_login_username.as_deref(),
+                                    );
                                     match self.config.save() {
                                         Ok(path) => {
                                             self.notify(

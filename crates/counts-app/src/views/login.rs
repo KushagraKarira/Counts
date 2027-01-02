@@ -26,6 +26,19 @@ pub struct LoginState {
 }
 
 impl LoginState {
+    pub fn from_config(config: &counts_db::config::AppConfig) -> Self {
+        Self {
+            username: config.default_login_username.clone().unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+
+    pub fn apply_default_username(&mut self, default_user: Option<&str>) {
+        if let Some(u) = default_user.map(str::trim).filter(|s| !s.is_empty()) {
+            self.username = u.to_string();
+        }
+    }
+
     pub fn clear_secrets(&mut self) {
         self.password.clear();
         self.confirm_password.clear();

@@ -187,6 +187,7 @@ impl CountsApp {
         }
 
         let connect_state = ConnectState::from_config(&config);
+        let login_state = LoginState::from_config(&config);
         let mut app = Self {
             config,
             backend: None,
@@ -194,7 +195,7 @@ impl CountsApp {
             pending_connect: None,
             current_user: None,
             needs_root_bootstrap: false,
-            login_state: LoginState::default(),
+            login_state,
             active_tab: NavTab::Receipts,
             selected_date: today,
             snapshot: None,
@@ -409,6 +410,8 @@ impl CountsApp {
     pub(super) fn clear_session_data(&mut self) {
         self.current_user = None;
         self.login_state.clear_secrets();
+        self.login_state
+            .apply_default_username(self.config.default_login_username.as_deref());
         self.snapshot = None;
         self.receipts.clear();
         self.payments.clear();
@@ -500,6 +503,8 @@ impl CountsApp {
         }
         self.current_user = None;
         self.login_state.clear_secrets();
+        self.login_state
+            .apply_default_username(self.config.default_login_username.as_deref());
         self.notify(
             if needs_bootstrap {
                 "Switched branch — create the initial admin account."

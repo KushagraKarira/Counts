@@ -84,6 +84,8 @@ pub struct AppConfig {
     pub ssl_mode: String,
     pub workstation_label: String,
     pub operator_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_login_username: Option<String>,
     #[serde(default = "default_true")]
     pub auto_connect: bool,
     #[serde(default)]
@@ -130,6 +132,7 @@ impl Default for AppConfig {
             ssl_mode: "prefer".to_string(),
             workstation_label: host_label,
             operator_name: "Owner".to_string(),
+            default_login_username: None,
             auto_connect: true,
             remember_db_password: false,
             saved_db_password: None,
