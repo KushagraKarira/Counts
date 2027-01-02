@@ -1,16 +1,28 @@
 use crate::theme::Palette;
 use crate::widgets::kpi_card;
 use chrono::{Datelike, Duration, Local, NaiveDate};
-use counts_core::{CrateMovementStatus, TradeStatus, format_inr};
+use counts_core::{
+    CrateMovementStatus, TradeStatus, build_batch_lot_summaries, build_party_fruit_prices,
+    format_inr,
+};
 use counts_db::MisSnapshot;
 use eframe::egui::{self, RichText};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MisSubTab {
     FruitStock,
+    BatchSummary,
+    PriceByCustomer,
     Batches,
     Crates,
     AuditTrail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriceSideFilter {
+    All,
+    Customers,
+    Suppliers,
 }
 
 pub enum MisAction {
@@ -29,6 +41,7 @@ pub struct MisState {
     pub active_sub_tab: MisSubTab,
     pub search: String,
     pub show_voided: bool,
+    pub price_side_filter: PriceSideFilter,
 }
 
 impl Default for MisState {
@@ -40,6 +53,7 @@ impl Default for MisState {
             active_sub_tab: MisSubTab::Batches,
             search: String::new(),
             show_voided: true,
+            price_side_filter: PriceSideFilter::All,
         }
     }
 }
@@ -191,12 +205,23 @@ pub fn show(
 
     ui.add_space(12.0);
 
+    let lot_summaries = build_batch_lot_summaries(&snap.batches);
+    let party_prices = build_party_fruit_prices(&snap.batches);
+
     // Sub-tabs
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (tab, label) in [
             (
                 MisSubTab::FruitStock,
                 format!("Live Fruit Stock ({})", snap.fruit_stock.len()),
+            ),
+            (
+                MisSubTab::BatchSummary,
+                format!("Batch Summary ({})", lot_summaries.len()),
+            ),
+            (
+                MisSubTab::PriceByCustomer,
+                format!("Prices by Customer ({})", party_prices.len()),
             ),
             (
                 MisSubTab::Batches,
@@ -323,6 +348,236 @@ pub fn show(
                                     ))
                                     .color(p.text_muted)
                                     .size(11.5),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
+        }
+        MisSubTab::BatchSummary => {
+            ui.label(
+                RichText::new(
+                    "Lot / Batch-wise purchase price, sale price, remaining balance, and margin per unit (posted bills with a Lot No).",
+                )
+                .size(11.5)
+                .color(p.text_muted),
+            );
+            ui.add_space(6.0);
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::Grid::new("mis_batch_summary_grid")
+                        .striped(true)
+                        .min_col_width(60.0)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            for h in [
+                                "Lot",
+                                "Fruit",
+                                "Supplier(s)",
+                                "Customer(s)",
+                                "Buy Pkg",
+                                "Buy Wt",
+                                "Buy Price",
+                                "Sold Pkg",
+                                "Sold Wt",
+                                "Sale Price",
+                                "Bal Pkg",
+                                "Bal Wt",
+                                "Margin/Unit",
+                            ] {
+                                ui.label(RichText::new(h).strong().size(11.5).color(p.text_muted));
+                            }
+                            ui.end_row();
+
+                            for l in &lot_summaries {
+                                if !q.is_empty() {
+                                    let hay = format!(
+                                        "{} {} {} {}",
+                                        l.lot_no, l.commodity_name, l.suppliers, l.customers
+                                    )
+                                    .to_lowercase();
+                                    if !hay.contains(&q) {
+                                        continue;
+                                    }
+                                }
+                                ui.label(RichText::new(&l.lot_no).strong().size(12.0));
+                                ui.label(RichText::new(&l.commodity_name).size(12.0));
+                                ui.label(
+                                    RichText::new(if l.suppliers.is_empty() {
+                                        "-"
+                                    } else {
+                                        &l.suppliers
+                                    })
+                                    .color(p.text_muted)
+                                    .size(11.5),
+                                );
+                                ui.label(
+                                    RichText::new(if l.customers.is_empty() {
+                                        "-"
+                                    } else {
+                                        &l.customers
+                                    })
+                                    .color(p.text_muted)
+                                    .size(11.5),
+                                );
+                                ui.label(RichText::new(l.purchased_pkgs.to_string()).size(12.0));
+                                ui.label(
+                                    RichText::new(l.purchased_weight.normalize().to_string())
+                                        .size(12.0),
+                                );
+                                ui.label(
+                                    RichText::new(format_inr(l.avg_purchase_price))
+                                        .color(p.outflow)
+                                        .size(12.0),
+                                );
+                                ui.label(RichText::new(l.sold_pkgs.to_string()).size(12.0));
+                                ui.label(
+                                    RichText::new(l.sold_weight.normalize().to_string()).size(12.0),
+                                );
+                                ui.label(
+                                    RichText::new(format_inr(l.avg_sale_price))
+                                        .color(p.inflow)
+                                        .size(12.0),
+                                );
+                                let bal_col = if l.balance_pkgs > 0
+                                    || l.balance_weight > rust_decimal::Decimal::ZERO
+                                {
+                                    p.inflow
+                                } else if l.balance_pkgs < 0
+                                    || l.balance_weight < rust_decimal::Decimal::ZERO
+                                {
+                                    p.outflow
+                                } else {
+                                    p.text_muted
+                                };
+                                ui.label(
+                                    RichText::new(l.balance_pkgs.to_string())
+                                        .strong()
+                                        .color(bal_col)
+                                        .size(12.0),
+                                );
+                                ui.label(
+                                    RichText::new(l.balance_weight.normalize().to_string())
+                                        .strong()
+                                        .color(bal_col)
+                                        .size(12.0),
+                                );
+                                let m_col = if l.margin_per_unit > rust_decimal::Decimal::ZERO {
+                                    p.inflow
+                                } else if l.margin_per_unit < rust_decimal::Decimal::ZERO {
+                                    p.outflow
+                                } else {
+                                    p.text_muted
+                                };
+                                ui.label(
+                                    RichText::new(format_inr(l.margin_per_unit))
+                                        .strong()
+                                        .color(m_col)
+                                        .size(12.0),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
+        }
+        MisSubTab::PriceByCustomer => {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Show:").size(12.0).color(p.text_muted));
+                ui.selectable_value(&mut state.price_side_filter, PriceSideFilter::All, "All");
+                ui.selectable_value(
+                    &mut state.price_side_filter,
+                    PriceSideFilter::Customers,
+                    "Customers (Sale)",
+                );
+                ui.selectable_value(
+                    &mut state.price_side_filter,
+                    PriceSideFilter::Suppliers,
+                    "Suppliers (Purchase)",
+                );
+            });
+            ui.add_space(6.0);
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::Grid::new("mis_customer_prices_grid")
+                        .striped(true)
+                        .min_col_width(60.0)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            for h in [
+                                "Party",
+                                "Side",
+                                "Fruit",
+                                "Bills",
+                                "Pkg",
+                                "Net Wt",
+                                "Last Price",
+                                "Min",
+                                "Max",
+                                "Avg Price",
+                                "Last Date",
+                                "Total Amount",
+                            ] {
+                                ui.label(RichText::new(h).strong().size(11.5).color(p.text_muted));
+                            }
+                            ui.end_row();
+
+                            for r in &party_prices {
+                                match state.price_side_filter {
+                                    PriceSideFilter::Customers if !r.is_customer => continue,
+                                    PriceSideFilter::Suppliers if r.is_customer => continue,
+                                    _ => {}
+                                }
+                                if !q.is_empty() {
+                                    let hay = format!("{} {}", r.party_name, r.commodity_name)
+                                        .to_lowercase();
+                                    if !hay.contains(&q) {
+                                        continue;
+                                    }
+                                }
+                                ui.label(RichText::new(&r.party_name).strong().size(12.0));
+                                let (side_lbl, side_col) = if r.is_customer {
+                                    ("Customer", p.inflow)
+                                } else {
+                                    ("Supplier", p.outflow)
+                                };
+                                ui.label(RichText::new(side_lbl).color(side_col).size(11.5));
+                                ui.label(RichText::new(&r.commodity_name).size(12.0));
+                                ui.label(RichText::new(r.bill_count.to_string()).size(12.0));
+                                ui.label(RichText::new(r.total_pkgs.to_string()).size(12.0));
+                                ui.label(
+                                    RichText::new(r.total_weight.normalize().to_string())
+                                        .size(12.0),
+                                );
+                                ui.label(
+                                    RichText::new(format_inr(r.last_price))
+                                        .strong()
+                                        .color(p.accent)
+                                        .size(12.0),
+                                );
+                                ui.label(
+                                    RichText::new(format_inr(r.min_price))
+                                        .color(p.text_muted)
+                                        .size(11.5),
+                                );
+                                ui.label(
+                                    RichText::new(format_inr(r.max_price))
+                                        .color(p.text_muted)
+                                        .size(11.5),
+                                );
+                                ui.label(
+                                    RichText::new(format_inr(r.avg_price)).strong().size(12.0),
+                                );
+                                ui.label(
+                                    RichText::new(r.last_date.format("%d-%m-%Y").to_string())
+                                        .color(p.text_muted)
+                                        .size(11.5),
+                                );
+                                ui.label(
+                                    RichText::new(format_inr(r.total_amount))
+                                        .strong()
+                                        .size(12.0),
                                 );
                                 ui.end_row();
                             }

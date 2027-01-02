@@ -451,6 +451,283 @@ pub fn build_fruit_stock(trades: &[Trade], commodities: &[Commodity]) -> Vec<Fru
     out
 }
 
+/// Aggregated batch / lot summary with purchase price, sale price, remaining balance, and margin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchLotSummary {
+    pub lot_no: String,
+    pub commodity_name: String,
+    pub suppliers: String,
+    pub customers: String,
+    pub purchased_pkgs: i32,
+    pub purchased_weight: Decimal,
+    pub purchase_amount: Decimal,
+    pub avg_purchase_price: Decimal,
+    pub sold_pkgs: i32,
+    pub sold_weight: Decimal,
+    pub sale_amount: Decimal,
+    pub avg_sale_price: Decimal,
+    pub balance_pkgs: i32,
+    pub balance_weight: Decimal,
+    pub margin_per_unit: Decimal,
+}
+
+/// Builds batch/lot summaries from [`BatchRecord`] rows (ignores voided bills and blank lots).
+pub fn build_batch_lot_summaries(batches: &[crate::auth::BatchRecord]) -> Vec<BatchLotSummary> {
+    use std::collections::BTreeSet;
+
+    struct Acc {
+        lot_no: String,
+        commodity_name: String,
+        suppliers: BTreeSet<String>,
+        customers: BTreeSet<String>,
+        pur_pkgs: i32,
+        pur_wt: Decimal,
+        pur_amt: Decimal,
+        pur_basis: Decimal,
+        sale_pkgs: i32,
+        sale_wt: Decimal,
+        sale_amt: Decimal,
+        sale_basis: Decimal,
+    }
+
+    let mut map: BTreeMap<(String, String), Acc> = BTreeMap::new();
+    for b in batches {
+        if b.status == TradeStatus::Voided {
+            continue;
+        }
+        let lot = b.lot_no.as_deref().unwrap_or("").trim();
+        if lot.is_empty() {
+            continue;
+        }
+        let comm = b.commodity_name.trim();
+        let key = (lot.to_lowercase(), comm.to_lowercase());
+        let acc = map.entry(key).or_insert_with(|| Acc {
+            lot_no: lot.to_string(),
+            commodity_name: comm.to_string(),
+            suppliers: BTreeSet::new(),
+            customers: BTreeSet::new(),
+            pur_pkgs: 0,
+            pur_wt: Decimal::ZERO,
+            pur_amt: Decimal::ZERO,
+            pur_basis: Decimal::ZERO,
+            sale_pkgs: 0,
+            sale_wt: Decimal::ZERO,
+            sale_amt: Decimal::ZERO,
+            sale_basis: Decimal::ZERO,
+        });
+
+        let basis = if b.net_weight > Decimal::ZERO {
+            b.net_weight
+        } else {
+            Decimal::from(b.bags_or_crates.max(0))
+        };
+
+        match b.trade_mode {
+            TradeMode::DirectPurchase => {
+                if let Some(ref s) = b.seller_name {
+                    acc.suppliers.insert(s.clone());
+                }
+                acc.pur_pkgs += b.bags_or_crates;
+                acc.pur_wt += b.net_weight;
+                acc.pur_amt += b.line_amount;
+                acc.pur_basis += basis;
+            }
+            TradeMode::DirectSale => {
+                if let Some(ref c) = b.buyer_name {
+                    acc.customers.insert(c.clone());
+                }
+                acc.sale_pkgs += b.bags_or_crates;
+                acc.sale_wt += b.net_weight;
+                acc.sale_amt += b.line_amount;
+                acc.sale_basis += basis;
+            }
+            TradeMode::CommissionAgency => {
+                if let Some(ref s) = b.seller_name {
+                    acc.suppliers.insert(s.clone());
+                }
+                if let Some(ref c) = b.buyer_name {
+                    acc.customers.insert(c.clone());
+                }
+                acc.pur_pkgs += b.bags_or_crates;
+                acc.pur_wt += b.net_weight;
+                acc.pur_amt += b.line_amount;
+                acc.pur_basis += basis;
+                acc.sale_pkgs += b.bags_or_crates;
+                acc.sale_wt += b.net_weight;
+                acc.sale_amt += b.line_amount;
+                acc.sale_basis += basis;
+            }
+        }
+    }
+
+    map.into_values()
+        .map(|a| {
+            let avg_pur = if a.pur_basis > Decimal::ZERO {
+                (a.pur_amt / a.pur_basis).round_dp(2)
+            } else {
+                Decimal::ZERO
+            };
+            let avg_sale = if a.sale_basis > Decimal::ZERO {
+                (a.sale_amt / a.sale_basis).round_dp(2)
+            } else {
+                Decimal::ZERO
+            };
+            let margin = if avg_pur > Decimal::ZERO && avg_sale > Decimal::ZERO {
+                (avg_sale - avg_pur).round_dp(2)
+            } else {
+                Decimal::ZERO
+            };
+            BatchLotSummary {
+                lot_no: a.lot_no,
+                commodity_name: a.commodity_name,
+                suppliers: a.suppliers.into_iter().collect::<Vec<_>>().join(", "),
+                customers: a.customers.into_iter().collect::<Vec<_>>().join(", "),
+                purchased_pkgs: a.pur_pkgs,
+                purchased_weight: a.pur_wt.round_dp(3),
+                purchase_amount: a.pur_amt.round_dp(2),
+                avg_purchase_price: avg_pur,
+                sold_pkgs: a.sale_pkgs,
+                sold_weight: a.sale_wt.round_dp(3),
+                sale_amount: a.sale_amt.round_dp(2),
+                avg_sale_price: avg_sale,
+                balance_pkgs: a.pur_pkgs - a.sale_pkgs,
+                balance_weight: (a.pur_wt - a.sale_wt).round_dp(3),
+                margin_per_unit: margin,
+            }
+        })
+        .collect()
+}
+
+/// Customer or supplier fruit price history row (last, min, max, and weighted average price).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartyFruitPriceRow {
+    pub party_name: String,
+    pub is_customer: bool,
+    pub commodity_name: String,
+    pub bill_count: usize,
+    pub total_pkgs: i32,
+    pub total_weight: Decimal,
+    pub total_amount: Decimal,
+    pub last_price: Decimal,
+    pub last_date: NaiveDate,
+    pub min_price: Decimal,
+    pub max_price: Decimal,
+    pub avg_price: Decimal,
+}
+
+/// Aggregates purchase & sales prices per customer/supplier and fruit from [`BatchRecord`] rows.
+pub fn build_party_fruit_prices(batches: &[crate::auth::BatchRecord]) -> Vec<PartyFruitPriceRow> {
+    struct Acc {
+        party_name: String,
+        is_customer: bool,
+        commodity_name: String,
+        bill_count: usize,
+        total_pkgs: i32,
+        total_wt: Decimal,
+        total_amt: Decimal,
+        total_basis: Decimal,
+        last_price: Decimal,
+        last_date: NaiveDate,
+        min_price: Decimal,
+        max_price: Decimal,
+    }
+
+    let mut map: BTreeMap<(String, bool, String), Acc> = BTreeMap::new();
+
+    let mut record = |party: &str, is_customer: bool, b: &crate::auth::BatchRecord| {
+        let p_trimmed = party.trim();
+        let c_trimmed = b.commodity_name.trim();
+        if p_trimmed.is_empty() || c_trimmed.is_empty() || b.rate <= Decimal::ZERO {
+            return;
+        }
+        let basis = if b.net_weight > Decimal::ZERO {
+            b.net_weight
+        } else {
+            Decimal::from(b.bags_or_crates.max(0))
+        };
+        let key = (p_trimmed.to_lowercase(), is_customer, c_trimmed.to_lowercase());
+        let acc = map.entry(key).or_insert_with(|| Acc {
+            party_name: p_trimmed.to_string(),
+            is_customer,
+            commodity_name: c_trimmed.to_string(),
+            bill_count: 0,
+            total_pkgs: 0,
+            total_wt: Decimal::ZERO,
+            total_amt: Decimal::ZERO,
+            total_basis: Decimal::ZERO,
+            last_price: b.rate,
+            last_date: b.trade_date,
+            min_price: b.rate,
+            max_price: b.rate,
+        });
+        acc.bill_count += 1;
+        acc.total_pkgs += b.bags_or_crates;
+        acc.total_wt += b.net_weight;
+        acc.total_amt += b.line_amount;
+        acc.total_basis += basis;
+        if b.trade_date >= acc.last_date {
+            acc.last_date = b.trade_date;
+            acc.last_price = b.rate;
+        }
+        if b.rate < acc.min_price {
+            acc.min_price = b.rate;
+        }
+        if b.rate > acc.max_price {
+            acc.max_price = b.rate;
+        }
+    };
+
+    for b in batches {
+        if b.status == TradeStatus::Voided {
+            continue;
+        }
+        match b.trade_mode {
+            TradeMode::DirectSale => {
+                if let Some(ref buyer) = b.buyer_name {
+                    record(buyer, true, b);
+                }
+            }
+            TradeMode::DirectPurchase => {
+                if let Some(ref seller) = b.seller_name {
+                    record(seller, false, b);
+                }
+            }
+            TradeMode::CommissionAgency => {
+                if let Some(ref buyer) = b.buyer_name {
+                    record(buyer, true, b);
+                }
+                if let Some(ref seller) = b.seller_name {
+                    record(seller, false, b);
+                }
+            }
+        }
+    }
+
+    map.into_values()
+        .map(|a| {
+            let avg_price = if a.total_basis > Decimal::ZERO {
+                (a.total_amt / a.total_basis).round_dp(2)
+            } else {
+                a.last_price.round_dp(2)
+            };
+            PartyFruitPriceRow {
+                party_name: a.party_name,
+                is_customer: a.is_customer,
+                commodity_name: a.commodity_name,
+                bill_count: a.bill_count,
+                total_pkgs: a.total_pkgs,
+                total_weight: a.total_wt.round_dp(3),
+                total_amount: a.total_amt.round_dp(2),
+                last_price: a.last_price.round_dp(2),
+                last_date: a.last_date,
+                min_price: a.min_price.round_dp(2),
+                max_price: a.max_price.round_dp(2),
+                avg_price,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,5 +932,65 @@ mod tests {
         assert_eq!(rows[0].balance_pkgs, 6);
         assert_eq!(rows[0].balance_weight, Decimal::from(60));
         assert_eq!(rows[0].est_stock_value, Decimal::from(8400));
+    }
+
+    #[test]
+    fn builds_batch_summaries_and_customer_prices() {
+        let d1 = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let batches = vec![
+            crate::auth::BatchRecord {
+                trade_id: Uuid::new_v4(),
+                bill_no: "DP-1".into(),
+                trade_date: d1,
+                trade_mode: TradeMode::DirectPurchase,
+                lot_no: Some("LOT-A".into()),
+                commodity_name: "Shimla Apple".into(),
+                seller_name: Some("Orchard Co".into()),
+                buyer_name: None,
+                bags_or_crates: 10,
+                gross_weight: Decimal::from(100),
+                tare_weight: Decimal::ZERO,
+                net_weight: Decimal::from(100),
+                rate: Decimal::from(80),
+                line_amount: Decimal::from(8000),
+                status: TradeStatus::Posted,
+            },
+            crate::auth::BatchRecord {
+                trade_id: Uuid::new_v4(),
+                bill_no: "DS-1".into(),
+                trade_date: d2,
+                trade_mode: TradeMode::DirectSale,
+                lot_no: Some("LOT-A".into()),
+                commodity_name: "Shimla Apple".into(),
+                seller_name: None,
+                buyer_name: Some("Fresh Mart".into()),
+                bags_or_crates: 6,
+                gross_weight: Decimal::from(60),
+                tare_weight: Decimal::ZERO,
+                net_weight: Decimal::from(60),
+                rate: Decimal::from(110),
+                line_amount: Decimal::from(6600),
+                status: TradeStatus::Posted,
+            },
+        ];
+
+        let lots = build_batch_lot_summaries(&batches);
+        assert_eq!(lots.len(), 1);
+        assert_eq!(lots[0].lot_no, "LOT-A");
+        assert_eq!(lots[0].avg_purchase_price, Decimal::from(80));
+        assert_eq!(lots[0].avg_sale_price, Decimal::from(110));
+        assert_eq!(lots[0].balance_pkgs, 4);
+        assert_eq!(lots[0].balance_weight, Decimal::from(40));
+        assert_eq!(lots[0].margin_per_unit, Decimal::from(30));
+
+        let prices = build_party_fruit_prices(&batches);
+        assert_eq!(prices.len(), 2);
+        let cust = prices.iter().find(|p| p.is_customer).unwrap();
+        assert_eq!(cust.party_name, "Fresh Mart");
+        assert_eq!(cust.last_price, Decimal::from(110));
+        let sup = prices.iter().find(|p| !p.is_customer).unwrap();
+        assert_eq!(sup.party_name, "Orchard Co");
+        assert_eq!(sup.last_price, Decimal::from(80));
     }
 }
