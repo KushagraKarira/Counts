@@ -181,16 +181,14 @@ pub fn searchable_fruit_picker(
 ) -> bool {
     let mut changed = false;
     let base_id = ui.make_persistent_id(id_salt);
-    let query_id = base_id.with("query");
     let popup_id = base_id.with("popup");
-    let focus_id = base_id.with("search_input");
-    let was_open_id = base_id.with("was_open");
 
     let active: Vec<&Commodity> = commodities.iter().filter(|c| c.is_active).collect();
 
     let btn_w = 24.0;
     let text_w = (width - btn_w - 4.0).max(80.0);
 
+    let mut te_resp_opt = None;
     let mut btn_resp_opt = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -200,6 +198,10 @@ pub fn searchable_fruit_picker(
         );
         if te.changed() {
             changed = true;
+            Popup::open_id(ui.ctx(), popup_id);
+        }
+        if te.gained_focus() {
+            Popup::open_id(ui.ctx(), popup_id);
         }
         let btn = ui
             .add_sized(
@@ -209,69 +211,58 @@ pub fn searchable_fruit_picker(
                     .stroke(Stroke::new(1.0, p.border))
                     .corner_radius(CornerRadius::same(6)),
             )
-            .on_hover_text("Pick fruit by name, short code, or initials");
+            .on_hover_text("Select fruit by name, short code, or initials");
+        te_resp_opt = Some(te);
         btn_resp_opt = Some(btn);
     });
 
-    let Some(btn_resp) = btn_resp_opt else {
+    let (Some(te_resp), Some(btn_resp)) = (te_resp_opt, btn_resp_opt) else {
         return changed;
     };
 
-    let mut is_open = Popup::is_id_open(ui.ctx(), popup_id);
-    if btn_resp.clicked() {
-        is_open = !is_open;
-    }
-    let was_open: bool = ui.data_mut(|d| d.get_temp(was_open_id).unwrap_or(false));
-    let just_opened = is_open && !was_open;
-    ui.data_mut(|d| d.insert_temp(was_open_id, is_open));
+    // Show all active fruits if input is empty or already matches an exact fruit name (unless actively editing).
+    let trimmed_input = commodity_text.trim();
+    let is_exact_match = active
+        .iter()
+        .any(|c| c.name.eq_ignore_ascii_case(trimmed_input));
+    let query = if is_exact_match && !te_resp.changed() {
+        ""
+    } else {
+        trimmed_input
+    };
 
-    let mut query: String = ui.data_mut(|d| d.get_temp(query_id).unwrap_or_default());
-    if just_opened {
-        query.clear();
-    }
+    let mut filtered: Vec<(&Commodity, u8)> = active
+        .iter()
+        .copied()
+        .filter(|c| matches_query(query, &c.name, c.code.as_deref()))
+        .map(|c| (c, rank_match(query, &c.name, c.code.as_deref())))
+        .collect();
+    filtered.sort_by(|a, b| {
+        a.1.cmp(&b.1)
+            .then_with(|| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase()))
+    });
 
-    let popup_w = width.max(250.0);
     let mut should_close = false;
     let mut picked: Option<&Commodity> = None;
 
+    // Autofill top match on Enter or Tab while typing a partial name/code.
+    if !trimmed_input.is_empty()
+        && !is_exact_match
+        && (te_resp.has_focus() || te_resp.lost_focus())
+        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab))
+        && let Some((top, _)) = filtered.first()
+    {
+        picked = Some(*top);
+        should_close = true;
+    }
+
+    let popup_w = width.max(240.0);
     Popup::from_toggle_button_response(&btn_resp)
         .id(popup_id)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .width(popup_w)
         .show(|ui| {
             ui.set_min_width(popup_w - 8.0);
-            let search_resp = ui.add(
-                egui::TextEdit::singleline(&mut query)
-                    .id(focus_id)
-                    .hint_text("Search fruit code or name...")
-                    .desired_width(popup_w - 16.0),
-            );
-            if just_opened {
-                search_resp.request_focus();
-            }
-
-            let mut filtered: Vec<(&Commodity, u8)> = active
-                .iter()
-                .copied()
-                .filter(|c| matches_query(&query, &c.name, c.code.as_deref()))
-                .map(|c| (c, rank_match(&query, &c.name, c.code.as_deref())))
-                .collect();
-            filtered.sort_by(|a, b| {
-                a.1.cmp(&b.1)
-                    .then_with(|| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase()))
-            });
-
-            if search_resp.lost_focus()
-                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                && let Some((top, _)) = filtered.first()
-            {
-                picked = Some(*top);
-                should_close = true;
-            }
-
-            ui.add_space(4.0);
-            ui.separator();
-
             egui::ScrollArea::vertical()
                 .max_height(220.0)
                 .auto_shrink([false, true])
@@ -283,7 +274,7 @@ pub fn searchable_fruit_picker(
                                 .color(p.text_muted),
                         );
                     } else {
-                        for (c, _) in filtered.into_iter().take(50) {
+                        for (c, _) in filtered.iter().take(50) {
                             let is_sel = commodity_text.eq_ignore_ascii_case(&c.name);
                             let unit_tag = format!("per {}", c.unit.as_str());
                             if picker_row_button(
@@ -294,7 +285,7 @@ pub fn searchable_fruit_picker(
                                 Some(&unit_tag),
                                 p,
                             ) {
-                                picked = Some(c);
+                                picked = Some(*c);
                                 should_close = true;
                             }
                         }
@@ -317,10 +308,7 @@ pub fn searchable_fruit_picker(
 
     if should_close {
         Popup::close_id(ui.ctx(), popup_id);
-        query.clear();
-        ui.data_mut(|d| d.insert_temp(was_open_id, false));
     }
-    ui.data_mut(|d| d.insert_temp(query_id, query));
 
     changed
 }

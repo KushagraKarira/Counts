@@ -197,10 +197,14 @@ pub fn show(
                         p,
                     );
                     ui.label("Fruit *");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.commodity_name)
-                            .desired_width(140.0)
-                            .hint_text("Shimla Apple"),
+                    crate::widgets::searchable_fruit_picker(
+                        ui,
+                        "storage_fruit_picker",
+                        &mut state.commodity_name,
+                        None,
+                        commodities,
+                        160.0,
+                        p,
                     );
                     ui.label("Location");
                     egui::ComboBox::from_id_salt("storage_loc_cb")
@@ -211,15 +215,6 @@ pub fn show(
                                 ui.selectable_value(&mut state.location, loc, loc.label());
                             }
                         });
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Quick fruit:").size(11.0).color(p.text_muted));
-                    for c in commodities.iter().filter(|c| c.is_active) {
-                        if ui.small_button(&c.name).clicked() {
-                            state.commodity_name = c.name.clone();
-                        }
-                    }
                 });
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
