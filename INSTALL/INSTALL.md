@@ -264,3 +264,43 @@ Release binaries are written to `target/release/counts` (Linux) and `target/rele
 - **Static IP:** Give your server PC a static DHCP reservation on your shop router so counter PCs always reach it at the same IP address.
 - **Auto-updater says "No write permission":** Move the Counts folder into a user-writable directory (`~/.local/share/counts` on Linux or `C:\CountsApp` / `C:\Users\<Name>\Apps\Counts` on Windows) or download the latest release manually.
 - **Auto-updater says "No published GitHub releases yet":** The updater checks the latest *published* (non-draft, non-prerelease) release at `https://github.com/KushagraKarira/Counts/releases/latest`.
+
+---
+
+## 8. Uninstalling Counts
+
+Both uninstall scripts are safe by default — they keep your PostgreSQL database and backup `.dump` / `.json` files intact unless you explicitly ask to purge them.
+
+### Linux (Ubuntu / Debian)
+
+- **Desktop client only** (no `sudo` required):
+  ```bash
+  chmod +x INSTALL/uninstall-linux.sh
+  ./INSTALL/uninstall-linux.sh --client-only
+  ```
+- **Server + desktop app** (removes cron job, UFW rule, PostgreSQL LAN tuning, and app files):
+  ```bash
+  sudo ./INSTALL/uninstall-linux.sh
+  ```
+- **Complete wipe** (also drops database `counts_mandi`, deletes backups & config):
+  ```bash
+  sudo ./INSTALL/uninstall-linux.sh --purge-all
+  ```
+  *(Pass `--remove-postgres` if you also want to purge PostgreSQL packages.)*
+
+### Windows 11 / Windows Server
+
+- **Desktop client only**:
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\INSTALL\uninstall-windows.ps1 -ClientOnly
+  ```
+- **Server + desktop app** (removes Scheduled Task, Firewall rule, PostgreSQL tuning/LAN rule, and `C:\CountsApp`):
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\INSTALL\uninstall-windows.ps1
+  ```
+- **Complete wipe** (also drops database `counts_mandi`, deletes backups & config):
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\INSTALL\uninstall-windows.ps1 -DropDatabase -PurgeBackups -PurgeConfig
+  ```
+  *(Pass `-RemovePostgres` if you also want to uninstall PostgreSQL.)*
+

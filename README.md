@@ -6,8 +6,8 @@ Native desktop accounting app for **mandi wholesale & commission agents**, built
 
 - **User Guide (How to Use Counts):** **[USER_GUIDE.md](USER_GUIDE.md)**
 - **Installation & Database Setup:** **[INSTALL/INSTALL.md](INSTALL/INSTALL.md)**
-  - **Windows Server / Windows 11:** [`INSTALL/setup-windows-postgres.ps1`](INSTALL/setup-windows-postgres.ps1)
-  - **Linux (Ubuntu / Debian):** [`INSTALL/setup-linux-postgres.sh`](INSTALL/setup-linux-postgres.sh)
+  - **Windows Server / Windows 11:** [`INSTALL/setup-windows-postgres.ps1`](INSTALL/setup-windows-postgres.ps1) (Uninstall: [`INSTALL/uninstall-windows.ps1`](INSTALL/uninstall-windows.ps1))
+  - **Linux (Ubuntu / Debian):** [`INSTALL/setup-linux-postgres.sh`](INSTALL/setup-linux-postgres.sh) (Uninstall: [`INSTALL/uninstall-linux.sh`](INSTALL/uninstall-linux.sh))
   - **Bulk Import CSV Template:** [`templates/counts_bulk_import_template.csv`](templates/counts_bulk_import_template.csv)
 
 ## What's Inside
