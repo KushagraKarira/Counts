@@ -35,6 +35,7 @@ mod dispatches;
 mod fy;
 mod masters;
 mod reports;
+mod storage;
 mod trades;
 mod vouchers;
 

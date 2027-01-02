@@ -62,6 +62,7 @@ pub enum TradeViewAction {
     SaveThermalEscpos(Trade),
     SaveTradePdf(Trade),
     PrintTradePdf(Trade),
+    ShareWhatsApp(Trade),
     ExportCsv(Vec<Trade>),
 }
 
@@ -742,6 +743,13 @@ pub fn show(
                                     {
                                         action = TradeViewAction::PrintTradePdf(t.clone());
                                     }
+                                    if ui
+                                        .small_button(RichText::new("WA").color(p.inflow))
+                                        .on_hover_text("Save PDF & send invoice on WhatsApp")
+                                        .clicked()
+                                    {
+                                        action = TradeViewAction::ShareWhatsApp(t.clone());
+                                    }
                                     if can_write && !voided && ui.small_button("Void").clicked() {
                                         state.void_target = Some(t.clone());
                                         state.void_reason.clear();
@@ -786,6 +794,13 @@ pub fn show(
                         .clicked()
                     {
                         action = TradeViewAction::PrintTradePdf(target.clone());
+                    }
+                    if ui
+                        .add(crate::theme::filled_button("WhatsApp", p.inflow))
+                        .on_hover_text("Save PDF & send invoice on WhatsApp")
+                        .clicked()
+                    {
+                        action = TradeViewAction::ShareWhatsApp(target.clone());
                     }
                     if ui.button("Close").clicked() {
                         state.preview_trade = None;

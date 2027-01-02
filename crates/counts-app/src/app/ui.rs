@@ -243,6 +243,7 @@ impl eframe::App for CountsApp {
                     (NavTab::Ledger, "Ledger", Some("F6")),
                     (NavTab::Ageing, "Ageing & Bills", Some("F12")),
                     (NavTab::Crates, "Crates & Boxes", Some("F7")),
+                    (NavTab::Storage, "Cold & Godown", None),
                     (NavTab::Dispatch, "Dispatch & LR", None),
                 ];
                 if can_view_mis {
@@ -279,6 +280,7 @@ impl eframe::App for CountsApp {
                                     NavTab::Ledger => self.refresh_parties(),
                                     NavTab::Ageing => self.refresh_ageing(),
                                     NavTab::Crates => self.refresh_crates(),
+                                    NavTab::Storage => self.refresh_storage(),
                                     NavTab::Dispatch => self.refresh_dispatches(),
                                     NavTab::Mis => self.refresh_mis(),
                                     NavTab::Reports => {
@@ -513,11 +515,18 @@ impl eframe::App for CountsApp {
                 NavTab::Journal => {
                     if let Some(snap) = self.snapshot.clone() {
                         let list = self.journals.clone();
+                        let mut bank_vouchers = Vec::with_capacity(
+                            self.receipts.len() + self.payments.len() + list.len(),
+                        );
+                        bank_vouchers.extend_from_slice(&self.receipts);
+                        bank_vouchers.extend_from_slice(&self.payments);
+                        bank_vouchers.extend_from_slice(&list);
                         let action = views::journal::show(
                             ui,
                             &snap.accounts,
                             &snap.parties,
                             &list,
+                            &bank_vouchers,
                             &mut self.journal_state,
                             &actor_name,
                             &self.config.workstation_label,
@@ -575,6 +584,25 @@ impl eframe::App for CountsApp {
                             p,
                         );
                         self.handle_crates_action(action);
+                    }
+                }
+                NavTab::Storage => {
+                    if let Some(snap) = self.snapshot.clone() {
+                        let lots = self.storage_lots.clone();
+                        let movs = self.storage_movements.clone();
+                        let action = views::storage::show(
+                            ui,
+                            self.selected_date,
+                            &snap.parties,
+                            &snap.commodities,
+                            &lots,
+                            &movs,
+                            &mut self.storage_state,
+                            &actor_name,
+                            can_write,
+                            p,
+                        );
+                        self.handle_storage_action(action);
                     }
                 }
                 NavTab::Dispatch => {

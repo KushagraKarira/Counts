@@ -41,6 +41,8 @@ pub struct AgeingState {
     pub search: String,
     pub min_age_days: i64,
     pub bills_side_filter: Option<BillSide>,
+    pub bulk_remind_open: bool,
+    pub reminded_party_ids: std::collections::HashSet<Uuid>,
 }
 
 impl Default for AgeingState {
@@ -50,6 +52,8 @@ impl Default for AgeingState {
             search: String::new(),
             min_age_days: 0,
             bills_side_filter: None,
+            bulk_remind_open: false,
+            reminded_party_ids: std::collections::HashSet::new(),
         }
     }
 }
@@ -103,6 +107,13 @@ pub fn show(
             }
             if ui.button("CSV").clicked() {
                 action = AgeingAction::ExportCsv;
+            }
+            if ui
+                .add(crate::theme::filled_button("WhatsApp Queue", p.inflow))
+                .on_hover_text("Send overdue payment reminders to buyers one by one")
+                .clicked()
+            {
+                state.bulk_remind_open = true;
             }
             if ui.button("Refresh").clicked() {
                 action = AgeingAction::Refresh;
@@ -368,6 +379,101 @@ pub fn show(
             ) {
                 action = a;
             }
+        }
+    }
+
+    if state.bulk_remind_open {
+        let mut open = true;
+        egui::Window::new("WhatsApp Payment Reminder Queue")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(540.0)
+            .show(ui.ctx(), |ui| {
+                let overdue: Vec<&PartyAgeingRow> = rep
+                    .receivable_parties
+                    .iter()
+                    .filter(|r| r.total_outstanding > Decimal::ZERO)
+                    .collect();
+                ui.label(
+                    RichText::new(format!(
+                        "{} buyer(s) with pending receivables ({} sent this session)",
+                        overdue.len(),
+                        state.reminded_party_ids.len()
+                    ))
+                    .size(12.0)
+                    .color(p.text_muted),
+                );
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        for r in &overdue {
+                            let sent = state.reminded_party_ids.contains(&r.party_id);
+                            let has_phone = r
+                                .party_phone
+                                .as_deref()
+                                .is_some_and(|s| s.chars().filter(|c| c.is_ascii_digit()).count() >= 10);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&r.party_name).strong());
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} ({}d max)",
+                                        format_inr(r.total_outstanding),
+                                        r.max_age_days
+                                    ))
+                                    .size(11.5)
+                                    .color(if r.max_age_days > 30 {
+                                        p.outflow
+                                    } else {
+                                        p.text_muted
+                                    }),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let party_bills: Vec<&OpenBillRow> = rep
+                                            .open_bills
+                                            .iter()
+                                            .filter(|b| b.party_id == r.party_id && b.side == r.side)
+                                            .collect();
+                                        let lbl = if sent { "Sent ✓" } else { "Send WhatsApp" };
+                                        let btn = if sent {
+                                            egui::Button::new(lbl)
+                                        } else {
+                                            crate::theme::filled_button(lbl, p.inflow)
+                                        };
+                                        if ui
+                                            .add_enabled(has_phone, btn)
+                                            .on_hover_text(if has_phone {
+                                                "Open WhatsApp with overdue bill summary"
+                                            } else {
+                                                "No phone number saved for this party"
+                                            })
+                                            .clicked()
+                                        {
+                                            let url = whatsapp_reminder_url(firm_name, r, &party_bills);
+                                            state.reminded_party_ids.insert(r.party_id);
+                                            action = AgeingAction::OpenUrl(url);
+                                        }
+                                    },
+                                );
+                            });
+                            ui.separator();
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Clear Sent Marks").clicked() {
+                        state.reminded_party_ids.clear();
+                    }
+                    if ui.button("Close").clicked() {
+                        state.bulk_remind_open = false;
+                    }
+                });
+            });
+        if !open {
+            state.bulk_remind_open = false;
         }
     }
 

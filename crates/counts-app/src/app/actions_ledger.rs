@@ -558,6 +558,74 @@ impl CountsApp {
                 let name = format!("{}-print.pdf", t.display_number());
                 self.print_pdf_bytes(&name, &bytes);
             }
+            TradeViewAction::ShareWhatsApp(t) => {
+                let Some(ref snap) = self.snapshot else {
+                    return;
+                };
+                let bytes = render_trade_pdf(&snap.firm, &t, PageSize::A4);
+                let default_name = format!("{}.pdf", t.display_number());
+                let saved_path = rfd::FileDialog::new()
+                    .set_file_name(&default_name)
+                    .add_filter("PDF Document", &["pdf"])
+                    .save_file()
+                    .or_else(|| {
+                        let home = std::env::var_os("HOME")
+                            .or_else(|| std::env::var_os("USERPROFILE"))
+                            .map(std::path::PathBuf::from);
+                        let base = home
+                            .map(|h| h.join("Downloads"))
+                            .filter(|d| d.is_dir())
+                            .unwrap_or_else(std::env::temp_dir);
+                        Some(base.join(&default_name))
+                    });
+                let Some(path) = saved_path else {
+                    return;
+                };
+                if let Err(e) = fs::write(&path, &bytes) {
+                    self.notify(format!("Failed to save invoice PDF: {e}"), true);
+                    return;
+                }
+                let pid = t.buyer_party_id.or(t.seller_party_id);
+                let phone = pid
+                    .and_then(|id| snap.parties.iter().find(|p| p.id == id))
+                    .and_then(|p| p.phone.as_deref())
+                    .unwrap_or("");
+                let party_label = t
+                    .buyer_name
+                    .as_deref()
+                    .or(t.seller_name.as_deref())
+                    .unwrap_or("Party");
+                let totals = t.totals();
+                let items_preview: String = t
+                    .lines
+                    .iter()
+                    .take(4)
+                    .map(|l| format!("{} ({} pkg)", l.commodity_name, l.bags_or_crates))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let message = format!(
+                    "{} — {} ({})\nDate: {}\nParty: {}\nItems: {}\nNet Amount: {}\n(Invoice PDF: {})",
+                    snap.firm.name,
+                    t.trade_mode.label(),
+                    t.display_number(),
+                    t.trade_date.format("%d-%m-%Y"),
+                    party_label,
+                    items_preview,
+                    counts_core::format_inr(totals.net_amount),
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&default_name),
+                );
+                let url = whatsapp_ledger_url(phone, &message);
+                open_url(&url);
+                self.notify(
+                    format!(
+                        "Saved {} — WhatsApp opened! Attach this invoice PDF in chat.",
+                        path.display()
+                    ),
+                    false,
+                );
+            }
             TradeViewAction::ExportCsv(rows) => {
                 let kind = match section {
                     TradeSection::Purchase => "purchases",
@@ -637,4 +705,71 @@ impl CountsApp {
         }
     }
 
+    pub(super) fn refresh_storage(&mut self) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        match backend.list_storage_lots() {
+            Ok((lots, movements)) => {
+                self.storage_lots = lots;
+                self.storage_movements = movements;
+            }
+            Err(e) => self.notify(format!("Failed to load storage lots: {e}"), true),
+        }
+    }
+
+    pub(super) fn handle_storage_action(&mut self, action: StorageAction) {
+        let actor = self.current_actor();
+        let ws = self.config.workstation_label.clone();
+        match action {
+            StorageAction::None => {}
+            StorageAction::Refresh => {
+                self.refresh_storage();
+                self.notify("Cold Store & Godown refreshed", false);
+            }
+            StorageAction::CreateLot(req) => {
+                if !self.require_write() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.create_storage_lot(req, Some(&ws)) {
+                        Ok(lot) => {
+                            self.storage_state.clear_form();
+                            self.refresh_storage();
+                            self.notify(format!("Saved storage lot {}", lot.lot_no), false);
+                        }
+                        Err(e) => self.storage_state.form_error = Some(e.to_string()),
+                    }
+                }
+            }
+            StorageAction::DispatchLot(req) => {
+                if !self.require_write() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.dispatch_storage_lot(req, Some(&ws)) {
+                        Ok(()) => {
+                            self.refresh_storage();
+                            self.notify("Storage outward recorded", false);
+                        }
+                        Err(e) => self.notify(format!("Dispatch failed: {e}"), true),
+                    }
+                }
+            }
+            StorageAction::VoidLot(lot_id) => {
+                if !self.require_write() {
+                    return;
+                }
+                if let Some(ref mut backend) = self.backend {
+                    match backend.void_storage_lot(lot_id, &actor, Some(&ws)) {
+                        Ok(()) => {
+                            self.refresh_storage();
+                            self.notify("Storage lot voided", false);
+                        }
+                        Err(e) => self.notify(format!("Void failed: {e}"), true),
+                    }
+                }
+            }
+        }
+    }
 }

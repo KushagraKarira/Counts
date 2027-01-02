@@ -442,6 +442,40 @@ impl DataBackend {
             .block_on(self.store.import_bulk_csv(rows, actor, workstation))
     }
 
+    pub fn list_storage_lots(
+        &self,
+    ) -> Result<(Vec<counts_core::StorageLot>, Vec<counts_core::StorageMovement>), DbError> {
+        self.rt.block_on(self.store.list_storage_lots())
+    }
+
+    pub fn create_storage_lot(
+        &mut self,
+        req: counts_core::NewStorageLotRequest,
+        workstation: Option<&str>,
+    ) -> Result<counts_core::StorageLot, DbError> {
+        self.rt
+            .block_on(self.store.create_storage_lot(req, workstation))
+    }
+
+    pub fn dispatch_storage_lot(
+        &mut self,
+        req: counts_core::StorageDispatchRequest,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.rt
+            .block_on(self.store.dispatch_storage_lot(req, workstation))
+    }
+
+    pub fn void_storage_lot(
+        &mut self,
+        lot_id: Uuid,
+        actor: &str,
+        workstation: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.rt
+            .block_on(self.store.void_storage_lot(lot_id, actor, workstation))
+    }
+
     /// Spawns a background PostgreSQL `LISTEN counts_changes` thread for live multi-PC auto-refresh.
     /// Drops cleanly when the returned receiver is dropped.
     pub fn spawn_live_listener(

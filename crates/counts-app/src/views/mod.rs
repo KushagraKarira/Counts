@@ -12,5 +12,6 @@ pub mod parties;
 pub mod reports;
 pub mod settings;
 pub mod staff;
+pub mod storage;
 pub mod trading;
 pub mod vouchers;

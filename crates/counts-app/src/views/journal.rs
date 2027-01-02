@@ -51,6 +51,19 @@ pub struct JournalState {
     pub expanded_id: Option<Uuid>,
     pub void_target: Option<Voucher>,
     pub void_reason: String,
+
+    // Sub-tab & Bank Reconciliation CSV state
+    pub sub_tab: JournalSubTab,
+    pub bank_account_id: Option<Uuid>,
+    pub bank_rows: Vec<counts_core::BankStatementRow>,
+    pub bank_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JournalSubTab {
+    #[default]
+    Daybook,
+    BankRec,
 }
 
 impl Default for JournalState {
@@ -75,6 +88,10 @@ impl Default for JournalState {
             expanded_id: None,
             void_target: None,
             void_reason: String::new(),
+            sub_tab: JournalSubTab::Daybook,
+            bank_account_id: None,
+            bank_rows: Vec::new(),
+            bank_error: None,
         }
     }
 }
@@ -111,6 +128,7 @@ pub fn show(
     accounts: &[Account],
     parties: &[Party],
     journals: &[Voucher],
+    bank_vouchers: &[Voucher],
     state: &mut JournalState,
     operator_name: &str,
     workstation: &str,
@@ -128,7 +146,7 @@ pub fn show(
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Journal").size(22.0).strong());
+                ui.label(RichText::new("Journal & Bank Rec.").size(22.0).strong());
                 if !can_write {
                     ui.label(
                         RichText::new("  •  Read-only (emp)")
@@ -139,7 +157,7 @@ pub fn show(
                 }
             });
             ui.label(
-                RichText::new("Manual balanced double-entry journal vouchers and previous entries")
+                RichText::new("Manual balanced double-entry journal vouchers & bank statement CSV reconciliation")
                     .size(12.0)
                     .color(p.text_muted),
             );
@@ -148,7 +166,7 @@ pub fn show(
             if ui.button("Refresh").clicked() {
                 action = JournalAction::Refresh;
             }
-            if can_write {
+            if can_write && state.sub_tab == JournalSubTab::Daybook {
                 let lbl = if state.entry_open {
                     "Hide Form"
                 } else {
@@ -164,7 +182,30 @@ pub fn show(
         });
     });
 
-    ui.add_space(10.0);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui
+            .selectable_label(state.sub_tab == JournalSubTab::Daybook, "Journal & Daybook")
+            .clicked()
+        {
+            state.sub_tab = JournalSubTab::Daybook;
+        }
+        if ui
+            .selectable_label(
+                state.sub_tab == JournalSubTab::BankRec,
+                "Bank Reconciliation (CSV)",
+            )
+            .clicked()
+        {
+            state.sub_tab = JournalSubTab::BankRec;
+        }
+    });
+    ui.add_space(8.0);
+
+    if state.sub_tab == JournalSubTab::BankRec {
+        show_bank_reconciliation(ui, accounts, bank_vouchers, state, p);
+        return action;
+    }
 
     // Period presets
     let today = Local::now().date_naive();
@@ -768,4 +809,199 @@ fn build_manual_journal_request(
         created_by: operator_name.to_string(),
         workstation: Some(workstation.to_string()),
     })
+}
+
+fn show_bank_reconciliation(
+    ui: &mut egui::Ui,
+    accounts: &[Account],
+    bank_vouchers: &[Voucher],
+    state: &mut JournalState,
+    p: Palette,
+) {
+    let bank_accounts: Vec<&Account> = accounts
+        .iter()
+        .filter(|a| {
+            a.is_active
+                && matches!(
+                    a.subtype,
+                    counts_core::AccountSubtype::Bank | counts_core::AccountSubtype::Upi
+                )
+        })
+        .collect();
+
+    if state.bank_account_id.is_none()
+        && let Some(first) = bank_accounts.first()
+    {
+        state.bank_account_id = Some(first.id);
+    }
+
+    egui::Frame::new()
+        .fill(p.bg_subtle)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Bank / UPI Account:").strong());
+                let sel_name = state
+                    .bank_account_id
+                    .and_then(|id| bank_accounts.iter().find(|a| a.id == id))
+                    .map(|a| format!("{} ({})", a.name, a.code))
+                    .unwrap_or_else(|| "Select account...".into());
+                egui::ComboBox::from_id_salt("bank_rec_acc_cb")
+                    .selected_text(sel_name)
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        for a in &bank_accounts {
+                            ui.selectable_value(
+                                &mut state.bank_account_id,
+                                Some(a.id),
+                                format!("{} ({})", a.name, a.code),
+                            );
+                        }
+                    });
+                if ui
+                    .add(crate::theme::primary_button("Import Bank CSV…", p))
+                    .on_hover_text("CSV with Date, Narration/Description, Ref/UTR, Debit, Credit")
+                    .clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("CSV File", &["csv"])
+                        .pick_file()
+                {
+                    match std::fs::read_to_string(&path) {
+                        Ok(txt) => match counts_core::parse_bank_statement_csv(&txt) {
+                            Ok(rows) => {
+                                state.bank_rows = rows;
+                                state.bank_error = None;
+                            }
+                            Err(e) => state.bank_error = Some(e),
+                        },
+                        Err(e) => state.bank_error = Some(format!("Could not read file: {e}")),
+                    }
+                }
+                if !state.bank_rows.is_empty() && ui.button("Clear CSV").clicked() {
+                    state.bank_rows.clear();
+                    state.bank_error = None;
+                }
+            });
+            if let Some(ref err) = state.bank_error {
+                ui.add_space(4.0);
+                ui.label(RichText::new(err).color(p.outflow).size(12.0));
+            }
+        });
+
+    ui.add_space(8.0);
+    if state.bank_rows.is_empty() {
+        ui.label(
+            RichText::new("Import a bank/UPI CSV statement above to auto-match against Receipts & Payments.")
+                .color(p.text_muted),
+        );
+        return;
+    }
+
+    let Some(bank_acc_id) = state.bank_account_id else {
+        ui.label(RichText::new("Select a Bank/UPI account.").color(p.outflow));
+        return;
+    };
+
+    let rep = counts_core::reconcile_bank_statement(&state.bank_rows, bank_vouchers, bank_acc_id);
+    ui.columns(3, |cols| {
+        crate::widgets::kpi_card(
+            &mut cols[0],
+            "Matched",
+            &rep.matched.len().to_string(),
+            "Bank rows matched to vouchers",
+            p.inflow,
+            p,
+        );
+        crate::widgets::kpi_card(
+            &mut cols[1],
+            "Unmatched in Bank",
+            &rep.unmatched_bank.len().to_string(),
+            "Missing in Counts books",
+            if rep.unmatched_bank.is_empty() {
+                p.text_primary
+            } else {
+                p.outflow
+            },
+            p,
+        );
+        crate::widgets::kpi_card(
+            &mut cols[2],
+            "Uncleared in Books",
+            &rep.unmatched_books.len().to_string(),
+            "Vouchers not in CSV",
+            p.udhaar,
+            p,
+        );
+    });
+
+    ui.add_space(8.0);
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if !rep.unmatched_bank.is_empty() {
+                ui.label(
+                    RichText::new("Unmatched Bank Entries (Not yet recorded in Counts)")
+                        .strong()
+                        .color(p.outflow),
+                );
+                ui.add_space(4.0);
+                for r in &rep.unmatched_bank {
+                    ui.horizontal(|ui| {
+                        ui.label(r.date.format("%d-%m-%Y").to_string());
+                        ui.label(RichText::new(&r.description).strong());
+                        if !r.reference.is_empty() {
+                            ui.label(RichText::new(format!("[{}]", r.reference)).color(p.text_muted));
+                        }
+                        if r.credit > Decimal::ZERO {
+                            ui.label(
+                                RichText::new(format!("+{} (Cr)", format_inr(r.credit)))
+                                    .color(p.inflow)
+                                    .strong(),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new(format!("-{} (Dr)", format_inr(r.debit)))
+                                    .color(p.outflow)
+                                    .strong(),
+                            );
+                        }
+                    });
+                }
+                ui.add_space(10.0);
+            }
+
+            if !rep.unmatched_books.is_empty() {
+                ui.label(
+                    RichText::new("Uncleared Book Vouchers (Not in imported bank CSV)")
+                        .strong()
+                        .color(p.udhaar),
+                );
+                ui.add_space(4.0);
+                for v in &rep.unmatched_books {
+                    ui.horizontal(|ui| {
+                        ui.label(v.voucher_date.format("%d-%m-%Y").to_string());
+                        ui.label(RichText::new(v.display_number()).strong());
+                        ui.label(&v.narration);
+                        ui.label(format_inr(v.amount));
+                    });
+                }
+                ui.add_space(10.0);
+            }
+
+            if !rep.matched.is_empty() {
+                ui.label(RichText::new("Matched Entries").strong().color(p.inflow));
+                ui.add_space(4.0);
+                for (r, v) in &rep.matched {
+                    ui.horizontal(|ui| {
+                        ui.label(r.date.format("%d-%m-%Y").to_string());
+                        ui.label(format_inr(r.net_amount()));
+                        ui.label("↔");
+                        ui.label(RichText::new(v.display_number()).strong());
+                        ui.label(RichText::new(&r.description).color(p.text_muted));
+                    });
+                }
+            }
+        });
 }

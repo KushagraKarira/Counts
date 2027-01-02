@@ -173,6 +173,7 @@ impl CountsApp {
         let cn_changed = has("credit_notes");
         let disp_changed = has("dispatches");
         let crates_changed = has("crate_movements") || has("crate_types");
+        let storage_changed = has("storage_lots") || has("storage_movements");
         let parties_changed = has("parties");
         let commodities_changed = has("commodities");
         let firms_changed = has("firms");
@@ -181,6 +182,7 @@ impl CountsApp {
         let ledger_changed = vouchers_changed || trades_changed || cn_changed || disp_changed;
         let known_any = ledger_changed
             || crates_changed
+            || storage_changed
             || parties_changed
             || commodities_changed
             || firms_changed
@@ -209,6 +211,9 @@ impl CountsApp {
         }
         if disp_changed || trades_changed {
             self.refresh_dispatches();
+        }
+        if storage_changed {
+            self.refresh_storage();
         }
         if ledger_changed || parties_changed {
             self.refresh_parties();
@@ -283,6 +288,7 @@ impl CountsApp {
         self.refresh_parties();
         self.refresh_ageing();
         self.refresh_crates();
+        self.refresh_storage();
         self.refresh_financial_years();
         self.refresh_narration_presets();
         if self.can_view_mis() {

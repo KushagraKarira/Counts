@@ -20,16 +20,17 @@ use crate::views::parties::{PartiesAction, PartiesState};
 use crate::views::reports::{ReportsAction, ReportsState};
 use crate::views::settings::{SettingsAction, SettingsState};
 use crate::views::staff::{StaffAction, StaffState};
+use crate::views::storage::{StorageAction, StorageState};
 use crate::views::trading::{TradeSection, TradeSectionState, TradeViewAction};
 use crate::views::vouchers::{VoucherSection, VoucherSectionState, VoucherViewAction};
 use chrono::{Local, NaiveDate};
 use counts_core::{
     AgeingReport, BillSide, Commodity, CreditNote, DaySummaryReport, Dispatch,
-    FinancialReportsBundle, PartyBalanceSummary, PartyStatement, Trade, UserAccount, UserRole,
-    Voucher, VoucherType, export_ageing_csv, export_crate_balances_csv, export_credit_notes_csv,
-    export_day_summary_csv, export_dispatches_csv, export_mis_batches_csv,
-    export_party_statement_csv, export_trades_csv, export_trial_balance_csv, export_vouchers_csv,
-    format_balance_inr, whatsapp_ledger_url,
+    FinancialReportsBundle, PartyBalanceSummary, PartyStatement, StorageLot, StorageMovement,
+    Trade, UserAccount, UserRole, Voucher, VoucherType, export_ageing_csv,
+    export_crate_balances_csv, export_credit_notes_csv, export_day_summary_csv,
+    export_dispatches_csv, export_mis_batches_csv, export_party_statement_csv, export_trades_csv,
+    export_trial_balance_csv, export_vouchers_csv, format_balance_inr, whatsapp_ledger_url,
 };
 use counts_db::config::{AppConfig, PrinterMode};
 use counts_db::{CrateSnapshot, DaybookSnapshot, DbError, MisSnapshot};
@@ -68,6 +69,7 @@ enum NavTab {
     Ledger,
     Ageing,
     Crates,
+    Storage,
     Dispatch,
     Mis,
     Reports,
@@ -124,6 +126,9 @@ pub struct CountsApp {
     ageing_report: Option<AgeingReport>,
     crates_state: CratesState,
     crate_snapshot: Option<CrateSnapshot>,
+    storage_state: StorageState,
+    storage_lots: Vec<StorageLot>,
+    storage_movements: Vec<StorageMovement>,
     mis_state: MisState,
     mis_snapshot: Option<MisSnapshot>,
     reports_state: ReportsState,
@@ -211,6 +216,9 @@ impl CountsApp {
             ageing_report: None,
             crates_state: CratesState::default(),
             crate_snapshot: None,
+            storage_state: StorageState::new(today),
+            storage_lots: Vec::new(),
+            storage_movements: Vec::new(),
             mis_state: MisState::default(),
             mis_snapshot: None,
             reports_state: ReportsState::default(),

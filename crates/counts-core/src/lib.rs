@@ -1,5 +1,6 @@
 pub mod ageing;
 pub mod auth;
+pub mod bank_rec;
 pub mod crates;
 pub mod credit_notes;
 pub mod csv_export;
@@ -10,8 +11,17 @@ pub mod ledger;
 pub mod money;
 pub mod reports;
 pub mod search;
+pub mod storage;
 pub mod trade;
 pub mod voucher;
+
+pub use bank_rec::{
+    BankRecReport, BankStatementRow, parse_bank_statement_csv, reconcile_bank_statement,
+};
+pub use storage::{
+    NewStorageLotRequest, StorageDispatchRequest, StorageLocation, StorageLot, StorageLotStatus,
+    StorageMovement, StorageSummary, summarize_storage,
+};
 
 pub use ageing::{
     AgeingBucket, AgeingReport, AgeingSummary, BillAllocationInput, BillAllocationRecord, BillSide,
