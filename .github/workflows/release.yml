@@ -127,10 +127,10 @@ jobs:
                 fi
 
                 if [ -n "$LAST_SHA" ] && git cat-file -e "${LAST_SHA}^{commit}" 2>/dev/null; then
-                  CHANGED_FILES="$(git diff --name-only "$LAST_SHA" HEAD -- crates/ migrations/ Cargo.toml Cargo.lock || true)"
+                  CHANGED_FILES="$(git diff --name-only "$LAST_SHA" HEAD -- crates/ migrations/ INSTALL/ templates/ Cargo.toml Cargo.lock || true)"
                   if [ -z "$CHANGED_FILES" ]; then
                     SHOULD_BUILD="false"
-                    REASON="No code changes in crates/, migrations/, Cargo.toml, or Cargo.lock since $LAST_TAG ($LAST_SHA)."
+                    REASON="No code changes in crates/, migrations/, INSTALL/, templates/, Cargo.toml, or Cargo.lock since $LAST_TAG ($LAST_SHA)."
                   else
                     FILE_COUNT="$(printf '%s\n' "$CHANGED_FILES" | wc -l | tr -d ' ')"
                     REASON="Detected $FILE_COUNT changed code file(s) since $LAST_TAG."
