@@ -406,25 +406,27 @@ pub fn show(
     }
 
     // Filter bar & History Table
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         crate::theme::search_input(
             ui,
             &mut state.search,
-            280.0,
+            240.0,
             "Search note #, party code/name, bill #, reason...",
         );
         ui.checkbox(&mut state.show_voided, "Show voided");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{} to {}",
-                    state.from_date.format("%d-%m-%Y"),
-                    state.to_date.format("%d-%m-%Y")
-                ))
-                .size(11.5)
-                .color(p.text_muted),
-            );
-        });
+        ui.separator();
+        if crate::theme::mandi_cycle_buttons(ui, today, &mut state.from_date, &mut state.to_date) {
+            action = CreditNotesAction::Refresh;
+        }
+        ui.separator();
+        if crate::theme::date_range_selectors(
+            ui,
+            "cn_date_range",
+            &mut state.from_date,
+            &mut state.to_date,
+        ) {
+            action = CreditNotesAction::Refresh;
+        }
     });
 
     ui.add_space(6.0);

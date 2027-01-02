@@ -603,3 +603,225 @@ pub fn search_input(
     resp
 }
 
+fn days_in_month(year: i32, month: u32) -> u32 {
+    use chrono::Datelike;
+    let (ny, nm) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    chrono::NaiveDate::from_ymd_opt(ny, nm, 1)
+        .and_then(|d| d.pred_opt())
+        .map(|d| d.day())
+        .unwrap_or(30)
+}
+
+fn prev_year_month(year: i32, month: u32) -> (i32, u32) {
+    if month <= 1 {
+        (year - 1, 12)
+    } else {
+        (year, month - 1)
+    }
+}
+
+fn next_year_month(year: i32, month: u32) -> (i32, u32) {
+    if month >= 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    }
+}
+
+/// Returns the `(start, end)` dates for mandi settlement cycle `idx` (`0` = 1–10, `1` = 11–20, `2` = 21–30/31).
+pub fn dekad_range_for_month(year: i32, month: u32, idx: u8) -> (chrono::NaiveDate, chrono::NaiveDate) {
+    let last = days_in_month(year, month);
+    let (sd, ed) = match idx {
+        0 => (1, 10),
+        1 => (11, 20),
+        _ => (21, last),
+    };
+    let s = chrono::NaiveDate::from_ymd_opt(year, month, sd)
+        .unwrap_or_else(|| chrono::Local::now().date_naive());
+    let e = chrono::NaiveDate::from_ymd_opt(year, month, ed).unwrap_or(s);
+    (s, e)
+}
+
+/// Returns the most recent started `(start, end)` for dekad `idx` relative to `today`.
+pub fn recent_dekad_range(today: chrono::NaiveDate, idx: u8) -> (chrono::NaiveDate, chrono::NaiveDate) {
+    use chrono::Datelike;
+    let (s, e) = dekad_range_for_month(today.year(), today.month(), idx);
+    if s > today {
+        let (py, pm) = prev_year_month(today.year(), today.month());
+        dekad_range_for_month(py, pm, idx)
+    } else {
+        (s, e)
+    }
+}
+
+/// Steps backward (`delta = -1`) or forward (`delta = 1`) through 10/11-day mandi settlement cycles.
+pub fn step_dekad_range(
+    current_from: chrono::NaiveDate,
+    current_to: chrono::NaiveDate,
+    delta: i32,
+    today: chrono::NaiveDate,
+) -> (chrono::NaiveDate, chrono::NaiveDate) {
+    use chrono::Datelike;
+    let is_dekad = matches!(current_from.day(), 1 | 11 | 21)
+        && current_from.year() == current_to.year()
+        && current_from.month() == current_to.month();
+
+    let (mut y, mut m, mut idx): (i32, u32, i32) = if is_dekad {
+        let i = match current_from.day() {
+            1 => 0,
+            11 => 1,
+            _ => 2,
+        };
+        (current_from.year(), current_from.month(), i)
+    } else {
+        let i = if today.day() <= 10 {
+            0
+        } else if today.day() <= 20 {
+            1
+        } else {
+            2
+        };
+        (today.year(), today.month(), i)
+    };
+
+    idx += delta;
+    while idx < 0 {
+        let (py, pm) = prev_year_month(y, m);
+        y = py;
+        m = pm;
+        idx += 3;
+    }
+    while idx > 2 {
+        let (ny, nm) = next_year_month(y, m);
+        y = ny;
+        m = nm;
+        idx -= 3;
+    }
+
+    dekad_range_for_month(y, m, idx as u8)
+}
+
+/// Renders compact mandi 10/11-day settlement cycle buttons (`<`, `1-10`, `11-20`, `21-30/31`, `>`).
+/// Returns `true` and updates `from` / `to` when clicked.
+pub fn mandi_cycle_buttons(
+    ui: &mut egui::Ui,
+    today: chrono::NaiveDate,
+    from: &mut chrono::NaiveDate,
+    to: &mut chrono::NaiveDate,
+) -> bool {
+    use chrono::Datelike;
+    let mut changed = false;
+
+    if ui
+        .small_button("<")
+        .on_hover_text("Previous 10/11-day mandi settlement cycle")
+        .clicked()
+    {
+        let (nf, nt) = step_dekad_range(*from, *to, -1, today);
+        *from = nf;
+        *to = nt;
+        changed = true;
+    }
+
+    for idx in 0u8..=2 {
+        let (cf, ct) = recent_dekad_range(today, idx);
+        let label = match idx {
+            0 => "1–10".to_string(),
+            1 => "11–20".to_string(),
+            _ => format!("21–{}", ct.day()),
+        };
+        let active = *from == cf && *to == ct;
+        if ui
+            .selectable_label(active, &label)
+            .on_hover_text(format!(
+                "Mandi settlement cycle: {} to {}",
+                cf.format("%d %b %Y"),
+                ct.format("%d %b %Y")
+            ))
+            .clicked()
+        {
+            *from = cf;
+            *to = ct;
+            changed = true;
+        }
+    }
+
+    if ui
+        .small_button(">")
+        .on_hover_text("Next 10/11-day mandi settlement cycle")
+        .clicked()
+    {
+        let (nf, nt) = step_dekad_range(*from, *to, 1, today);
+        *from = nf;
+        *to = nt;
+        changed = true;
+    }
+
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    #[test]
+    fn mandi_dekad_ranges_handle_month_lengths_and_leap_year() {
+        let d = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        assert_eq!(
+            recent_dekad_range(d, 0),
+            (
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2027, 1, 10).unwrap()
+            )
+        );
+        // 11-20 and 21-31 fall back to Dec 2026 when today is 2 Jan 2027
+        assert_eq!(
+            recent_dekad_range(d, 1),
+            (
+                NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 12, 20).unwrap()
+            )
+        );
+        assert_eq!(
+            recent_dekad_range(d, 2),
+            (
+                NaiveDate::from_ymd_opt(2026, 12, 21).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()
+            )
+        );
+
+        // Leap Feb vs non-leap Feb 3rd dekad
+        assert_eq!(
+            dekad_range_for_month(2024, 2, 2),
+            (
+                NaiveDate::from_ymd_opt(2024, 2, 21).unwrap(),
+                NaiveDate::from_ymd_opt(2024, 2, 29).unwrap()
+            )
+        );
+        assert_eq!(
+            dekad_range_for_month(2026, 2, 2),
+            (
+                NaiveDate::from_ymd_opt(2026, 2, 21).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 2, 28).unwrap()
+            )
+        );
+
+        // Step backward across year boundary and forward again
+        let (f0, t0) = recent_dekad_range(d, 0);
+        let (f_prev, t_prev) = step_dekad_range(f0, t0, -1, d);
+        assert_eq!(
+            (f_prev, t_prev),
+            (
+                NaiveDate::from_ymd_opt(2026, 12, 21).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()
+            )
+        );
+        assert_eq!(step_dekad_range(f_prev, t_prev, 1, d), (f0, t0));
+    }
+}
+

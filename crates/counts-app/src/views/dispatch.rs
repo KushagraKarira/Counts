@@ -470,11 +470,11 @@ pub fn show(
     }
 
     // Filter bar
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         crate::theme::search_input(
             ui,
             &mut state.search,
-            270.0,
+            240.0,
             "Search LR #, vehicle, transporter, driver, route...",
         );
         ui.selectable_value(&mut state.status_filter, None, "All");
@@ -482,6 +482,19 @@ pub fn show(
             ui.selectable_value(&mut state.status_filter, Some(st), st.label());
         }
         ui.checkbox(&mut state.show_voided, "Show voided");
+        ui.separator();
+        if crate::theme::mandi_cycle_buttons(ui, today, &mut state.from_date, &mut state.to_date) {
+            action = DispatchAction::Refresh;
+        }
+        ui.separator();
+        if crate::theme::date_range_selectors(
+            ui,
+            "dispatch_date_range",
+            &mut state.from_date,
+            &mut state.to_date,
+        ) {
+            action = DispatchAction::Refresh;
+        }
     });
 
     ui.add_space(6.0);

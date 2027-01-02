@@ -143,6 +143,16 @@ pub fn show(
             action = MisAction::ApplyDateRange { from, to: today };
         }
         ui.separator();
+        let mut from = state.from_date;
+        let mut to = state.to_date;
+        if crate::theme::mandi_cycle_buttons(ui, today, &mut from, &mut to) {
+            action = MisAction::ApplyDateRange { from, to };
+        }
+        ui.separator();
+        if crate::theme::date_range_selectors(ui, "mis_range", &mut from, &mut to) {
+            action = MisAction::ApplyDateRange { from, to };
+        }
+        ui.separator();
         crate::theme::search_input(
             ui,
             &mut state.search,

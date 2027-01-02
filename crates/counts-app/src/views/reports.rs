@@ -243,6 +243,10 @@ pub fn show(
             ui.separator();
             let mut from = state.fin_from;
             let mut to = state.fin_to;
+            if crate::theme::mandi_cycle_buttons(ui, today, &mut from, &mut to) {
+                action = apply(state, from, to);
+            }
+            ui.separator();
             if crate::theme::date_range_selectors(ui, "reports_fin_range", &mut from, &mut to) {
                 action = apply(state, from, to);
             }

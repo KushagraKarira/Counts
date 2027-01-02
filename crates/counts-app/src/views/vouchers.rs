@@ -396,6 +396,13 @@ pub fn show(
             action = VoucherViewAction::ChangeDateRange { from, to: today };
         }
         ui.separator();
+        let mut c_from = state.from_date;
+        let mut c_to = state.to_date;
+        if crate::theme::mandi_cycle_buttons(ui, today, &mut c_from, &mut c_to) {
+            state.set_dates(c_from, c_to);
+            action = VoucherViewAction::ChangeDateRange { from: c_from, to: c_to };
+        }
+        ui.separator();
         let mut from = state.from_date;
         let mut to = state.to_date;
         if crate::theme::date_range_selectors(ui, ("voucher_range", state.section as u8), &mut from, &mut to)
