@@ -741,19 +741,23 @@ fn show_fruits_tab(
                 return;
             }
 
-            TableBuilder::new(ui)
-                .id_salt("masters_fruits_table")
-                .striped(true)
-                .resizable(true)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::initial(64.0).at_least(50.0)) // Code
-                .column(Column::initial(180.0).at_least(120.0)) // Fruit
-                .column(Column::initial(78.0).at_least(62.0)) // Unit
-                .column(Column::initial(110.0).at_least(88.0)) // Default Rate
-                .column(Column::initial(84.0).at_least(66.0)) // HSN
-                .column(Column::initial(70.0).at_least(56.0)) // GST %
-                .column(Column::remainder().at_least(100.0)) // Notes / Status
-                .column(Column::initial(120.0).at_least(108.0)) // Actions
+            egui::ScrollArea::horizontal()
+                .id_salt("masters_fruits_hscroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    TableBuilder::new(ui)
+                        .id_salt("masters_fruits_table")
+                        .striped(true)
+                        .resizable(true)
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .column(Column::initial(60.0).at_least(48.0)) // Code
+                        .column(Column::initial(160.0).at_least(110.0)) // Fruit
+                        .column(Column::initial(72.0).at_least(58.0)) // Unit
+                        .column(Column::initial(100.0).at_least(80.0)) // Default Rate
+                        .column(Column::initial(76.0).at_least(60.0)) // HSN
+                        .column(Column::initial(64.0).at_least(52.0)) // GST %
+                        .column(Column::remainder().at_least(90.0)) // Notes / Status
+                        .column(Column::initial(114.0).at_least(104.0)) // Actions
                 .header(24.0, |mut header| {
                     for lbl in [
                         "Code",
@@ -851,6 +855,7 @@ fn show_fruits_tab(
                             });
                         });
                     }
+                });
                 });
         });
 

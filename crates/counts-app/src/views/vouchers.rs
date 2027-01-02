@@ -287,7 +287,7 @@ pub fn show(
     };
 
     // Header
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(state.section.title()).size(22.0).strong());

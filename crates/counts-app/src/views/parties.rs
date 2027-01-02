@@ -975,17 +975,21 @@ pub fn show(
                             }
                         });
                 } else {
-                    TableBuilder::new(ui)
-                        .id_salt("party_statement_table")
-                        .striped(true)
-                        .resizable(true)
-                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(Column::initial(84.0).at_least(76.0)) // Date
-                        .column(Column::initial(82.0).at_least(72.0)) // Voucher
-                        .column(Column::remainder().at_least(150.0)) // Particulars
-                        .column(Column::initial(100.0).at_least(80.0)) // Debit
-                        .column(Column::initial(100.0).at_least(80.0)) // Credit
-                        .column(Column::initial(126.0).at_least(100.0)) // Running Balance
+                    egui::ScrollArea::horizontal()
+                        .id_salt("party_statement_hscroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            TableBuilder::new(ui)
+                                .id_salt("party_statement_table")
+                                .striped(true)
+                                .resizable(true)
+                                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                                .column(Column::initial(80.0).at_least(72.0)) // Date
+                                .column(Column::initial(78.0).at_least(68.0)) // Voucher
+                                .column(Column::remainder().at_least(140.0)) // Particulars
+                                .column(Column::initial(92.0).at_least(76.0)) // Debit
+                                .column(Column::initial(92.0).at_least(76.0)) // Credit
+                                .column(Column::initial(114.0).at_least(96.0)) // Running Balance
                         .header(24.0, |mut header| {
                             for lbl in [
                                 "Date",
@@ -1119,6 +1123,7 @@ pub fn show(
                                     });
                                 });
                             }
+                        });
                         });
                 }
 

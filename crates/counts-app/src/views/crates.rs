@@ -122,7 +122,7 @@ pub fn show(
     let mut action = CratesAction::None;
 
     // Header
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Crates").size(22.0).strong());

@@ -100,7 +100,7 @@ pub fn show(
     let fin_kind = state.active_sub_tab.financial_kind();
 
     // Header bar
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.vertical(|ui| {
             ui.label(RichText::new("Reports").size(22.0).strong());
             let sub = if fin_kind.is_some() {

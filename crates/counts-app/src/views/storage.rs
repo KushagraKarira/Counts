@@ -103,7 +103,7 @@ pub fn show(
         state.dispatch_target = None;
     }
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.vertical(|ui| {
             ui.label(RichText::new("Cold Store").size(22.0).strong());
             ui.label(

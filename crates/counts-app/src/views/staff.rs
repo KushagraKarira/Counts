@@ -83,7 +83,7 @@ pub fn show(
     let mut action = StaffAction::None;
     let actor_role = current_user.role;
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.vertical(|ui| {
             ui.label(RichText::new("Staff").size(22.0).strong());
             let scope_note = if actor_role == UserRole::Root {

@@ -92,7 +92,7 @@ pub fn show(
     let filtered = filter_credit_notes(notes_list, parties, state);
 
     // Header
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.vertical(|ui| {
             ui.label(bold_text("Credit & Debit Notes", 22.0, p.text_primary));
             ui.label(

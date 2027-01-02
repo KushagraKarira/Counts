@@ -73,7 +73,7 @@ pub fn show(
     let today = Local::now().date_naive();
 
     // Header
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.vertical(|ui| {
             ui.label(RichText::new("Ageing").size(22.0).strong());
             ui.label(

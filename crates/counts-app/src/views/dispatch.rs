@@ -126,7 +126,7 @@ pub fn show(
     let filtered = filter_dispatches(dispatches, parties, state);
 
     // Header
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.vertical(|ui| {
             ui.label(bold_text("Dispatch", 22.0, p.text_primary));
             ui.label(

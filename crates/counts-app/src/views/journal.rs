@@ -143,7 +143,7 @@ pub fn show(
     let mut action = JournalAction::None;
 
     // Header
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Journal").size(22.0).strong());
