@@ -482,3 +482,93 @@ pub fn sub_tab_button(
         .corner_radius(CornerRadius::same(6));
     ui.add(btn)
 }
+
+/// Renders a `YYYY-MM-DD` text input alongside a calendar popup selector.
+pub fn date_input_with_picker(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    date_text: &mut String,
+    width: f32,
+) -> bool {
+    date_input_with_format(ui, id_salt, date_text, width, "%Y-%m-%d")
+}
+
+fn to_jiff_date(d: chrono::NaiveDate) -> jiff::civil::Date {
+    use chrono::Datelike;
+    jiff::civil::Date::new(d.year() as i16, d.month() as i8, d.day() as i8)
+        .unwrap_or_else(|_| jiff::civil::date(2026, 1, 1))
+}
+
+fn to_naive_date(d: jiff::civil::Date) -> Option<chrono::NaiveDate> {
+    chrono::NaiveDate::from_ymd_opt(d.year() as i32, d.month() as u32, d.day() as u32)
+}
+
+/// Renders a date text input alongside a calendar popup selector using the given format.
+pub fn date_input_with_format(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    date_text: &mut String,
+    width: f32,
+    fmt: &str,
+) -> bool {
+    let naive = chrono::NaiveDate::parse_from_str(date_text.trim(), "%Y-%m-%d")
+        .or_else(|_| chrono::NaiveDate::parse_from_str(date_text.trim(), "%d-%m-%Y"))
+        .unwrap_or_else(|_| chrono::Local::now().date_naive());
+    let mut jdate = to_jiff_date(naive);
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if ui
+            .add(
+                egui::TextEdit::singleline(date_text)
+                    .desired_width(width)
+                    .hint_text("YYYY-MM-DD"),
+            )
+            .changed()
+        {
+            changed = true;
+        }
+        let picked = ui
+            .push_id(id_salt, |ui| {
+                ui.add(
+                    egui_extras::DatePickerButton::new(&mut jdate)
+                        .format("%d %b")
+                        .show_icon(true),
+                )
+            })
+            .inner;
+        if picked.changed()
+            && let Some(nd) = to_naive_date(jdate)
+        {
+            *date_text = nd.format(fmt).to_string();
+            changed = true;
+        }
+    });
+    changed
+}
+
+/// Renders a standalone calendar selector button for a `NaiveDate`.
+pub fn date_selector(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    date: &mut chrono::NaiveDate,
+) -> bool {
+    let mut jdate = to_jiff_date(*date);
+    let picked = ui
+        .push_id(id_salt, |ui| {
+            ui.add(
+                egui_extras::DatePickerButton::new(&mut jdate)
+                    .format("%d %b %Y")
+                    .show_icon(true),
+            )
+        })
+        .inner;
+    if picked.changed()
+        && let Some(nd) = to_naive_date(jdate)
+    {
+        *date = nd;
+        return true;
+    }
+    false
+}
+

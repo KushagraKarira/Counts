@@ -517,10 +517,11 @@ pub fn show(
 
                     ui.separator();
                     ui.label(RichText::new("Date:").size(11.5).color(p.text_muted));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.entry_date_text)
-                            .desired_width(100.0)
-                            .hint_text("YYYY-MM-DD"),
+                    crate::theme::date_input_with_picker(
+                        ui,
+                        ("trade_entry_date", state.section as u8),
+                        &mut state.entry_date_text,
+                        96.0,
                     );
                 });
 

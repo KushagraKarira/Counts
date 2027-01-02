@@ -230,7 +230,12 @@ pub fn show(
                             .hint_text("Chamber-1"),
                     );
                     ui.label("Date *");
-                    ui.add(egui::TextEdit::singleline(&mut state.inward_date_text).desired_width(90.0));
+                    crate::theme::date_input_with_picker(
+                        ui,
+                        "storage_inward_date",
+                        &mut state.inward_date_text,
+                        90.0,
+                    );
                     ui.label("Qty (Pkgs) *");
                     ui.add(egui::TextEdit::singleline(&mut state.qty_text).desired_width(65.0));
                     ui.label("Wt (kg)");
@@ -454,7 +459,12 @@ pub fn show(
                     .spacing([10.0, 6.0])
                     .show(ui, |ui| {
                         ui.label("Dispatch Date *");
-                        ui.add(egui::TextEdit::singleline(&mut state.out_date_text).desired_width(130.0));
+                        crate::theme::date_input_with_picker(
+                            ui,
+                            "storage_outward_date",
+                            &mut state.out_date_text,
+                            104.0,
+                        );
                         ui.end_row();
 
                         ui.label("Qty Out (Pkgs) *");

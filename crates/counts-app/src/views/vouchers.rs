@@ -564,10 +564,11 @@ pub fn show(
                                                     );
                                                 }
                                             });
-                                        ui.add(
-                                            egui::TextEdit::singleline(&mut row.date_text)
-                                                .desired_width(92.0)
-                                                .hint_text("YYYY-MM-DD"),
+                                        crate::theme::date_input_with_picker(
+                                            ui,
+                                            ("bulk_voucher_date", idx),
+                                            &mut row.date_text,
+                                            88.0,
                                         );
                                         ui.add(
                                             egui::TextEdit::singleline(&mut row.amount_text)
@@ -701,10 +702,11 @@ pub fn show(
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Date *").size(11.5).color(p.text_muted));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut state.entry_date_text)
-                                .desired_width(110.0)
-                                .hint_text("YYYY-MM-DD"),
+                        crate::theme::date_input_with_picker(
+                            ui,
+                            ("single_voucher_date", state.section as u8),
+                            &mut state.entry_date_text,
+                            96.0,
                         );
                     });
 

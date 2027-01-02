@@ -569,44 +569,81 @@ pub(super) fn print_pdf_file(path: &std::path::Path) -> Result<String, String> {
         if let Ok(status) = Command::new("lp").arg(path).status()
             && status.success()
         {
-            return Ok(format!("Sent {} to default printer.", path.display()));
+            return Ok("Sent to default printer.".into());
         }
         if Command::new("xdg-open").arg(path).spawn().is_ok() {
-            return Ok(format!(
-                "No default printer responded — opened {} in PDF viewer.",
-                path.display()
-            ));
+            return Ok("No default printer configured — opened PDF (press Ctrl+P to print).".into());
         }
-        Err(format!("Could not print or open {}.", path.display()))
+        Err("Could not print or open PDF.".into())
     }
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        // 1. Try SumatraPDF silent print if installed (fast, reliable on Windows 11).
+        for candidate in [
+            r"C:\Program Files\SumatraPDF\SumatraPDF.exe",
+            r"C:\Program Files (x86)\SumatraPDF\SumatraPDF.exe",
+        ] {
+            if std::path::Path::new(candidate).exists()
+                && let Ok(status) = Command::new(candidate)
+                    .args(["-print-to-default", "-silent"])
+                    .arg(path)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()
+                && status.success()
+            {
+                return Ok("Sent to default printer.".into());
+            }
+        }
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let user_sumatra = std::path::Path::new(&local_app)
+                .join("SumatraPDF")
+                .join("SumatraPDF.exe");
+            if user_sumatra.exists()
+                && let Ok(status) = Command::new(&user_sumatra)
+                    .args(["-print-to-default", "-silent"])
+                    .arg(path)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()
+                && status.success()
+            {
+                return Ok("Sent to default printer.".into());
+            }
+        }
+
+        // 2. Try registered shell Print verb (works with Adobe Reader / Foxit / etc.).
         let p = path.to_string_lossy().replace('\'', "''");
         let cmd = format!("Start-Process -FilePath '{p}' -Verb Print");
         if let Ok(status) = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &cmd])
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &cmd])
+            .creation_flags(CREATE_NO_WINDOW)
             .status()
             && status.success()
         {
-            return Ok(format!("Sent {} to default printer.", path.display()));
+            return Ok("Sent to default printer.".into());
         }
-        let open_cmd = format!("Start-Process -FilePath '{p}'");
-        if Command::new("powershell")
-            .args(["-NoProfile", "-Command", &open_cmd])
+
+        // 3. Fallback: open in default PDF viewer (Edge on Windows 11 has no Print verb).
+        if Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(path)
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .is_ok()
         {
-            return Ok(format!(
-                "Opened {} in PDF viewer (use Ctrl+P to print).",
-                path.display()
-            ));
+            return Ok(
+                "Opened PDF in viewer — press Ctrl+P to print (default viewer does not support direct print)."
+                    .into(),
+            );
         }
-        Err(format!("Could not print or open {}.", path.display()))
+        Err("Could not print or open PDF.".into())
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         Err(format!(
-            "Saved PDF at {} — please print from your viewer.",
+            "Prepared PDF at {} — please print from your viewer.",
             path.display()
         ))
     }

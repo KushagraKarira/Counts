@@ -19,6 +19,7 @@ eframe.workspace = true
 egui.workspace = true
 egui_extras.workspace = true
 flate2.workspace = true
+jiff = { version = "1", default-features = false }
 reqwest.workspace = true
 rfd.workspace = true
 rust_decimal.workspace = true

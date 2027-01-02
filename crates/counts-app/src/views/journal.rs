@@ -294,10 +294,11 @@ pub fn show(
                 ui.horizontal_wrapped(|ui| {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Date *").size(11.5).color(p.text_muted));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut state.entry_date_text)
-                                .desired_width(110.0)
-                                .hint_text("YYYY-MM-DD"),
+                        crate::theme::date_input_with_picker(
+                            ui,
+                            "journal_entry_date",
+                            &mut state.entry_date_text,
+                            98.0,
                         );
                     });
                     ui.add_space(6.0);

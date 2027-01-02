@@ -124,11 +124,11 @@ pub fn show(
             {
                 action = AgeingAction::ChangeDate(d);
             }
-            if ui
-                .button(RichText::new(format!("  {}  ", as_of_date.format("%d %b %Y"))).strong())
-                .on_hover_text("Click to jump to Today")
-                .clicked()
-            {
+            let mut picked_as_of = as_of_date;
+            if crate::theme::date_selector(ui, "ageing_as_of_date", &mut picked_as_of) {
+                action = AgeingAction::ChangeDate(picked_as_of);
+            }
+            if ui.small_button("Today").clicked() {
                 action = AgeingAction::ChangeDate(today);
             }
             if ui.button("< Prev").clicked()

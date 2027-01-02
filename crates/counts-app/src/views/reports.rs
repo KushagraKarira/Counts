@@ -165,11 +165,11 @@ pub fn show(
                 {
                     action = ReportsAction::ChangeDate(d);
                 }
-                if ui
-                    .button(RichText::new(format!("  {}  ", date.format("%d %b %Y"))).strong())
-                    .on_hover_text("Click to jump to Today")
-                    .clicked()
-                {
+                let mut picked_day = date;
+                if crate::theme::date_selector(ui, "reports_day_date", &mut picked_day) {
+                    action = ReportsAction::ChangeDate(picked_day);
+                }
+                if ui.small_button("Today").clicked() {
                     action = ReportsAction::ChangeDate(today);
                 }
                 if ui.button("< Prev").clicked()
@@ -236,9 +236,19 @@ pub fn show(
             }
             ui.separator();
             ui.label(RichText::new("From").size(11.5).color(p.text_muted));
-            ui.add(egui::TextEdit::singleline(&mut state.fin_from_text).desired_width(96.0));
+            crate::theme::date_input_with_picker(
+                ui,
+                "reports_fin_from",
+                &mut state.fin_from_text,
+                92.0,
+            );
             ui.label(RichText::new("To").size(11.5).color(p.text_muted));
-            ui.add(egui::TextEdit::singleline(&mut state.fin_to_text).desired_width(96.0));
+            crate::theme::date_input_with_picker(
+                ui,
+                "reports_fin_to",
+                &mut state.fin_to_text,
+                92.0,
+            );
             if ui.small_button("Apply").clicked()
                 && let (Ok(f), Ok(t)) = (
                     NaiveDate::parse_from_str(state.fin_from_text.trim(), "%Y-%m-%d"),

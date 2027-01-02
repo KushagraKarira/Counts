@@ -288,10 +288,12 @@ pub fn show(
                     });
 
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("Date (YYYY-MM-DD)").size(11.5).color(p.text_muted));
-                        ui.add_sized(
-                            [115.0, 26.0],
-                            egui::TextEdit::singleline(&mut state.note_date_text),
+                        ui.label(RichText::new("Date").size(11.5).color(p.text_muted));
+                        crate::theme::date_input_with_picker(
+                            ui,
+                            "credit_note_date",
+                            &mut state.note_date_text,
+                            96.0,
                         );
                     });
                 });
