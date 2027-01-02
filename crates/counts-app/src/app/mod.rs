@@ -168,6 +168,10 @@ pub struct CountsApp {
     pub(super) last_auto_backup_check: Option<Instant>,
     pub(super) last_auto_backup_at: Option<chrono::DateTime<Local>>,
     pub(super) last_auto_backup_status: Option<String>,
+
+    // Confirm before quitting
+    pub(super) confirm_quit_open: bool,
+    pub(super) allow_quit: bool,
 }
 
 impl CountsApp {
@@ -250,6 +254,8 @@ impl CountsApp {
             last_auto_backup_check: None,
             last_auto_backup_at: None,
             last_auto_backup_status: None,
+            confirm_quit_open: false,
+            allow_quit: false,
         };
 
         // Automatically connect in the background if COUNTS_DATABASE_URL or saved credentials exist.

@@ -5,6 +5,12 @@ impl eframe::App for CountsApp {
         let ctx = ui.ctx().clone();
         let p = Palette::for_context(&ctx, self.config.theme_mode);
 
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_quit_open = true;
+        }
+        self.show_confirm_quit_modal(&ctx, p);
+
         // Poll background PostgreSQL connection attempt
         self.poll_connect(&ctx);
         // Poll background thermal print job completion
@@ -896,6 +902,49 @@ impl eframe::App for CountsApp {
                 let mandi = self.new_firm_mandi.clone();
                 self.create_and_switch_firm(&name, Some(&mandi));
             }
+        }
+    }
+}
+
+impl CountsApp {
+    fn show_confirm_quit_modal(&mut self, ctx: &egui::Context, _p: Palette) {
+        if !self.confirm_quit_open {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.confirm_quit_open = false;
+            return;
+        }
+
+        let mut open = self.confirm_quit_open;
+        let mut quit_now = false;
+        let mut cancel_now = false;
+
+        egui::Window::new("Confirm Quit")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width(300.0);
+                ui.label("Are you sure you want to quit Counts?");
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Quit").clicked() {
+                        quit_now = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel_now = true;
+                    }
+                });
+            });
+
+        if quit_now {
+            self.allow_quit = true;
+            self.confirm_quit_open = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if cancel_now || !open {
+            self.confirm_quit_open = false;
         }
     }
 }

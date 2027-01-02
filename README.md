@@ -2,12 +2,13 @@
 
 Native desktop accounting app for **mandi wholesale & commission agents**, built in Rust (`eframe`/`egui` + **PostgreSQL**) for **GNOME Linux** and **Windows 11**.
 
-## Setup & Installation
+## Setup & Documentation
 
-See **[INSTALL/INSTALL.md](INSTALL/INSTALL.md)** for downloads, database setup, backups, and building from source:
-
-- **Windows Server / Windows 11:** [`INSTALL/setup-windows-postgres.ps1`](INSTALL/setup-windows-postgres.ps1)
-- **Linux (Ubuntu / Debian):** [`INSTALL/setup-linux-postgres.sh`](INSTALL/setup-linux-postgres.sh)
+- **User Guide (How to Use Counts):** **[USER_GUIDE.md](USER_GUIDE.md)**
+- **Installation & Database Setup:** **[INSTALL/INSTALL.md](INSTALL/INSTALL.md)**
+  - **Windows Server / Windows 11:** [`INSTALL/setup-windows-postgres.ps1`](INSTALL/setup-windows-postgres.ps1)
+  - **Linux (Ubuntu / Debian):** [`INSTALL/setup-linux-postgres.sh`](INSTALL/setup-linux-postgres.sh)
+  - **Bulk Import CSV Template:** [`templates/counts_bulk_import_template.csv`](templates/counts_bulk_import_template.csv)
 
 ## What's Inside
 
