@@ -401,10 +401,11 @@ pub fn show(
             state.sub_tab = CratesSubTab::Movements;
         }
         ui.separator();
-        ui.add(
-            egui::TextEdit::singleline(&mut state.search)
-                .desired_width(220.0)
-                .hint_text("Search party, crate, note..."),
+        crate::theme::search_input(
+            ui,
+            &mut state.search,
+            220.0,
+            "Search party, crate, note...",
         );
         ui.separator();
         if state.sub_tab == CratesSubTab::Balances {

@@ -911,6 +911,65 @@ pub fn build_inventory_lots(trades: &[Trade]) -> Vec<InventoryLot> {
         .collect()
 }
 
+/// Latest posted rate for a `(party_id, is_customer, normalized_fruit_name)` pair.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct LastFruitRate {
+    pub rate: Decimal,
+    pub date: NaiveDate,
+}
+
+/// Indexes the most recent posted rate charged to each customer (`is_customer = true`)
+/// or paid to each vendor (`is_customer = false`) per commodity.
+pub fn build_last_party_rates(trades: &[Trade]) -> BTreeMap<(uuid::Uuid, bool, String), LastFruitRate> {
+    let mut sorted: Vec<&Trade> = trades
+        .iter()
+        .filter(|t| t.status != TradeStatus::Voided)
+        .collect();
+    sorted.sort_by(|a, b| {
+        a.trade_date
+            .cmp(&b.trade_date)
+            .then_with(|| a.created_at.cmp(&b.created_at))
+            .then_with(|| a.bill_no.cmp(&b.bill_no))
+    });
+
+    let mut out: BTreeMap<(uuid::Uuid, bool, String), LastFruitRate> = BTreeMap::new();
+    for t in sorted {
+        for line in &t.lines {
+            let fruit = line.commodity_name.trim().to_lowercase();
+            if fruit.is_empty() || line.rate <= Decimal::ZERO {
+                continue;
+            }
+            if matches!(
+                t.trade_mode,
+                TradeMode::DirectSale | TradeMode::CommissionAgency
+            ) && let Some(buyer_id) = t.buyer_party_id
+            {
+                out.insert(
+                    (buyer_id, true, fruit.clone()),
+                    LastFruitRate {
+                        rate: line.rate.round_dp(2),
+                        date: t.trade_date,
+                    },
+                );
+            }
+            if matches!(
+                t.trade_mode,
+                TradeMode::DirectPurchase | TradeMode::CommissionAgency
+            ) && let Some(seller_id) = t.seller_party_id
+            {
+                out.insert(
+                    (seller_id, false, fruit),
+                    LastFruitRate {
+                        rate: line.rate.round_dp(2),
+                        date: t.trade_date,
+                    },
+                );
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1252,5 +1311,109 @@ mod tests {
         assert_eq!(lots[0].purchase_rate, Decimal::from(90));
         assert_eq!(lots[0].remaining_pkgs, 6);
         assert_eq!(lots[0].remaining_weight, Decimal::from(60));
+    }
+
+    #[test]
+    fn indexes_latest_party_fruit_rates_and_skips_voided() {
+        let d1 = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+        let firm_id = Uuid::new_v4();
+        let seller_id = Uuid::new_v4();
+        let buyer_id = Uuid::new_v4();
+        let now = chrono::Utc::now();
+
+        let sale1 = Trade {
+            id: Uuid::new_v4(),
+            firm_id,
+            bill_no: 1,
+            bill_prefix: "SL".into(),
+            trade_date: d1,
+            trade_mode: TradeMode::DirectSale,
+            seller_party_id: None,
+            seller_name: None,
+            buyer_party_id: Some(buyer_id),
+            buyer_name: Some("Fresh Mart".into()),
+            gross_amount: Decimal::from(1000),
+            total_charges: Decimal::ZERO,
+            net_amount: Decimal::from(1000),
+            voucher_id: None,
+            status: TradeStatus::Posted,
+            notes: None,
+            created_at: now,
+            lines: vec![TradeLine::compute(
+                "Mango".into(),
+                None,
+                10,
+                Decimal::from(100),
+                Decimal::ZERO,
+                Decimal::from(100),
+                Decimal::from(115),
+            )],
+            charges: Vec::new(),
+        };
+        let mut sale2 = sale1.clone();
+        sale2.id = Uuid::new_v4();
+        sale2.bill_no = 2;
+        sale2.trade_date = d2;
+        sale2.lines = vec![TradeLine::compute(
+            "Mango".into(),
+            None,
+            5,
+            Decimal::from(50),
+            Decimal::ZERO,
+            Decimal::from(50),
+            Decimal::from(128),
+        )];
+        let mut voided_sale = sale2.clone();
+        voided_sale.id = Uuid::new_v4();
+        voided_sale.bill_no = 3;
+        voided_sale.status = TradeStatus::Voided;
+        voided_sale.lines = vec![TradeLine::compute(
+            "Mango".into(),
+            None,
+            5,
+            Decimal::from(50),
+            Decimal::ZERO,
+            Decimal::from(50),
+            Decimal::from(999),
+        )];
+
+        let pur = Trade {
+            id: Uuid::new_v4(),
+            firm_id,
+            bill_no: 1,
+            bill_prefix: "PR".into(),
+            trade_date: d1,
+            trade_mode: TradeMode::DirectPurchase,
+            seller_party_id: Some(seller_id),
+            seller_name: Some("Orchard Farms".into()),
+            buyer_party_id: None,
+            buyer_name: None,
+            gross_amount: Decimal::from(900),
+            total_charges: Decimal::ZERO,
+            net_amount: Decimal::from(900),
+            voucher_id: None,
+            status: TradeStatus::Posted,
+            notes: None,
+            created_at: now,
+            lines: vec![TradeLine::compute(
+                "Mango".into(),
+                None,
+                10,
+                Decimal::from(100),
+                Decimal::ZERO,
+                Decimal::from(100),
+                Decimal::from(92),
+            )],
+            charges: Vec::new(),
+        };
+
+        let rates = build_last_party_rates(&[sale2, voided_sale, sale1, pur]);
+        let cust = rates.get(&(buyer_id, true, "mango".into())).unwrap();
+        assert_eq!(cust.rate, Decimal::from(128));
+        assert_eq!(cust.date, d2);
+        let vend = rates.get(&(seller_id, false, "mango".into())).unwrap();
+        assert_eq!(vend.rate, Decimal::from(92));
+        assert_eq!(vend.date, d1);
     }
 }

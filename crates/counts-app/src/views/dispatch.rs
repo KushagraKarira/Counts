@@ -471,10 +471,11 @@ pub fn show(
 
     // Filter bar
     ui.horizontal(|ui| {
-        ui.add_sized(
-            [270.0, 26.0],
-            egui::TextEdit::singleline(&mut state.search)
-                .hint_text("Search LR #, vehicle, transporter, driver, route..."),
+        crate::theme::search_input(
+            ui,
+            &mut state.search,
+            270.0,
+            "Search LR #, vehicle, transporter, driver, route...",
         );
         ui.selectable_value(&mut state.status_filter, None, "All");
         for st in DispatchStatus::ACTIVE_STATES {

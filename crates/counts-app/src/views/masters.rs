@@ -500,10 +500,11 @@ fn show_parties_tab(
     let mut action = None;
 
     ui.horizontal_wrapped(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut state.party_search)
-                .desired_width(220.0)
-                .hint_text("Search name, city, phone..."),
+        crate::theme::search_input(
+            ui,
+            &mut state.party_search,
+            220.0,
+            "Search name, city, phone...",
         );
         ui.separator();
         if ui
@@ -701,10 +702,11 @@ fn show_fruits_tab(
     let mut action = None;
 
     ui.horizontal_wrapped(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut state.fruit_search)
-                .desired_width(240.0)
-                .hint_text("Search fruit name, HSN, notes..."),
+        crate::theme::search_input(
+            ui,
+            &mut state.fruit_search,
+            240.0,
+            "Search fruit name, HSN, notes...",
         );
         ui.checkbox(&mut state.show_archived_fruits, "Show archived");
     });

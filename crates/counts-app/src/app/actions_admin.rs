@@ -1112,5 +1112,114 @@ impl CountsApp {
             self.refresh_snapshot();
             self.notify("Refreshed", false);
         }
+        if self.current_user.is_some()
+            && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::P))
+        {
+            match self.active_tab {
+                NavTab::Ledger => self.handle_parties_action(PartiesAction::PrintStatementPdf {
+                    only_purchase_sale: self.parties_state.only_purchase_sale,
+                    detailed: self.parties_state.detailed_view,
+                }),
+                NavTab::Reports => {
+                    if let Some(kind) = self.reports_state.active_sub_tab.financial_kind() {
+                        self.handle_reports_action(ReportsAction::PrintFinancialPdf(kind));
+                    } else {
+                        self.handle_reports_action(ReportsAction::PrintPdf);
+                    }
+                }
+                NavTab::Ageing => self.handle_ageing_action(AgeingAction::PrintPdf {
+                    side_filter: self.ageing_state.side_filter(),
+                }),
+                NavTab::Crates => self.handle_crates_action(CratesAction::PrintBalancePdf),
+                NavTab::Mis if self.can_view_mis() => {
+                    self.handle_mis_action(MisAction::PrintBatchesPdf);
+                }
+                NavTab::Receipts => {
+                    let target = self
+                        .receipts_state
+                        .preview_voucher
+                        .clone()
+                        .or_else(|| self.receipts.iter().find(|v| v.status != counts_core::VoucherStatus::Voided).cloned());
+                    if let Some(v) = target {
+                        self.handle_voucher_action(
+                            VoucherSection::Receipts,
+                            VoucherViewAction::PrintVoucherPdf(v),
+                        );
+                    }
+                }
+                NavTab::Payments => {
+                    let target = self
+                        .payments_state
+                        .preview_voucher
+                        .clone()
+                        .or_else(|| self.payments.iter().find(|v| v.status != counts_core::VoucherStatus::Voided).cloned());
+                    if let Some(v) = target {
+                        self.handle_voucher_action(
+                            VoucherSection::Payments,
+                            VoucherViewAction::PrintVoucherPdf(v),
+                        );
+                    }
+                }
+                NavTab::Purchase => {
+                    let target = self.purchase_state.preview_trade.clone().or_else(|| {
+                        self.purchase_trades
+                            .iter()
+                            .find(|t| t.status != counts_core::TradeStatus::Voided)
+                            .cloned()
+                    });
+                    if let Some(t) = target {
+                        self.handle_trade_action(
+                            TradeSection::Purchase,
+                            TradeViewAction::PrintTradePdf(t),
+                        );
+                    }
+                }
+                NavTab::Sale => {
+                    let target = self.sale_state.preview_trade.clone().or_else(|| {
+                        self.sale_trades
+                            .iter()
+                            .find(|t| t.status != counts_core::TradeStatus::Voided)
+                            .cloned()
+                    });
+                    if let Some(t) = target {
+                        self.handle_trade_action(
+                            TradeSection::Sale,
+                            TradeViewAction::PrintTradePdf(t),
+                        );
+                    }
+                }
+                NavTab::Journal => {
+                    if let Some(v) = self
+                        .journals
+                        .iter()
+                        .find(|v| v.status != counts_core::VoucherStatus::Voided)
+                        .cloned()
+                    {
+                        self.handle_journal_action(JournalAction::PrintVoucherPdf(v));
+                    }
+                }
+                NavTab::Dispatch => {
+                    if let Some(d) = self
+                        .dispatches
+                        .iter()
+                        .find(|d| d.status != counts_core::DispatchStatus::Voided)
+                        .cloned()
+                    {
+                        self.handle_dispatch_action(DispatchAction::PrintPdf(d));
+                    }
+                }
+                NavTab::CreditNotes => {
+                    if let Some(n) = self
+                        .credit_notes
+                        .iter()
+                        .find(|n| n.status != counts_core::CreditNoteStatus::Voided)
+                        .cloned()
+                    {
+                        self.handle_credit_notes_action(CreditNotesAction::PrintPdf(n));
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }

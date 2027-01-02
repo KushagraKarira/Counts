@@ -396,10 +396,11 @@ pub fn show(
 
     // Filter bar & History Table
     ui.horizontal(|ui| {
-        ui.add_sized(
-            [280.0, 26.0],
-            egui::TextEdit::singleline(&mut state.search)
-                .hint_text("Search note #, party code/name, bill #, reason..."),
+        crate::theme::search_input(
+            ui,
+            &mut state.search,
+            280.0,
+            "Search note #, party code/name, bill #, reason...",
         );
         ui.checkbox(&mut state.show_voided, "Show voided");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

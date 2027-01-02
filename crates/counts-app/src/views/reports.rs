@@ -378,11 +378,7 @@ pub fn show(
             }
         }
         ui.separator();
-        ui.add(
-            egui::TextEdit::singleline(&mut state.search)
-                .desired_width(210.0)
-                .hint_text("Filter bill, party, fruit..."),
-        );
+        crate::theme::search_input(ui, &mut state.search, 210.0, "Filter bill, party, fruit...");
         ui.checkbox(&mut state.show_voided, "Show voided");
     });
 

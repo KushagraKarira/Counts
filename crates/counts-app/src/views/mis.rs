@@ -143,10 +143,11 @@ pub fn show(
             action = MisAction::ApplyDateRange { from, to: today };
         }
         ui.separator();
-        ui.add(
-            egui::TextEdit::singleline(&mut state.search)
-                .desired_width(220.0)
-                .hint_text("Search bill, lot, fruit, party, actor..."),
+        crate::theme::search_input(
+            ui,
+            &mut state.search,
+            220.0,
+            "Search bill, lot, fruit, party, actor...",
         );
         ui.checkbox(&mut state.show_voided, "Show voided");
     });

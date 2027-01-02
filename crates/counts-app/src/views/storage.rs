@@ -294,10 +294,11 @@ pub fn show(
     // Filters
     ui.horizontal_wrapped(|ui| {
         ui.label("Search:");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.search)
-                .desired_width(210.0)
-                .hint_text("Lot #, party, fruit, chamber..."),
+        crate::theme::search_input(
+            ui,
+            &mut state.search,
+            210.0,
+            "Lot #, party, fruit, chamber...",
         );
         if ui
             .selectable_label(state.location_filter.is_none(), "All Locations")

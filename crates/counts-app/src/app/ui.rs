@@ -385,6 +385,7 @@ impl eframe::App for CountsApp {
                             &self.party_summaries,
                             &snap.commodities,
                             &self.inventory_lots,
+                            &self.last_party_rates,
                             &list,
                             &mut self.purchase_state,
                             &actor_name,
@@ -407,6 +408,7 @@ impl eframe::App for CountsApp {
                             &self.party_summaries,
                             &snap.commodities,
                             &self.inventory_lots,
+                            &self.last_party_rates,
                             &list,
                             &mut self.sale_state,
                             &actor_name,
@@ -730,6 +732,14 @@ impl eframe::App for CountsApp {
                             SettingsAction::RunAutoBackupNow => {
                                 if can_admin {
                                     self.run_auto_backup_now(true);
+                                }
+                            }
+                            SettingsAction::OpenBackupFolder => {
+                                if can_admin {
+                                    let dir = self.config.effective_backup_dir();
+                                    if let Err(e) = open_folder(&dir) {
+                                        self.notify(e, true);
+                                    }
                                 }
                             }
                             SettingsAction::RestoreDatabase(bytes) => {

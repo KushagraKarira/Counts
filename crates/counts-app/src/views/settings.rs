@@ -26,6 +26,7 @@ pub enum SettingsAction {
     CloseFinancialYear(uuid::Uuid),
     BackupDatabase,
     RunAutoBackupNow,
+    OpenBackupFolder,
     RestoreDatabase(Vec<u8>),
     CheckForUpdates,
     InstallUpdate(UpdateInfo),
@@ -801,7 +802,7 @@ pub fn show(
                             } else {
                                 config.auto_backup_dir.clone()
                             };
-                            let dir_w = (ui.available_width() - 90.0).clamp(180.0, 420.0);
+                            let dir_w = (ui.available_width() - 180.0).clamp(160.0, 380.0);
                             if ui
                                 .add(egui::TextEdit::singleline(&mut dir_text).desired_width(dir_w))
                                 .changed()
@@ -814,6 +815,13 @@ pub fn show(
                             {
                                 config.auto_backup_dir = folder.to_string_lossy().to_string();
                                 let _ = config.save();
+                            }
+                            if ui
+                                .small_button("Open Folder")
+                                .on_hover_text("Open auto-backup folder in file manager")
+                                .clicked()
+                            {
+                                action = SettingsAction::OpenBackupFolder;
                             }
                         });
                         if let Some(status) = last_auto_backup_status {

@@ -52,6 +52,7 @@ pub enum VoucherViewAction {
     ChangeDateRange { from: NaiveDate, to: NaiveDate },
     Refresh,
     PostVoucher(NewVoucherRequest),
+    PostVoucherAndPrint(NewVoucherRequest),
     PostBulkVouchers(Vec<NewVoucherRequest>),
     CreateParty(NewPartyRequest),
     VoidVoucher { voucher_id: Uuid, reason: String },
@@ -222,6 +223,33 @@ impl VoucherSectionState {
             }
             self.narration = "Bill-wise settlement".into();
         }
+    }
+
+    pub fn prefill_from_voucher(
+        &mut self,
+        v: &Voucher,
+        cash_bank_accs: &[&Account],
+        today: NaiveDate,
+    ) {
+        self.entry_open = true;
+        self.bulk_mode = false;
+        self.entry_date_text = today.format("%Y-%m-%d").to_string();
+        self.is_advance = v.voucher_type == VoucherType::AdvanceUdhaar;
+        self.party_id = v.party_id;
+        self.alloc_party_id = v.party_id;
+        if let Some(acc) = v
+            .entries
+            .iter()
+            .find_map(|e| cash_bank_accs.iter().find(|a| a.id == e.account_id))
+        {
+            self.bank_cash_account_id = Some(acc.id);
+        }
+        self.amount_text = format!("{:.2}", v.amount);
+        self.reference_no.clear();
+        self.narration = v.narration.clone();
+        self.notes = v.notes.clone();
+        self.alloc_drafts.clear();
+        self.form_error = None;
     }
 }
 
@@ -801,6 +829,26 @@ pub fn show(
                                     Err(err) => state.form_error = Some(err),
                                 }
                             }
+                            if ui
+                                .button("Save & Print")
+                                .on_hover_text("Post voucher and immediately print half-A4 slip")
+                                .clicked()
+                            {
+                                match build_voucher_request(
+                                    state,
+                                    accounts,
+                                    parties,
+                                    &cash_bank_accs,
+                                    operator_name,
+                                    workstation,
+                                ) {
+                                    Ok(req) => {
+                                        state.form_error = None;
+                                        action = VoucherViewAction::PostVoucherAndPrint(req);
+                                    }
+                                    Err(err) => state.form_error = Some(err),
+                                }
+                            }
                             if ui.button("Clear").clicked() {
                                 state.clear_entry();
                             }
@@ -989,10 +1037,11 @@ pub fn show(
                 .strong(),
         );
         ui.add_space(12.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut state.search)
-                .desired_width(240.0)
-                .hint_text("Search party, narration, notes, ref..."),
+        crate::theme::search_input(
+            ui,
+            &mut state.search,
+            240.0,
+            "Search party, narration, notes, ref...",
         );
         ui.checkbox(&mut state.show_voided, "Show voided");
     });
@@ -1021,6 +1070,10 @@ pub fn show(
                 return;
             }
 
+            egui::ScrollArea::horizontal()
+                .id_salt(("vouchers_hscroll", state.section as u8))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
             TableBuilder::new(ui)
                 .id_salt(("vouchers_table", state.section as u8))
                 .striped(true)
@@ -1033,7 +1086,7 @@ pub fn show(
                 .column(Column::initial(90.0).at_least(74.0)) // Bank/Cash
                 .column(Column::remainder().at_least(160.0)) // Narration & Notes
                 .column(Column::initial(104.0).at_least(86.0)) // Amount
-                .column(Column::initial(138.0).at_least(124.0)) // Actions
+                .column(Column::initial(194.0).at_least(172.0)) // Actions
                 .header(24.0, |mut header| {
                     for lbl in [
                         "Date",
@@ -1162,6 +1215,14 @@ pub fn show(
                                     {
                                         action = VoucherViewAction::PrintVoucherPdf(v.clone());
                                     }
+                                    if can_write
+                                        && ui
+                                            .small_button("Repeat")
+                                            .on_hover_text("Copy into a new entry with today's date")
+                                            .clicked()
+                                    {
+                                        state.prefill_from_voucher(v, &cash_bank_accs, today);
+                                    }
                                     if can_write && !voided && ui.small_button("Void").clicked() {
                                         state.void_target = Some(v.clone());
                                         state.void_reason.clear();
@@ -1170,6 +1231,7 @@ pub fn show(
                             });
                         });
                     }
+                });
                 });
         });
 

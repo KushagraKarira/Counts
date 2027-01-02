@@ -2,13 +2,14 @@ use crate::theme::Palette;
 use crate::widgets::kpi_card;
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use counts_core::{
-    ChargeSide, Firm, NewTradeRequest, Party, Trade, TradeCharge, TradeLine, TradeMode,
-    TradeStatus, compute_trade_totals, format_inr, format_inr_plain, parse_amount,
+    ChargeSide, Firm, LastFruitRate, NewTradeRequest, Party, Trade, TradeCharge, TradeLine,
+    TradeMode, TradeStatus, compute_trade_totals, format_inr, format_inr_plain, parse_amount,
 };
 use counts_print::{ThermalWidth, render_trade_text};
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use rust_decimal::Decimal;
+use std::collections::BTreeMap;
 use std::str::FromStr;
 use uuid::Uuid;
 
@@ -57,6 +58,8 @@ pub enum TradeViewAction {
     ChangeDateRange { from: NaiveDate, to: NaiveDate },
     Refresh,
     PostTrade(NewTradeRequest),
+    PostTradeAndPrint(NewTradeRequest),
+    PostTradeAndWhatsApp(NewTradeRequest),
     PostBulkTrades(Vec<NewTradeRequest>),
     VoidTrade { trade_id: Uuid, reason: String },
     SaveThermalEscpos(Trade),
@@ -263,6 +266,51 @@ impl TradeSectionState {
         self.bulk_notes.clear();
         self.form_error = None;
     }
+
+    pub fn prefill_from_trade(&mut self, t: &Trade, today: NaiveDate) {
+        self.entry_open = true;
+        self.entry_mode = match t.trade_mode {
+            TradeMode::CommissionAgency => EntryMode::Commission,
+            TradeMode::DirectPurchase | TradeMode::DirectSale => EntryMode::Single,
+        };
+        self.entry_date_text = today.format("%Y-%m-%d").to_string();
+        self.seller_party_id = t.seller_party_id;
+        self.buyer_party_id = t.buyer_party_id;
+        self.lines = if t.lines.is_empty() {
+            vec![DraftLine::default()]
+        } else {
+            t.lines
+                .iter()
+                .map(|l| DraftLine {
+                    commodity: l.commodity_name.clone(),
+                    lot_no: l.lot_no.clone().unwrap_or_default(),
+                    bags: l.bags_or_crates.to_string(),
+                    gross_wt: if l.gross_weight > Decimal::ZERO {
+                        l.gross_weight.normalize().to_string()
+                    } else {
+                        String::new()
+                    },
+                    tare_wt: if l.tare_weight > Decimal::ZERO {
+                        l.tare_weight.normalize().to_string()
+                    } else {
+                        String::new()
+                    },
+                    rate: format!("{:.2}", l.rate),
+                })
+                .collect()
+        };
+        self.charges = t
+            .charges
+            .iter()
+            .map(|c| DraftCharge {
+                label: c.label.clone(),
+                side: c.side,
+                amount: format!("{:.2}", c.amount),
+            })
+            .collect();
+        self.notes = t.notes.clone().unwrap_or_default();
+        self.form_error = None;
+    }
 }
 
 fn parse_dec(raw: &str) -> Decimal {
@@ -292,6 +340,7 @@ pub fn show(
     party_summaries: &[counts_core::PartyBalanceSummary],
     commodities: &[counts_core::Commodity],
     inventory_lots: &[counts_core::InventoryLot],
+    last_party_rates: &BTreeMap<(Uuid, bool, String), LastFruitRate>,
     trades: &[Trade],
     state: &mut TradeSectionState,
     operator_name: &str,
@@ -524,6 +573,17 @@ pub fn show(
                         &mut state.entry_date_text,
                         96.0,
                     );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let shortcut = match state.section {
+                            TradeSection::Purchase => "F3 Purchase  •  Ctrl+S Save",
+                            TradeSection::Sale => "F4 Sale  •  Ctrl+S Save",
+                        };
+                        ui.label(
+                            RichText::new(shortcut)
+                                .size(11.5)
+                                .color(p.text_muted),
+                        );
+                    });
                 });
 
                 ui.add_space(8.0);
@@ -532,19 +592,20 @@ pub fn show(
 
                 match state.entry_mode {
                     EntryMode::Single | EntryMode::Commission => {
-                        if let Some(req) = show_single_form(
+                        if let Some(act) = show_single_form(
                             ui,
                             firm,
                             parties,
                             party_summaries,
                             commodities,
                             inventory_lots,
+                            last_party_rates,
                             state,
                             operator_name,
                             workstation,
                             p,
                         ) {
-                            action = TradeViewAction::PostTrade(req);
+                            action = act;
                         }
                     }
                     EntryMode::Bulk => {
@@ -553,6 +614,7 @@ pub fn show(
                             parties,
                             commodities,
                             inventory_lots,
+                            last_party_rates,
                             state,
                             operator_name,
                             workstation,
@@ -580,10 +642,11 @@ pub fn show(
                 .strong(),
         );
         ui.add_space(12.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut state.search)
-                .desired_width(240.0)
-                .hint_text("Search bill #, party, fruit, notes..."),
+        crate::theme::search_input(
+            ui,
+            &mut state.search,
+            240.0,
+            "Search bill #, party, fruit, notes...",
         );
         ui.checkbox(&mut state.show_voided, "Show voided");
     });
@@ -612,6 +675,10 @@ pub fn show(
                 return;
             }
 
+            egui::ScrollArea::horizontal()
+                .id_salt(("trades_hscroll", state.section as u8))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
             TableBuilder::new(ui)
                 .id_salt(("trades_table", state.section as u8))
                 .striped(true)
@@ -623,7 +690,7 @@ pub fn show(
                 .column(Column::initial(155.0).at_least(115.0)) // Party
                 .column(Column::remainder().at_least(150.0)) // Fruits & Notes
                 .column(Column::initial(104.0).at_least(86.0)) // Net Amount
-                .column(Column::initial(166.0).at_least(148.0)) // Actions
+                .column(Column::initial(224.0).at_least(195.0)) // Actions
                 .header(24.0, |mut header| {
                     for lbl in [
                         "Date",
@@ -754,6 +821,14 @@ pub fn show(
                                     {
                                         action = TradeViewAction::ShareWhatsApp(t.clone());
                                     }
+                                    if can_write
+                                        && ui
+                                            .small_button("Repeat")
+                                            .on_hover_text("Copy into a new bill with today's date")
+                                            .clicked()
+                                    {
+                                        state.prefill_from_trade(t, today);
+                                    }
                                     if can_write && !voided && ui.small_button("Void").clicked() {
                                         state.void_target = Some(t.clone());
                                         state.void_reason.clear();
@@ -762,6 +837,7 @@ pub fn show(
                             });
                         });
                     }
+                });
                 });
         });
 
@@ -871,11 +947,12 @@ fn show_single_form(
     party_summaries: &[counts_core::PartyBalanceSummary],
     commodities: &[counts_core::Commodity],
     inventory_lots: &[counts_core::InventoryLot],
+    last_party_rates: &BTreeMap<(Uuid, bool, String), LastFruitRate>,
     state: &mut TradeSectionState,
     operator_name: &str,
     workstation: &str,
     p: Palette,
-) -> Option<NewTradeRequest> {
+) -> Option<TradeViewAction> {
     let trade_mode = match (state.section, state.entry_mode) {
         (_, EntryMode::Commission) => TradeMode::CommissionAgency,
         (TradeSection::Purchase, _) => TradeMode::DirectPurchase,
@@ -1077,6 +1154,36 @@ fn show_single_form(
                             .desired_width(76.0)
                             .hint_text("0.00"),
                     );
+                    let rate_party = match trade_mode {
+                        TradeMode::DirectPurchase => state.seller_party_id.map(|id| (id, false)),
+                        TradeMode::DirectSale | TradeMode::CommissionAgency => {
+                            state.buyer_party_id.map(|id| (id, true))
+                        }
+                    };
+                    if let Some((pid, is_cust)) = rate_party
+                        && !line.commodity.trim().is_empty()
+                        && let Some(last) = last_party_rates.get(&(
+                            pid,
+                            is_cust,
+                            line.commodity.trim().to_lowercase(),
+                        ))
+                    {
+                        let role_lbl = if is_cust { "to customer" } else { "from vendor" };
+                        if ui
+                            .small_button(
+                                RichText::new(format!("Last: ₹{}", format_inr_plain(last.rate)))
+                                    .size(10.5)
+                                    .color(p.accent),
+                            )
+                            .on_hover_text(format!(
+                                "Last rate {role_lbl} on {} (click to apply)",
+                                last.date.format("%d-%m-%Y")
+                            ))
+                            .clicked()
+                        {
+                            line.rate = format!("{:.2}", last.rate);
+                        }
+                    }
                     if trade_mode == TradeMode::DirectSale
                         && let Some(lot) =
                             matching_inventory_lot(inventory_lots, &line.commodity, &line.lot_no)
@@ -1206,13 +1313,14 @@ fn show_single_form(
         })
         .collect();
     let totals = compute_trade_totals(trade_mode, &computed_lines, &computed_charges);
-    let mut posted: Option<NewTradeRequest> = None;
+    let mut posted: Option<TradeViewAction> = None;
+    let ctrl_s = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S));
 
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Notes:").size(11.5).color(p.text_muted));
         ui.add(
             egui::TextEdit::singleline(&mut state.notes)
-                .desired_width(280.0)
+                .desired_width(240.0)
                 .hint_text("Optional bill notes / vehicle no."),
         );
         ui.separator();
@@ -1241,13 +1349,32 @@ fn show_single_form(
             TradeMode::DirectSale => "Post Sale",
             TradeMode::CommissionAgency => "Post Commission Bill",
         };
-        if ui
+        let submit_kind = if ui
             .add(
                 crate::theme::primary_button(post_lbl, p)
-                    .min_size(egui::vec2(130.0, 28.0)),
+                    .min_size(egui::vec2(120.0, 28.0)),
             )
             .clicked()
+            || ctrl_s
         {
+            Some(0u8)
+        } else if ui
+            .button("Save & Print")
+            .on_hover_text("Post bill and immediately print half-A4 slip")
+            .clicked()
+        {
+            Some(1u8)
+        } else if ui
+            .button(RichText::new("Save & WA").color(p.inflow))
+            .on_hover_text("Post bill, save invoice PDF, and open WhatsApp")
+            .clicked()
+        {
+            Some(2u8)
+        } else {
+            None
+        };
+
+        if let Some(kind) = submit_kind {
             match validate_single_trade(
                 trade_mode,
                 state,
@@ -1259,7 +1386,11 @@ fn show_single_form(
             ) {
                 Ok(req) => {
                     state.form_error = None;
-                    posted = Some(req);
+                    posted = Some(match kind {
+                        1 => TradeViewAction::PostTradeAndPrint(req),
+                        2 => TradeViewAction::PostTradeAndWhatsApp(req),
+                        _ => TradeViewAction::PostTrade(req),
+                    });
                 }
                 Err(err) => state.form_error = Some(err),
             }
@@ -1278,6 +1409,7 @@ fn show_bulk_form(
     parties: &[Party],
     commodities: &[counts_core::Commodity],
     inventory_lots: &[counts_core::InventoryLot],
+    last_party_rates: &BTreeMap<(Uuid, bool, String), LastFruitRate>,
     state: &mut TradeSectionState,
     operator_name: &str,
     workstation: &str,
@@ -1378,6 +1510,31 @@ fn show_bulk_form(
                     );
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut row.rate).desired_width(64.0));
+                        let is_cust = state.section == TradeSection::Sale;
+                        if let Some(pid) = row.party_id
+                            && !row.commodity.trim().is_empty()
+                            && let Some(last) = last_party_rates.get(&(
+                                pid,
+                                is_cust,
+                                row.commodity.trim().to_lowercase(),
+                            ))
+                        {
+                            let role_lbl = if is_cust { "to customer" } else { "from vendor" };
+                            if ui
+                                .small_button(
+                                    RichText::new(format!("Last: ₹{}", format_inr_plain(last.rate)))
+                                        .size(10.0)
+                                        .color(p.accent),
+                                )
+                                .on_hover_text(format!(
+                                    "Last rate {role_lbl} on {} (click to apply)",
+                                    last.date.format("%d-%m-%Y")
+                                ))
+                                .clicked()
+                            {
+                                row.rate = format!("{:.2}", last.rate);
+                            }
+                        }
                         if state.section == TradeSection::Sale
                             && let Some(lot) = matching_inventory_lot(
                                 inventory_lots,
@@ -1449,6 +1606,7 @@ fn show_bulk_form(
     }
 
     let mut posted: Option<Vec<NewTradeRequest>> = None;
+    let ctrl_s = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S));
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         if ui.small_button("+ Add Row").clicked() {
@@ -1487,6 +1645,7 @@ fn show_bulk_form(
                     .min_size(egui::vec2(145.0, 28.0)),
             )
             .clicked()
+            || ctrl_s
         {
             match build_bulk_requests(state, parties, operator_name, workstation) {
                 Ok(reqs) => {

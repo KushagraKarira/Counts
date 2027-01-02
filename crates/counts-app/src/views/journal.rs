@@ -286,7 +286,11 @@ pub fn show(
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Manual Journal Entry").size(15.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("F5 Journal").size(11.5).color(p.text_muted));
+                        ui.label(
+                            RichText::new("F5 Journal  •  Ctrl+S Save")
+                                .size(11.5)
+                                .color(p.text_muted),
+                        );
                     });
                 });
                 ui.add_space(8.0);
@@ -445,10 +449,11 @@ pub fn show(
                     ui.label(RichText::new(diff_txt).strong().color(diff_color).size(12.0));
 
                     ui.add_space(10.0);
+                    let ctrl_s = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S));
                     let post_bg = if balanced { p.accent } else { p.bg_subtle };
                     let post_btn = crate::theme::filled_button("Post Journal", post_bg)
                         .min_size(egui::vec2(120.0, 28.0));
-                    if ui.add_enabled(balanced, post_btn).clicked() {
+                    if ui.add_enabled(balanced, post_btn).clicked() || ctrl_s {
                         match build_manual_journal_request(state, operator_name, workstation) {
                             Ok(req) => {
                                 state.form_error = None;
@@ -475,10 +480,11 @@ pub fn show(
     ui.horizontal(|ui| {
         ui.label(RichText::new("Previous Journal Vouchers").size(14.5).strong());
         ui.add_space(12.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut state.search)
-                .desired_width(240.0)
-                .hint_text("Search no., narration, notes, ref..."),
+        crate::theme::search_input(
+            ui,
+            &mut state.search,
+            240.0,
+            "Search no., narration, notes, ref...",
         );
         ui.checkbox(&mut state.show_voided, "Show voided");
     });

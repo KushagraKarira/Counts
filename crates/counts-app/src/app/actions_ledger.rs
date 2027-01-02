@@ -1,5 +1,12 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+enum TradeAfterPost {
+    None,
+    Print,
+    WhatsApp,
+}
+
 impl CountsApp {
     pub(super) fn refresh_dispatches(&mut self) {
         let disp_res = {
@@ -259,6 +266,7 @@ impl CountsApp {
         let from = chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap_or(today);
         if let Ok(all_trades) = backend.load_trades_range(from, today) {
             self.inventory_lots = counts_core::build_inventory_lots(&all_trades);
+            self.last_party_rates = counts_core::build_last_party_rates(&all_trades);
         }
     }
 
@@ -297,35 +305,11 @@ impl CountsApp {
                 self.refresh_snapshot();
                 self.notify(format!("{} refreshed", section.title()), false);
             }
-            VoucherViewAction::PostVoucher(mut req) => {
-                if !self.require_write() {
-                    return;
-                }
-                req.created_by = actor;
-                req.workstation = Some(ws);
-                if let Some(ref mut backend) = self.backend {
-                    match backend.post_voucher(req) {
-                        Ok(v) => {
-                            match section {
-                                VoucherSection::Receipts => self.receipts_state.clear_entry(),
-                                VoucherSection::Payments => self.payments_state.clear_entry(),
-                            }
-                            self.refresh_snapshot();
-                            self.notify(
-                                format!("Posted {} (updated ledger)", v.display_number()),
-                                false,
-                            );
-                        }
-                        Err(e) => match section {
-                            VoucherSection::Receipts => {
-                                self.receipts_state.form_error = Some(e.to_string())
-                            }
-                            VoucherSection::Payments => {
-                                self.payments_state.form_error = Some(e.to_string())
-                            }
-                        },
-                    }
-                }
+            VoucherViewAction::PostVoucher(req) => {
+                self.post_single_voucher(section, req, false);
+            }
+            VoucherViewAction::PostVoucherAndPrint(req) => {
+                self.post_single_voucher(section, req, true);
             }
             VoucherViewAction::PostBulkVouchers(reqs) => {
                 if !self.require_write() {
@@ -451,35 +435,14 @@ impl CountsApp {
                 self.refresh_snapshot();
                 self.notify(format!("{} refreshed", section.title()), false);
             }
-            TradeViewAction::PostTrade(mut req) => {
-                if !self.require_write() {
-                    return;
-                }
-                req.created_by = actor;
-                req.workstation = Some(ws);
-                if let Some(ref mut backend) = self.backend {
-                    match backend.post_trade(req) {
-                        Ok(trade) => {
-                            match section {
-                                TradeSection::Purchase => self.purchase_state.clear_single(),
-                                TradeSection::Sale => self.sale_state.clear_single(),
-                            }
-                            self.refresh_snapshot();
-                            self.notify(
-                                format!("Posted {} (updated ledger)", trade.display_number()),
-                                false,
-                            );
-                        }
-                        Err(e) => match section {
-                            TradeSection::Purchase => {
-                                self.purchase_state.form_error = Some(e.to_string())
-                            }
-                            TradeSection::Sale => {
-                                self.sale_state.form_error = Some(e.to_string())
-                            }
-                        },
-                    }
-                }
+            TradeViewAction::PostTrade(req) => {
+                self.post_single_trade(section, req, TradeAfterPost::None);
+            }
+            TradeViewAction::PostTradeAndPrint(req) => {
+                self.post_single_trade(section, req, TradeAfterPost::Print);
+            }
+            TradeViewAction::PostTradeAndWhatsApp(req) => {
+                self.post_single_trade(section, req, TradeAfterPost::WhatsApp);
             }
             TradeViewAction::PostBulkTrades(reqs) => {
                 if !self.require_write() {
@@ -572,72 +535,7 @@ impl CountsApp {
                 self.print_pdf_bytes(&name, &bytes);
             }
             TradeViewAction::ShareWhatsApp(t) => {
-                let Some(ref snap) = self.snapshot else {
-                    return;
-                };
-                let bytes = render_trade_pdf(&snap.firm, &t, PageSize::A4);
-                let default_name = format!("{}.pdf", t.display_number());
-                let saved_path = rfd::FileDialog::new()
-                    .set_file_name(&default_name)
-                    .add_filter("PDF Document", &["pdf"])
-                    .save_file()
-                    .or_else(|| {
-                        let home = std::env::var_os("HOME")
-                            .or_else(|| std::env::var_os("USERPROFILE"))
-                            .map(std::path::PathBuf::from);
-                        let base = home
-                            .map(|h| h.join("Downloads"))
-                            .filter(|d| d.is_dir())
-                            .unwrap_or_else(std::env::temp_dir);
-                        Some(base.join(&default_name))
-                    });
-                let Some(path) = saved_path else {
-                    return;
-                };
-                if let Err(e) = fs::write(&path, &bytes) {
-                    self.notify(format!("Failed to save invoice PDF: {e}"), true);
-                    return;
-                }
-                let pid = t.buyer_party_id.or(t.seller_party_id);
-                let phone = pid
-                    .and_then(|id| snap.parties.iter().find(|p| p.id == id))
-                    .and_then(|p| p.phone.as_deref())
-                    .unwrap_or("");
-                let party_label = t
-                    .buyer_name
-                    .as_deref()
-                    .or(t.seller_name.as_deref())
-                    .unwrap_or("Party");
-                let totals = t.totals();
-                let items_preview: String = t
-                    .lines
-                    .iter()
-                    .take(4)
-                    .map(|l| format!("{} ({} pkg)", l.commodity_name, l.bags_or_crates))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let message = format!(
-                    "{} — {} ({})\nDate: {}\nParty: {}\nItems: {}\nNet Amount: {}\n(Invoice PDF: {})",
-                    snap.firm.name,
-                    t.trade_mode.label(),
-                    t.display_number(),
-                    t.trade_date.format("%d-%m-%Y"),
-                    party_label,
-                    items_preview,
-                    counts_core::format_inr(totals.net_amount),
-                    path.file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(&default_name),
-                );
-                let url = whatsapp_ledger_url(phone, &message);
-                open_url(&url);
-                self.notify(
-                    format!(
-                        "Saved {} — WhatsApp opened! Attach this invoice PDF in chat.",
-                        path.display()
-                    ),
-                    false,
-                );
+                self.share_trade_whatsapp(&t);
             }
             TradeViewAction::ExportCsv(rows) => {
                 let kind = match section {
@@ -649,6 +547,165 @@ impl CountsApp {
                 self.save_bytes_dialog(&name, &bytes, "CSV Spreadsheet", "csv");
             }
         }
+    }
+
+    fn post_single_voucher(
+        &mut self,
+        section: VoucherSection,
+        mut req: counts_core::NewVoucherRequest,
+        print_after: bool,
+    ) {
+        if !self.require_write() {
+            return;
+        }
+        req.created_by = self.current_actor();
+        req.workstation = Some(self.config.workstation_label.clone());
+        let res = self.backend.as_mut().map(|b| b.post_voucher(req));
+        if let Some(res) = res {
+            match res {
+                Ok(v) => {
+                    match section {
+                        VoucherSection::Receipts => self.receipts_state.clear_entry(),
+                        VoucherSection::Payments => self.payments_state.clear_entry(),
+                    }
+                    self.refresh_snapshot();
+                    self.notify(
+                        format!("Posted {} (updated ledger)", v.display_number()),
+                        false,
+                    );
+                    if print_after && let Some(ref snap) = self.snapshot {
+                        let bytes = render_voucher_pdf(&snap.firm, &v, PageSize::A5);
+                        let name = format!("{}-print.pdf", v.display_number());
+                        self.print_pdf_bytes(&name, &bytes);
+                    }
+                }
+                Err(e) => match section {
+                    VoucherSection::Receipts => {
+                        self.receipts_state.form_error = Some(e.to_string())
+                    }
+                    VoucherSection::Payments => {
+                        self.payments_state.form_error = Some(e.to_string())
+                    }
+                },
+            }
+        }
+    }
+
+    fn post_single_trade(
+        &mut self,
+        section: TradeSection,
+        mut req: counts_core::NewTradeRequest,
+        after: TradeAfterPost,
+    ) {
+        if !self.require_write() {
+            return;
+        }
+        req.created_by = self.current_actor();
+        req.workstation = Some(self.config.workstation_label.clone());
+        let res = self.backend.as_mut().map(|b| b.post_trade(req));
+        if let Some(res) = res {
+            match res {
+                Ok(trade) => {
+                    match section {
+                        TradeSection::Purchase => self.purchase_state.clear_single(),
+                        TradeSection::Sale => self.sale_state.clear_single(),
+                    }
+                    self.refresh_snapshot();
+                    self.notify(
+                        format!("Posted {} (updated ledger)", trade.display_number()),
+                        false,
+                    );
+                    match after {
+                        TradeAfterPost::None => {}
+                        TradeAfterPost::Print => {
+                            if let Some(ref snap) = self.snapshot {
+                                let bytes = render_trade_pdf(&snap.firm, &trade, PageSize::A5);
+                                let name = format!("{}-print.pdf", trade.display_number());
+                                self.print_pdf_bytes(&name, &bytes);
+                            }
+                        }
+                        TradeAfterPost::WhatsApp => self.share_trade_whatsapp(&trade),
+                    }
+                }
+                Err(e) => match section {
+                    TradeSection::Purchase => {
+                        self.purchase_state.form_error = Some(e.to_string())
+                    }
+                    TradeSection::Sale => {
+                        self.sale_state.form_error = Some(e.to_string())
+                    }
+                },
+            }
+        }
+    }
+
+    fn share_trade_whatsapp(&mut self, t: &Trade) {
+        let Some(ref snap) = self.snapshot else {
+            return;
+        };
+        let bytes = render_trade_pdf(&snap.firm, t, PageSize::A4);
+        let default_name = format!("{}.pdf", t.display_number());
+        let saved_path = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("PDF Document", &["pdf"])
+            .save_file()
+            .or_else(|| {
+                let home = std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(std::path::PathBuf::from);
+                let base = home
+                    .map(|h| h.join("Downloads"))
+                    .filter(|d| d.is_dir())
+                    .unwrap_or_else(std::env::temp_dir);
+                Some(base.join(&default_name))
+            });
+        let Some(path) = saved_path else {
+            return;
+        };
+        if let Err(e) = fs::write(&path, &bytes) {
+            self.notify(format!("Failed to save invoice PDF: {e}"), true);
+            return;
+        }
+        let pid = t.buyer_party_id.or(t.seller_party_id);
+        let phone = pid
+            .and_then(|id| snap.parties.iter().find(|p| p.id == id))
+            .and_then(|p| p.phone.as_deref())
+            .unwrap_or("");
+        let party_label = t
+            .buyer_name
+            .as_deref()
+            .or(t.seller_name.as_deref())
+            .unwrap_or("Party");
+        let totals = t.totals();
+        let items_preview: String = t
+            .lines
+            .iter()
+            .take(4)
+            .map(|l| format!("{} ({} pkg)", l.commodity_name, l.bags_or_crates))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let message = format!(
+            "{} — {} ({})\nDate: {}\nParty: {}\nItems: {}\nNet Amount: {}\n(Invoice PDF: {})",
+            snap.firm.name,
+            t.trade_mode.label(),
+            t.display_number(),
+            t.trade_date.format("%d-%m-%Y"),
+            party_label,
+            items_preview,
+            counts_core::format_inr(totals.net_amount),
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&default_name),
+        );
+        let url = whatsapp_ledger_url(phone, &message);
+        open_url(&url);
+        self.notify(
+            format!(
+                "Saved {} — WhatsApp opened! Attach this invoice PDF in chat.",
+                path.display()
+            ),
+            false,
+        );
     }
 
     pub(super) fn handle_journal_action(&mut self, action: JournalAction) {

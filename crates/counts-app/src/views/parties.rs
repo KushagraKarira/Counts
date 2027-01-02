@@ -274,10 +274,11 @@ pub fn show(
 
     // Search & filter bar
     ui.horizontal_wrapped(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut state.search)
-                .desired_width(220.0)
-                .hint_text("Search name, village, phone..."),
+        crate::theme::search_input(
+            ui,
+            &mut state.search,
+            220.0,
+            "Search name, village, phone...",
         );
         ui.separator();
         if ui

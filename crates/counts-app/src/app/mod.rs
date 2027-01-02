@@ -3,7 +3,7 @@ use crate::theme::{
     Palette, apply_theme, brand_header, install_fonts, os_theme_label, sidebar_nav_button,
 };
 use crate::updater::{
-    AUTHOR_URL, UpdateEvent, Updater, UpdaterState, open_url,
+    AUTHOR_URL, UpdateEvent, Updater, UpdaterState, open_folder, open_url,
     restart_application,
 };
 use crate::views;
@@ -26,8 +26,8 @@ use crate::views::vouchers::{VoucherSection, VoucherSectionState, VoucherViewAct
 use chrono::{Local, NaiveDate};
 use counts_core::{
     AgeingReport, BillSide, Commodity, CreditNote, DaySummaryReport, Dispatch,
-    FinancialReportsBundle, PartyBalanceSummary, PartyStatement, StorageLot, StorageMovement,
-    Trade, UserAccount, UserRole, Voucher, VoucherType, export_ageing_csv,
+    FinancialReportsBundle, LastFruitRate, PartyBalanceSummary, PartyStatement, StorageLot,
+    StorageMovement, Trade, UserAccount, UserRole, Voucher, VoucherType, export_ageing_csv,
     export_crate_balances_csv, export_credit_notes_csv, export_day_summary_csv,
     export_dispatches_csv, export_mis_batches_csv, export_party_statement_csv, export_trades_csv,
     export_trial_balance_csv, export_vouchers_csv, format_balance_inr, whatsapp_ledger_url,
@@ -43,7 +43,7 @@ use counts_print::{
     send_escpos_raw,
 };
 use eframe::egui::{self, RichText};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::process::Command;
 use std::sync::Arc;
@@ -139,6 +139,7 @@ pub struct CountsApp {
     masters_state: MastersState,
     all_commodities: Vec<Commodity>,
     inventory_lots: Vec<counts_core::InventoryLot>,
+    last_party_rates: BTreeMap<(uuid::Uuid, bool, String), LastFruitRate>,
     financial_years: Vec<counts_core::FinancialYear>,
     narration_presets: Vec<String>,
     settings_firm_draft: Option<counts_core::Firm>,
@@ -235,6 +236,7 @@ impl CountsApp {
             masters_state: MastersState::default(),
             all_commodities: Vec::new(),
             inventory_lots: Vec::new(),
+            last_party_rates: BTreeMap::new(),
             financial_years: Vec::new(),
             narration_presets: Vec::new(),
             settings_firm_draft: None,
@@ -436,6 +438,7 @@ impl CountsApp {
         self.masters_state = MastersState::default();
         self.all_commodities.clear();
         self.inventory_lots.clear();
+        self.last_party_rates.clear();
         self.financial_years.clear();
         self.settings_firm_draft = None;
         self.settings_state = SettingsState::default();

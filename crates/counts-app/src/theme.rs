@@ -572,3 +572,24 @@ pub fn date_selector(
     false
 }
 
+/// Renders a single-line search bar that automatically gains focus when Ctrl+F (Cmd+F) is pressed.
+pub fn search_input(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    width: f32,
+    hint: &str,
+) -> egui::Response {
+    let resp = ui.add(
+        egui::TextEdit::singleline(value)
+            .desired_width(width)
+            .hint_text(hint),
+    );
+    if ui
+        .ctx()
+        .input(|i| i.modifiers.command && i.key_pressed(egui::Key::F))
+    {
+        resp.request_focus();
+    }
+    resp
+}
+

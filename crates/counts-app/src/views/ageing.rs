@@ -45,6 +45,16 @@ pub struct AgeingState {
     pub reminded_party_ids: std::collections::HashSet<Uuid>,
 }
 
+impl AgeingState {
+    pub fn side_filter(&self) -> Option<BillSide> {
+        match self.active_tab {
+            AgeingTab::Receivables => Some(BillSide::Receivable),
+            AgeingTab::Payables => Some(BillSide::Payable),
+            AgeingTab::OpenBills => self.bills_side_filter,
+        }
+    }
+}
+
 impl Default for AgeingState {
     fn default() -> Self {
         Self {
@@ -294,11 +304,7 @@ pub fn show(
             }
         }
         ui.separator();
-        ui.add(
-            egui::TextEdit::singleline(&mut state.search)
-                .desired_width(200.0)
-                .hint_text("Filter party or bill #..."),
-        );
+        crate::theme::search_input(ui, &mut state.search, 200.0, "Filter party or bill #...");
         ui.label(RichText::new("Age:").size(11.5).color(p.text_muted));
         for (days, lbl) in [(0, "All"), (8, ">7d"), (16, ">15d"), (31, ">30d"), (61, ">60d")] {
             if ui
